@@ -227,12 +227,12 @@ def test_generation_uses_existing_gateway_and_includes_focused_frozen_inputs():
     assert kwargs['tag'].startswith('media-code:')
 
 
-@pytest.mark.parametrize('mode', ['full', 'balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 @pytest.mark.parametrize('kind', ['drawing', 'animation'])
 def test_generation_uses_one_desktop_target_in_both_display_contracts(mode, kind):
-    from aiforstudy.core.review_mode import review_mode
+    from aiforstudy.core.review_mode import review_override
     content, approval, req, _ = approved_case(kind)
-    with review_mode(mode):
+    with review_override(mode):
         messages = media_code_prompt(req, content=content, approval=approval)
     payload = json.loads(messages[-1]['content'])
     for profiles in (payload['display_profiles'], payload['quality_contract']['display_profiles']):
@@ -399,9 +399,9 @@ def test_repair_attaches_real_frames_to_existing_multimodal_client():
     assert '/tmp/actual-narrow.png' not in messages[-1]['content']
 
 
-@pytest.mark.parametrize('mode', ['full', 'balanced'])
+@pytest.mark.parametrize('mode', [True])
 def test_repair_keeps_image_labels_aligned_with_actual_attachments(mode):
-    from aiforstudy.core.review_mode import review_mode
+    from aiforstudy.core.review_mode import review_override
     content, approval, req, row = approved_case('animation')
     feedback = {
         'images':['/tmp/step-one.png', '/tmp/step-two.png'],
@@ -410,7 +410,7 @@ def test_repair_keeps_image_labels_aligned_with_actual_attachments(mode):
     }
     original = deepcopy(feedback)
     client = Client(row)
-    with review_mode(mode):
+    with review_override(mode):
         generate_media_code(req, content=content, approval=approval, client=client,
                             previous=row, feedback=feedback)
     messages, kwargs = client.calls[0]

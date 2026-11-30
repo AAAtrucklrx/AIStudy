@@ -1,56 +1,44 @@
-"""One reversible review policy, bound to the run rather than changing mid-run."""
+"""The workspace review switch, pinned with a context override for each run."""
 from contextlib import contextmanager
 from contextvars import ContextVar
-import json
 from pathlib import Path
 
 from ..errors import ConfigError
+from .jsonio import read_json
 
-_mode = ContextVar('aiforstudy_review_mode', default=None)
+_override = ContextVar('aiforstudy_review_enabled', default=None)
 
 
-def configured_review_mode(workspace=None):
+def review_enabled(workspace=None) -> bool:
+    enabled = _override.get()
+    if enabled is not None:
+        return enabled
     if workspace is None:
         from .workspace import find_workspace
         try:
             workspace = find_workspace()
         except ConfigError:
-            return 'full'
+            return True
     root = Path(workspace if isinstance(workspace, (str, Path)) else workspace.root)
     path = root / 'config/review_mode.json'
-    mode = json.loads(path.read_text(encoding='utf-8')).get('mode', 'full') if path.is_file() else 'full'
-    if mode not in ('json_only', 'balanced', 'full'):
-        raise ConfigError('review_mode.mode must be json_only, balanced or full')
-    return mode
-
-
-def current_review_mode():
-    return _mode.get() or configured_review_mode()
-
-
-def reviews_frozen():
-    """Legacy machine gates remain frozen in both limited modes."""
-    return current_review_mode() in ('json_only', 'balanced')
-
-
-def substantive_reviews_enabled():
-    return current_review_mode() == 'balanced'
+    if not path.is_file():
+        return True
+    config = read_json(path)
+    if not isinstance(config, dict) or set(config) != {'review'} or type(config['review']) is not bool:
+        raise ConfigError('config/review_mode.json requires a boolean "review"')
+    return config['review']
 
 
 @contextmanager
-def review_mode(mode):
-    if mode not in ('json_only', 'balanced', 'full'):
-        raise ConfigError('review mode must be json_only, balanced or full')
-    token = _mode.set(mode)
+def review_override(enabled: bool):
+    if type(enabled) is not bool:
+        raise ConfigError("review override must be a boolean")
+    token = _override.set(enabled)
     try:
         yield
     finally:
-        _mode.reset(token)
+        _override.reset(token)
 
 
-def frozen_review():
-    if substantive_reviews_enabled():
-        return {'status': 'unverified', 'reasons': ['本项旧审核已冻结；正文、成品媒体和页面实质审核另行记录。'],
-                'review_mode': 'balanced', 'review_status': 'not_run'}
-    return {'status': 'unverified', 'reasons': ['审核已冻结（json_only），仅检查 JSON 语法。'],
-            'review_mode': 'json_only', 'review_status': 'not_run'}
+def unreviewed():
+    return {'status': 'unverified', 'review_status': 'not_run', 'reasons': ['本阶段未执行实质审核。']}

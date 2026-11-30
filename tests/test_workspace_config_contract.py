@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 from aiforstudy.core.workspace import Workspace
-from aiforstudy.core.review_mode import configured_review_mode
+from aiforstudy.core.review_mode import review_enabled
 from aiforstudy.providers.factory import configured_providers
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,7 +22,7 @@ def test_all_shipped_json_and_capability_references_are_valid():
     worker = ROOT / caps['render_environment']['worker_dir']
     assert (worker/'policy.py').is_file()
     assert configs['books.json']['books'] == {}
-    assert configured_review_mode(Workspace(ROOT)) == 'balanced'
+    assert review_enabled(Workspace(ROOT)) is True
     assert configs['narration.json']['enabled'] is True
     assert configs['narration.json']['backend'] == 'local-qwen'
     assert configs['narration-local.example.json']['backend'] == 'local-cache'

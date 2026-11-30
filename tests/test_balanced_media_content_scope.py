@@ -6,7 +6,7 @@ import json
 import pytest
 
 from aiforstudy.blocks.media.validation import _substantive_verdicts
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 
 PROBLEM = {'target_artifact_kind': 'content', 'status': 'fail',
            'reason': '正文上半圆的辐角表达漏了 |z|<1，请补上模的限制。'}
@@ -65,7 +65,7 @@ def test_figures_stage_keeps_correct_picture_and_preserves_body_finding(tmp_path
     monkeypatch.setattr(stage, 'resource_dependencies', lambda *a: {})
     monkeypatch.setattr(stage, '_plan_outcome', lambda *a: {'status': 'verified', 'reasons': []})
     monkeypatch.setattr(code_execution, 'execute_code', lambda *a, **k: deepcopy(row))
-    with review_mode('balanced'):
+    with review_override(True):
         result = stage.figures_stage(ctx)
     assert result.execution_state.value == 'succeeded', result.error
     assert result.quality_state.value == 'needs_review'

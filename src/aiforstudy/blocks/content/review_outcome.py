@@ -34,8 +34,8 @@ def aggregate_outcomes(rows):
     rows = list(rows)
     if not rows:
         return outcome('unverified', ['没有可核实对象'])
-    from ...core.review_mode import substantive_reviews_enabled
-    if substantive_reviews_enabled():
+    from ...core.review_mode import review_enabled
+    if review_enabled():
         # Limited review keeps existing work visible even when it has errors.
         # Reserve missing for absent work, not a negative review of real bytes.
         status = ('missing' if any(r.get('status') == 'missing' for r in rows)

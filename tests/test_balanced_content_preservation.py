@@ -7,11 +7,11 @@ import pytest
 from aiforstudy.blocks.content.json_only import normalize_author_output, normalize_media_requirements
 from aiforstudy.blocks.content.reader_document import project_reader
 from aiforstudy.blocks.content.review import review_content
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from support.content_case import teaching_case
 
 
-@pytest.mark.parametrize('mode', ['balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 def test_root_teaching_fields_survive_string_content_into_reader(mode):
     raw = {'content': '完整正文。', 'examples': [
         {'id': 'EX', 'label': '例1', 'statement': '例题题目', 'solution': '不能丢的完整解答'}],
@@ -21,7 +21,7 @@ def test_root_teaching_fields_survive_string_content_into_reader(mode):
         'explainables': [{'id': 'E', 'markdown': '定理的完整推导'}],
         'concepts': [{'id': 'C', 'markdown': '作者补充概念说明'}]}
     original = deepcopy(raw)
-    with review_mode(mode):
+    with review_override(mode):
         content = normalize_author_output(raw, teaching_case()[1])['content']
         doc = project_reader(content, teaching_case()[1]['reference_catalog']).as_dict()
     assert len(content['examples']) == len(content['learning_checks']) == 1
@@ -46,7 +46,7 @@ def test_nested_priority_keeps_distinct_root_rows_even_with_same_id_or_title():
            'learning_checks': [{'id': 'Q', 'prompt': '根题', 'answer': '根答案'}],
            'summary': '根级小结'}
     original = deepcopy(raw)
-    with review_mode('balanced'):
+    with review_override(True):
         content = normalize_author_output(raw)['content']
     assert content['title'] == '嵌套标题'
     assert content['body_markdown'] == '嵌套正文\n\n根级补充正文'
@@ -68,7 +68,7 @@ def test_existing_checks_and_authored_scoring_reach_actual_reviewer_candidate():
                 reason='仅用于核对送审原文', evidence_refs=[]) for key in
                 ['CONTENT-KNOWLEDGE', 'CONTENT-STEPS', 'CONTENT-SELF-CHECKS']]}}
     client = Capture()
-    with review_mode('balanced'):
+    with review_override(True):
         content = normalize_author_output(raw, teaching_case()[1])['content']
         review_content(content, {}, teaching_case()[1], (), None, client)
     assert client.candidate['learning_checks'][0]['prompt'] == '计算'
@@ -97,7 +97,7 @@ def test_teaching_support_and_media_survive_normalization_into_actual_review_req
                           'anchor_text': '$(1+i)+(1-i)=2$。', 'position': 'after'}}]}}
     original = deepcopy(raw)
     client = Client([{'verdicts': [{'status': 'pass', 'reason': '离线替身仅验证宿主完整送审。'}]}])
-    with review_mode('balanced'):
+    with review_override(True):
         result = normalize_author_output(raw, teaching_case()[1])
         review_content(result['content'], {}, teaching_case()[1], (), None, client,
                        author_media=result['media_requirements'])
@@ -134,7 +134,7 @@ def test_false_answer_and_plain_feedback_remain_readable_without_guessed_scoring
     raw = {'content': '正文', 'learning_checks': [
         {'id': 'Q', 'prompt': '判断命题', 'answer': False, 'answer_index': 0,
          'options': ['不能覆盖显式False'], 'feedback': '原作者的核对说明'}]}
-    with review_mode('balanced'):
+    with review_override(True):
         content = normalize_author_output(raw, teaching_case()[1])['content']
         doc = project_reader(content, teaching_case()[1]['reference_catalog']).as_dict()
     assert content['learning_checks'][0]['answer'] is False
@@ -145,5 +145,5 @@ def test_false_answer_and_plain_feedback_remain_readable_without_guessed_scoring
 
 def test_full_registry_does_not_enable_loose_aliases():
     from aiforstudy.blocks.content.reader_fields import _registry_tree, _leaves
-    with review_mode('full'):
+    with review_override(True):
         assert list(_leaves({'examples':[{'solution':'宽松别名'}]}, _registry_tree())) == []

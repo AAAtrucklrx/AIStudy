@@ -8,7 +8,7 @@ import pytest
 
 from aiforstudy.blocks.content.generation import generate_content
 from aiforstudy.blocks.content.content_contracts import content_digest
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from test_lesson import OfflineAuthor, author_case
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,10 +29,10 @@ def test_products_do_not_depend_on_unit_order():
     assert forward == backward
 
 
-@pytest.mark.parametrize('mode', ['full', 'balanced'])
+@pytest.mark.parametrize('mode', [True])
 def test_two_units_in_threads_match_serial_generation(mode):
     cases = [author_case('CH01-S01'), author_case('CH02-S01')]
-    with review_mode(mode):
+    with review_override(mode):
         serial = [run_unit(c) for c in cases]
         with ThreadPoolExecutor(max_workers=2) as pool:
             # Match the production Runner: each worker receives the run's mode,

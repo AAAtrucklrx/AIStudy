@@ -3,7 +3,7 @@ import pytest
 
 from aiforstudy.blocks.render.readiness import (MEDIA_VERIFIED_SCOPE, failure_category, media_dimensions,
                                                 media_doubt_tier, reader_problem_summary)
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 
 
 @pytest.mark.parametrize('verdicts, tier', [
@@ -31,7 +31,7 @@ def test_media_dimensions_and_unified_failure_names():
 def test_problem_summary_prefixes_media_tier():
     data = {'units': {'U': {'reader_document': {'blocks': []}, 'review_outcome': {'status': 'unverified'},
                             'diagnostic_problems': [{'reason': 'dx 区间不对应', 'tier': '可修疑点'}]}}}
-    with review_mode('balanced'):
+    with review_override(True):
         rows = reader_problem_summary(data, ['U'])
     assert '【可修疑点】dx 区间不对应' in rows[0]['reasons']
 

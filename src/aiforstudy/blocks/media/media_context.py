@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import re
-from ...core.review_mode import current_review_mode
+from ...core.review_mode import review_enabled
 from ..audit.evidence import resolve_json_pointer
 
 OUTLINE_CHARS = 90
@@ -205,7 +205,7 @@ def generation_input(content, approval, request):
         if isinstance(raw, dict) and not resolvable(raw.get('pointer')):
             projected.update(deepcopy(raw))
     return {'schema_version': GENERATION_INPUT_VERSION,
-            'review_mode': current_review_mode(),
+            'review_enabled': review_enabled(),
             'request': projected_request,
             'approved_content': {key: focused[key] for key in
                                  ('section_outline', 'related_excerpts', 'referenced_entries')},

@@ -10,9 +10,8 @@ from typing import Any, Callable, Protocol
 
 from ..core.digest import digest_file, digest_of
 from ..core.json_syntax import loads_json_syntax
-from ..core.review_mode import reviews_frozen
 KIND_CACHE, KIND_CALL, KIND_RETRY = "cache", "call", "retry"
-from ..errors import (AifsError, BudgetExceeded, Cancelled, CapabilityError,
+from ..errors import (AifsError, Cancelled, CapabilityError,
                       ConfigError, ContractError)
 from ..pipeline.execution_control import ExecutionControl, ExecutionScope, AttemptLimitExceeded
 from ..pipeline.services import CancelToken
@@ -287,10 +286,7 @@ class Gateway:
             cached = None
         if cached is not None:
             try:
-                payload = (loads_json_syntax(cached["text"]) if reviews_frozen()
-                           else json.loads(cached["text"]))
-                if not reviews_frozen() and not isinstance(payload, dict):
-                    raise ValueError("object required")
+                payload = (loads_json_syntax(cached["text"]))
             except (ValueError, KeyError, TypeError):
                 cached = None
             else:
@@ -414,9 +410,7 @@ class Gateway:
             # Provider usage is deliberately ignored by execution. Protocol state is the only
             # input to retry; malformed billing metadata cannot discard an answer.
             try:
-                payload = loads_json_syntax(text) if reviews_frozen() else json.loads(text)
-                if not reviews_frozen() and not isinstance(payload,dict):
-                    raise ValueError('响应必须为 JSON 对象')
+                payload = loads_json_syntax(text)
             except (ValueError,TypeError) as exc:
                 last_error = self._response_failure(scope,lease,text=text,metadata=metadata,
                     max_tokens=max_tokens,problem=f'bad-json: {exc}',recovery=recovery)

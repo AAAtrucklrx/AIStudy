@@ -31,7 +31,7 @@ def test_media_content_discovery_uses_two_lesson_rounds_and_keeps_html(tmp_path,
     caps = read_json(workspace.root/'config/capabilities.json')
     caps['render_environment']['worker_dir'] = str(root/'tools/manim_worker')
     write_json_atomic(workspace.root/'config/capabilities.json', caps)
-    write_json_atomic(workspace.root/'config/review_mode.json', {'mode': 'balanced'})
+    write_json_atomic(workspace.root/'config/review_mode.json', {'review': True})
     transport = MediaContentTransport()
     result, store = execute(build_engine(_request(), workspace, providers=Providers(llm=transport)))
     assert result.status == 'needs_review', result.as_dict()

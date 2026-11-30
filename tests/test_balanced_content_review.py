@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from aiforstudy.blocks.content.review import review_content
 from support.content_case import teaching_case
 
@@ -35,7 +35,7 @@ def review(client, **kwargs):
     content, source = teaching_case()
     content.update(teaching_plan={'claims': [{'id': 'broken', 'source_refs': []}]},
                    math_models=[{'unmodeled': True}])
-    with review_mode('balanced'):
+    with review_override(True):
         return review_content(content, {}, source, (), None, client, **kwargs).as_dict()
 
 

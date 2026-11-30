@@ -5,7 +5,7 @@ from PIL import Image
 from aiforstudy.blocks.media import validation
 from aiforstudy.blocks.media.code_execution import _feedback
 from aiforstudy.core.digest import digest_file
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from aiforstudy.errors import ContractError
 
 
@@ -29,7 +29,7 @@ def test_balanced_catalog_binds_actual_capture_and_refuses_changed_feedback(
     request = {'request_id': 'R', 'kind': 'drawing', 'caption': '坐标'}
     result = {'source_dir': str(tmp_path), 'resources': [{
         'kind': 'image', 'relative_path': image.name, 'sha256': digest_file(image)}]}
-    with review_mode('balanced'):
+    with review_override(True):
         report = validation.validate_media(request, result, client=Reviewer(),
                                            content={}, workspace_root=tmp_path)
         frame = report['evidence_catalog']['frame:1']

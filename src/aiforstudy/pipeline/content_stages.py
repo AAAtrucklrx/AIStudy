@@ -1,32 +1,22 @@
 """Graph 5 source-bound content, criterion review and immutable host receipts."""
 
 from __future__ import annotations
-import json
 import re
 from copy import deepcopy
-from dataclasses import replace
 from pathlib import Path
 from ..blocks.content.content_contracts import content_digest, as_dict, parse_content
 from ..blocks.content.content_policy import (
     load_content_policy,
-    check_content,
-)
-from ..blocks.content.review_document import (
-    build_review_document,
-)
-from ..blocks.content.content_approval import (
-    approve_content,
-    validate_content_approval,
 )
 from ..blocks.content.generation import generate_content
 from ..blocks.content.review_outcome import content_identity
-from ..blocks.audit.contracts import validate_ticket, make_ticket_id
+from ..blocks.audit.contracts import validate_ticket
 from ..contracts.artifact import ArtifactRef
 from ..contracts.stage import StageResult
 from ..contracts.enums import QualityState
 from ..core.digest import digest_file
 from ..core.jsonio import read_json, read_json_soft, write_json_atomic
-from ..core.review_mode import reviews_frozen, frozen_review, substantive_reviews_enabled, current_review_mode
+from ..core.review_mode import unreviewed, review_enabled
 from ..errors import ContractError
 from .services import reraise_control_error
 from .graph import MEDIA_TICKET_STAGES
@@ -260,41 +250,10 @@ def _structural_context(ctx):
     return source_context_from_frozen(_collect_source(ctx), learner_profile=load_learner_profile())
 
 
-def _base_frozen_context(ctx):
-    """Reconstruct source authority without making a model call.
-
-    D16 修复（实测 run-20261011-192312-e78388）：实现指纹漂移**不等于**已有的语义盘点作废。
-    原实现在指纹不等时直接退回 `structural_only`，于是既存正文的 `source_context_hash`
-    与当前 frozen 上下文不一致，`media_plan` 报"内容来源已变化"并连带 blocked 一串节点。
-    现在：只要冻结响应能被**当前实现**重新校验通过，就照旧按语义版重放（判据没放松，
-    `validate_source_inventory` 仍逐条核对）；真的重放不通过才退回结构版。
-    """
-    from ..blocks.content.source_inventory import validate_source_inventory
-    source = _structural_context(ctx)
-    if reviews_frozen():
-        return source.as_dict()
-    path = _root(ctx) / 'source_context' / _unit(ctx) / 'current.json'
-    cached = read_json_soft(path) or {}
-    if cached.get('structural_digest') != source.digest:
-        # 结构输入本身变了：缓存与当前来源无关，只能用当前结构版。
-        return source.as_dict()
-    if not cached.get('response'):
-        return source.as_dict()
-    try:
-        refined = validate_source_inventory(source, cached.get('response'))
-        if cached.get('semantic_digest') != refined.digest:
-            raise ContractError('source inventory cache digest mismatch')
-    except ContractError:
-        if cached.get('inventory_implementation') == _inventory_identity():
-            raise  # 同一实现下摘要对不上 = 缓存损坏，不能静默降级
-        return source.as_dict()
-    return refined.as_dict()
-
-
 def _frozen_context(ctx, *, latest_concepts=False):
     """Keep a published draft's exact source; new writing uses reviewed corrections."""
     from ..blocks.content.concept_corrections import load_corrections, overlay_context
-    source = _base_frozen_context(ctx)
+    source = _structural_context(ctx).as_dict()
     head = read_json_soft(_root(ctx)/'content'/_unit(ctx)/'current.json') or {}
     if head and not latest_concepts:
         if head.get('source_context_ref'):
@@ -313,36 +272,6 @@ def _frozen_context(ctx, *, latest_concepts=False):
     return overlay_context(source, load_corrections(_root(ctx)))
 
 
-def _inventory_identity():
-    from ..blocks.content import source_inventory, source_context, generation_corrections
-    from ..core import source_boundaries
-    return {module.__name__: digest_file(Path(module.__file__))
-            for module in (source_inventory, source_context, source_boundaries, generation_corrections)}
-
-
-def _prepare_source_context(ctx, client):
-    from ..blocks.content.source_inventory import extract_source_inventory
-    current = _frozen_context(ctx)
-    if current['obligation_extraction_status'] == 'semantic_verified':
-        return current
-    source = _structural_context(ctx)
-    base = _root(ctx) / 'source_context' / _unit(ctx)
-    def preserve(data):
-        directory = base / 'responses'
-        number = len(list(directory.glob('*.json'))) + 1
-        write_json_atomic(directory / f'{number:06d}.json',
-                          {'structural_digest':source.digest,'response':data})
-    journal = _generation_journal(ctx, 'source_context', 'inventory')
-    frozen = _generation_input(ctx, journal, {'previous_rejection':_previous_rejection(ctx, 'source_context')})
-    refined = extract_source_inventory(source, client, response_sink=preserve, correction_journal=journal,
-        previous_rejection=frozen['previous_rejection'])
-    accepted_response = read_json(journal)['attempts'][-1]['response']
-    write_json_atomic(base / 'current.json', {'structural_digest':source.digest,
-        'semantic_digest':refined.digest,'response':accepted_response,
-        'inventory_implementation':_inventory_identity()})
-    return refined.as_dict()
-
-
 def _artifact(ctx, path, kind, dependency):
     return ArtifactRef(
         book_id=ctx.context.book_id,
@@ -354,12 +283,6 @@ def _artifact(ctx, path, kind, dependency):
         producer_version=VERSION,
         dependency_digest=dependency,
     ).with_content()
-
-
-def _source_artifacts(ctx):
-    base = _root(ctx) / 'source_context' / _unit(ctx)
-    return tuple(_artifact(ctx, path, 'content.source_inventory', digest_file(path))
-                 for path in sorted(base.rglob('*.json')) if path.is_file())
 
 
 def _author_generation_artifacts(ctx):
@@ -374,10 +297,6 @@ def _author_generation_artifacts(ctx):
                  for path in paths)
 
 
-def _generation_attempts(path):
-    return len(read_json(path)['attempts']) if path.is_file() else 0
-
-
 def _publish_revision(ctx, content, context, *, author_media=None, author_response_hash='', previous_author_media=None,
                       defer_media=False):
     unit = _unit(ctx)
@@ -386,9 +305,10 @@ def _publish_revision(ctx, content, context, *, author_media=None, author_respon
     old = read_json_soft(base / "current.json") or {}
     revision = int(old.get("content_revision") or 0) + 1
     path = revisions / f"{revision:06d}.json"
-    frozen = deepcopy(content)
+    from ..blocks.content.json_only import normalize_content
+    frozen = normalize_content(content, context)
     frozen["revision"] = revision
-    frozen = parse_content(frozen).as_dict()
+    parse_content(frozen)
     media=None
     if defer_media:
         # Preserve author intent byte-for-byte. Rebinding belongs to media_plan,
@@ -455,11 +375,9 @@ def load_author_media(ctx,content,*,allow_stale=False,defer_rebind=False):
     from ..blocks.media.author_requirements import validate_author_artifact
     head=read_json(_root(ctx)/'content'/_unit(ctx)/'current.json')
     if not head.get('author_media_ref'):
-        if reviews_frozen():
-            from ..blocks.media.author_requirements import bind_author_requirements
-            return bind_author_requirements({'decisions': [], 'requests': []}, content,
-                author_response_hash='')
-        raise ContractError('缺作者同期媒体需求；历史候选不能自动补 none，须显式提供作者需求')
+        from ..blocks.media.author_requirements import bind_author_requirements
+        return bind_author_requirements({'decisions': [], 'requests': []}, content,
+            author_response_hash='')
     ref=ArtifactRef.from_dict(head['author_media_ref'])
     expected=(_root(ctx)/'author_media'/_unit(ctx)/'revisions'/f"{int(head['content_revision']):06d}.json").resolve()
     if Path(ref.path).resolve()!=expected: raise ContractError('author media head outside immutable revision store')
@@ -496,65 +414,14 @@ def load_content(ctx, approved=False):
         raise ContractError("content head outside immutable revision store")
     ref.verify()
     content = read_json(ref.path)
+    parse_content(content)
     if (
         content_digest(content) != head.get("content_hash")
         or content.get("unit_id") != _unit(ctx)
         or content.get("book_id") != ctx.context.book_id
     ):
         raise ContractError("content head hash/book/unit mismatch")
-    if not approved or reviews_frozen():
-        return content, {}
-    audit_path = _root(ctx) / "text_audit" / f"{_unit(ctx)}.json"
-    if not audit_path.is_file():
-        raise ContractError("missing host content approval")
-    payload = read_json(audit_path).get("payload") or {}
-    approval = payload.get("approval") or {}
-    approval_ref = ArtifactRef.from_dict(payload.get("approval_ref") or {})
-    receipt_dir = (_root(ctx) / "content" / _unit(ctx) / "approvals").resolve()
-    if Path(approval_ref.path).resolve().parent != receipt_dir:
-        raise ContractError("approval outside immutable receipt store")
-    approval_ref.verify()
-    if read_json(approval_ref.path) != approval:
-        raise ContractError("approval envelope differs from host receipt bytes")
-    context = _frozen_context(ctx)
-    policy = load_content_policy(context["learner_profile"])
-    document = build_review_document(content, context["reference_catalog"])
-    validate_content_approval(
-        content, approval, policy, context["source_context_hash"], document
-    )
-    if (
-        approval.get("content_ref") != head["content_ref"]
-        or approval.get("content_revision") != head["content_revision"]
-    ):
-        raise ContractError("content approval revision/ref mismatch")
-    reports = payload.get("check_reports") or []
-    if approval.get("check_report_refs") != [content_digest(r) for r in reports]:
-        raise ContractError("approval check-report digest mismatch")
-    regenerated = approve_content(content, document, reports, policy, source_context=context,
-        math_report=payload.get("math_report"), content_revision=head["content_revision"],
-        content_ref=head["content_ref"], closed_ticket_ids=approval.get("closed_ticket_ids",()),
-        repair_authorities=payload.get('repair_authorities',())).as_dict()
-    if regenerated != approval:
-        raise ContractError("approval differs from current source, math and criterion evidence")
-    if any(validate_ticket(t).is_blocking for t in payload.get("tickets") or []):
-        raise ContractError("content approval has blocking tickets")
-    for origin in MEDIA_TICKET_STAGES:
-        media = (read_json_soft(_root(ctx) / origin / f"{_unit(ctx)}.json") or {}).get(
-            "payload"
-        ) or {}
-        for raw in media.get("tickets") or []:
-            ticket = validate_ticket(raw)
-            if (
-                ticket.kind == "text_content"
-                and ticket.owner == "lesson"
-                and ticket.is_blocking
-                and ticket.target.get("artifact_hash") == content_digest(content)
-                and ticket.ticket_id not in approval.get("closed_ticket_ids", [])
-            ):
-                raise ContractError(
-                    "current content approval revoked by media evidence"
-                )
-    return content, approval
+    return content, {}
 
 
 def _load_tickets(ctx):
@@ -590,7 +457,7 @@ def _load_tickets(ctx):
                                if t.get('ticket_id') == raw.get('ticket_id')), {})
                 # A later media review can rediscover this problem on a newer
                 # body. Reopen the ticket, never the artifact's repair budget.
-                if (not substantive_reviews_enabled() or
+                if (not review_enabled() or
                         (closed.get('target') or {}).get('artifact_hash') == (raw.get('target') or {}).get('artifact_hash')):
                     continue
             ticket = validate_ticket(raw)
@@ -645,19 +512,15 @@ def _with_routes(result, tickets, origin="text_audit"):
 
 
 def _repair_content(ctx,content,context,policy,client,tickets,preserve_response, *, author_media=None):
-    """Repair the previous complete draft in the existing bounded generation.
-
-    Balanced mode may also return explicitly requested media changes; full mode
-    retains its content-only path. No changed-field or binding gate is added.
-    """
+    """Repair the previous complete draft and any media named in the tickets."""
     from ..blocks.content.prompt import build_content_messages
     from ..blocks.content.source_context import SourceContext
-    from ..blocks.content.generation import _math_placeholder_guard, _validate_content_only
+    from ..blocks.content.generation import _validate_author_output
     from ..blocks.content.generation_corrections import run_local_generation
     source = SourceContext.model_validate(as_dict(context))
     frozen = {'source_context': context, 'content': content,
               'repair_tickets': [t.as_dict() for t in tickets]}
-    if substantive_reviews_enabled():
+    if review_enabled():
         frozen['author_media'] = deepcopy(author_media)
     # 与首次生成保持完整正文契约，修复轮无需回抄媒体。
     frozen['output_contract'] = {
@@ -667,7 +530,7 @@ def _repair_content(ctx,content,context,policy,client,tickets,preserve_response,
                         '仅修复工单与 previous_rejection 明确指出的问题及必要关联，未涉及内容保持原样；'
                         '完整指输出范围，不代表从头重新创作。输出前自行对照底稿，恢复无关改动。'),
     }
-    if substantive_reviews_enabled():
+    if review_enabled():
         frozen['output_contract']['instruction'] = (
             '以上一版 content 与 author_media 为底稿，返回完整 content。只修工单明确问题及必要关联；'
             '工单明确指出媒体缺口或原请求必须随正文修正时，同次返回 media_requirements，'
@@ -699,10 +562,10 @@ def _repair_content(ctx,content,context,policy,client,tickets,preserve_response,
     frozen = _generation_input(ctx, journal, repair_input)
     source = SourceContext.model_validate(as_dict(frozen['source_context']))
     def validate_repair(raw):
-        authored = _validate_content_only(raw, source)
+        authored = _validate_author_output(raw, source)
         # The loose author adapter supplies empty media defaults. They are not
         # an instruction to erase an existing request when repair omitted it.
-        if substantive_reviews_enabled() and (not isinstance(raw, dict) or 'media_requirements' not in raw):
+        if not isinstance(raw, dict) or 'media_requirements' not in raw:
             authored.pop('media_requirements', None)
         return authored
 
@@ -711,8 +574,8 @@ def _repair_content(ctx,content,context,policy,client,tickets,preserve_response,
         validate_repair,
         tag=f'content-repair:{_unit(ctx)}',
         correction_tag=f'content-repair-correction:{_unit(ctx)}',
-        response_sink=preserve_response, correction_guard=False if reviews_frozen() else _math_placeholder_guard,
-        correction_journal=journal, max_corrections=2 if substantive_reviews_enabled() else 0)
+        response_sink=preserve_response, correction_guard=False,
+        correction_journal=journal, max_corrections=2)
     authored['_source_context'] = frozen['source_context']
     return authored
 
@@ -763,15 +626,6 @@ def lesson_stage(ctx):
     revised_media = False
     try:
         context = _frozen_context(ctx, latest_concepts=getattr(ctx, 'repair_batch', None) is not None)
-        source_calls = 0
-        if not reviews_frozen() and context['obligation_extraction_status'] != 'semantic_verified':
-            source_client, _ = T._gateway_client(ctx, role='source_inventory', bucket='source_inventory')
-            if source_client is None:
-                raise ContractError('missing independent source inventory transport')
-            source_journal = _generation_journal(ctx, 'source_context', 'inventory')
-            previous_source_calls = _generation_attempts(source_journal)
-            context = _prepare_source_context(ctx, source_client)
-            source_calls = _generation_attempts(source_journal) - previous_source_calls
         policy = load_content_policy(context["learner_profile"])
         batch = getattr(ctx, "repair_batch", None)
         repair_without_draft = False
@@ -779,22 +633,14 @@ def lesson_stage(ctx):
             author_journal = _generation_journal(ctx)
             repair_without_draft = (not (_root(ctx)/'content'/_unit(ctx)/'current.json').is_file()
                                     or author_journal.is_file())
-        rechecking = bool(getattr(ctx, "recheck_only", False)) and not reviews_frozen()
-        if rechecking and batch is not None:
-            raise ContractError("host policy recheck cannot impersonate a repair job")
-        revalidation = False
-        if not reviews_frozen() and not rechecking and batch is None:
-            from .content_revalidation import request_matches_published_candidate
-            revalidation = request_matches_published_candidate(ctx, context, policy)
-            rechecking = revalidation
         imported_path = _root(ctx) / "imported_content" / f"{_unit(ctx)}.json"
-        imported = not rechecking and batch is None and imported_path.is_file()
+        imported = batch is None and imported_path.is_file()
         client, transport = (
             (None, "explicit-candidate-import")
-            if imported or rechecking
+            if imported
             else T._gateway_client(ctx, role="lesson", bucket="chapter")
         )
-        if not imported and not rechecking and client is None:
+        if not imported and client is None:
             raise ContractError("missing lesson model transport")
 
         def preserve_response(data):
@@ -814,31 +660,11 @@ def lesson_stage(ctx):
                 _artifact(ctx, path, "lesson.response", context["source_context_hash"])
             )
 
-        if rechecking:
-            content, _ = load_content(ctx)
-            if content.get("source_context_hash") != context["source_context_hash"]:
-                raise ContractError("host recheck candidate source context changed")
-            if revalidation:
-                from .content_revalidation import validate_published_candidate
-                validate_published_candidate(content, load_author_media(ctx, content), context)
-            transport = "host-policy-recheck"
-        elif imported:
+        if imported:
             imported_data = read_json(imported_path)
-            content = deepcopy(
-                (imported_data.get("payload") or {}).get("content")
-                or imported_data.get("content")
-                or imported_data
-            )
-            if not reviews_frozen() and content.get('_meta',{}).get('schema_version') != '4.0':
-                raise ContractError('old candidates need explicit V4 field mapping; approval is never imported')
-            for key in ("book_id", "unit_id"):
-                if not reviews_frozen() and content.get(key) not in (None, context[key]):
-                    raise ContractError("imported candidate identity mismatch")
-                content[key] = context[key]
-            content["source_context_hash"] = context["source_context_hash"]
-            content["original_text"] = context["original_text"]
-            content["original_sha256"] = context["original_sha256"]
-            parse_content(content)
+            from ..blocks.content.json_only import normalize_author_output
+            authored = normalize_author_output(imported_data.get('payload') or imported_data, context)
+            content = authored['content']
             explicit=(imported_data.get('payload') or imported_data).get('media_requirements')
             if explicit is not None:
                 author_media=explicit
@@ -870,7 +696,7 @@ def lesson_stage(ctx):
                     # 整份重写的合法性由 `rewrite_author_requirements` 独占判定；
                     # `False` = 不套补丁式 `assert_only_paths`（那会把正当的返修判死）。
                     correction_guard=False,
-                    correction_journal=journal)
+                    max_corrections=2, correction_journal=journal)
                 author_media=authored_media
             else:
                 try: previous_author_media=load_author_media(ctx,content,allow_stale=True,defer_rebind=True)
@@ -882,7 +708,7 @@ def lesson_stage(ctx):
                     author_media=(previous_author_media or {}).get('requirements'))
                 content = authored['content']
                 context = authored.pop('_source_context', context)
-                if substantive_reviews_enabled() and 'media_requirements' in authored:
+                if 'media_requirements' in authored:
                     author_media = _merge_balanced_media((previous_author_media or {}).get('requirements'),
                                                          authored['media_requirements'])
                     revised_media = True
@@ -912,37 +738,16 @@ def lesson_stage(ctx):
                 return value
             frozen_input = _generation_input(ctx, journal, author_input)
             context = frozen_input.get('source_context', context)
-            def preserve_derivation(report):
-                path=journal.parent/'host_derivations'/(content_digest(report).split(':')[-1]+'.json')
-                if path.exists():
-                    if read_json(path)!=report:raise ContractError('immutable host derivation differs from replay')
-                else:write_json_atomic(path,report)
             authored = generate_content(context, policy, client, preserve_response,
                                         interaction_capabilities=interaction_caps, correction_journal=journal,
-                                        derivation_sink=preserve_derivation,
-                                        # R3-1/R4：无底稿的返修轮仍是"正文返修"，
-                                        # 只校验正文（媒体需求的问题留到媒体阶段）。
-                                        media_projection=not repair_without_draft,
                                         previous_rejection=frozen_input['previous_rejection'],
                                         available_theorem_names=frozen_input.get('available_theorem_names'),
                                         available_theorem_explanations=frozen_input.get('available_theorem_explanations'))
             author_response_hash = content_digest({'response':read_json(journal)['attempts'][-1]['response']})
             content=authored['content']; author_media=authored.get('media_requirements')
-        if rechecking:
-            frozen = content
-            head_path = _root(ctx) / "content" / _unit(ctx) / "current.json"
-            head = read_json(head_path)
-            media_ref=ArtifactRef.from_dict(head['author_media_ref']).verify() if head.get('author_media_ref') else None
-            refs = (
-                ArtifactRef.from_dict(head["content_ref"]).verify(),
-                *((media_ref,) if media_ref else ()),
-                _artifact(ctx, head_path, "lesson.content_head", content_digest(head)),
-            )
-        else:
-            frozen, head, refs = _publish_revision(ctx, content, context,author_media=author_media,
-                author_response_hash=author_response_hash,previous_author_media=previous_author_media,
-                defer_media=repair_without_draft or (previous_author_media is not None and not revised_media))
-        checks = None if reviews_frozen() else check_content(frozen, context, policy)
+        frozen, head, refs = _publish_revision(ctx, content, context, author_media=author_media,
+            author_response_hash=author_response_hash, previous_author_media=previous_author_media,
+            defer_media=repair_without_draft or (previous_author_media is not None and not revised_media))
         envelope = T._emit(
             ctx,
             name="lesson",
@@ -951,17 +756,12 @@ def lesson_stage(ctx):
             payload={
                 **head,
                 "content": frozen,
-                "checks": checks.as_dict() if checks else {'status':'not_run', 'review_mode':current_review_mode()},
+                "checks": {'status':'not_run'},
                 "content_identity": content_identity(
                     frozen, context['reference_catalog'], policy_digest=policy.digest),
-                "model_calls": source_calls + len(response_refs),
+                "model_calls": len(response_refs),
                 "policy_digest": policy.digest,
                 "generated_policy_digest": head["policy_digest"],
-                "recheck_only": rechecking,
-                "recheck_reason": (
-                    "author request unchanged; current immutable candidate revalidated"
-                    if revalidation else getattr(ctx, "recheck_reason", "") if rechecking else ""
-                ),
                 "transport": transport,
             },
             inputs={
@@ -973,13 +773,8 @@ def lesson_stage(ctx):
         )
         return StageResult.ok(
             ctx.node.stage,
-            outputs=(*refs, envelope, *_author_generation_artifacts(ctx), *_source_artifacts(ctx)),
-            quality_state=(
-                QualityState.NOT_CHECKED if reviews_frozen() else QualityState.NEEDS_REVIEW
-                if imported or checks.blocking_issues
-                else QualityState.ACCEPTED
-            ),
-            findings=checks.blocking_issues if checks else (),
+            outputs=(*refs, envelope, *_author_generation_artifacts(ctx)),
+            quality_state=QualityState.NOT_CHECKED,
             input_files=tuple(
                 str(Path(name) if Path(name).is_absolute() else Path(ctx.context.parse) / name)
                 for name in context["source_inputs"] if name != 'textbook'
@@ -1005,7 +800,7 @@ def lesson_stage(ctx):
             findings=findings,
             repair_requests=directives,
             repair_routes=routes,
-            outputs=(*_author_generation_artifacts(ctx), *_source_artifacts(ctx)),
+            outputs=_author_generation_artifacts(ctx),
         )
 
 
@@ -1018,7 +813,7 @@ def _rejection_directives(ctx, exc, feedback):
     from .repair import RepairDirective, RepairRouteV1
     # Syntax/format corrections have their own finite journal. Re-dispatching
     # them as substantive repairs would grant a fresh correction budget forever.
-    if substantive_reviews_enabled():
+    if review_enabled():
         return (), ()
     if getattr(ctx.node, 'stage', '') != 'lesson':
         return (), ()
@@ -1099,7 +894,7 @@ def _balanced_directives(unit, h, tickets):
 
 def balanced_media_content_repairs(ctx, content, problems):
     """Route confirmed media findings about prose through its existing budget."""
-    if not substantive_reviews_enabled():
+    if not review_enabled():
         return [], (), ()
     from ..blocks.content.review import BALANCED_REVIEW_ID
     from .repair import RepairRouteV1
@@ -1144,7 +939,7 @@ def _balanced_text_audit(ctx, content, context, policy):
         reason = '正文为空，未送审核'
         payload = {'unit_id':unit, 'content_hash':h, 'source_context':context,
             'source_context_hash':context['source_context_hash'], 'policy_digest':policy.digest,
-            'review_mode':'balanced', 'review_status':'not_reviewed',
+            'review_enabled':True, 'review_status':'not_reviewed',
             'review_outcome':outcome('missing', [reason]),
             'review_failure':{'kind':'empty_body', 'reason':reason}, 'approval':None, 'approval_ref':{},
             'shared_concept_corrections':[], 'shared_concept_conflicts':correction_conflicts,
@@ -1155,7 +950,7 @@ def _balanced_text_audit(ctx, content, context, policy):
             'events':[*previous.get('events', []), {'event':'empty_body_not_reviewed', 'content_hash':h}],
             'content_identity':content_identity(content,context['reference_catalog'],policy_digest=policy.digest)}
         ref = T._emit(ctx, name='text_audit', kind='audit.text', file_type='ContentAuditV2', payload=payload,
-            inputs={'content':h,'review_mode':'balanced'}, path=_root(ctx)/'text_audit'/f'{unit}.json')
+            inputs={'content':h,'review_enabled':True}, path=_root(ctx)/'text_audit'/f'{unit}.json')
         return StageResult.ok(ctx.node.stage, outputs=(ref,), quality_state=QualityState.NEEDS_REVIEW,
             findings=[{'code':'EMPTY_BODY', 'why':reason}],
             input_files=(str(_root(ctx)/'content'/unit/'current.json'),))
@@ -1195,7 +990,7 @@ def _balanced_text_audit(ctx, content, context, policy):
             value['available_theorem_names'] = _available_theorem_names(ctx, context)
             value['previous_verdicts'] = [deepcopy(verdict)
                 for prior in previous.get('check_reports') or []
-                if prior.get('review_mode') == 'balanced'
+                if prior.get('review_enabled') is True
                 for verdict in prior.get('verdicts') or []]
             value['previous_content_hash'] = previous.get('content_hash')
         return value
@@ -1225,7 +1020,7 @@ def _balanced_text_audit(ctx, content, context, policy):
         reason = f'正文审核未完成（{kind}：{type(exc).__name__}）；续跑时自动补审'
         payload = {'unit_id':unit, 'content_hash':h, 'source_context':context,
             'source_context_hash':context['source_context_hash'], 'policy_digest':policy.digest,
-            'review_mode':'balanced', 'review_status':'incomplete',
+            'review_enabled':True, 'review_status':'incomplete',
             'review_identity':review_identity,
             'review_outcome':outcome('unverified', [reason]),
             'review_failure':{'kind':kind, 'reason':str(exc)[:500]}, 'approval':None, 'approval_ref':{},
@@ -1237,7 +1032,7 @@ def _balanced_text_audit(ctx, content, context, policy):
             'events':[*previous.get('events', []), {'event':'review_incomplete', 'content_hash':h, 'kind':kind}],
             'content_identity':content_identity(content,context['reference_catalog'],policy_digest=policy.digest)}
         ref = T._emit(ctx, name='text_audit', kind='audit.text', file_type='ContentAuditV2', payload=payload,
-            inputs={'content':h,'review_mode':'balanced'}, path=_root(ctx)/'text_audit'/f'{unit}.json')
+            inputs={'content':h,'review_enabled':True}, path=_root(ctx)/'text_audit'/f'{unit}.json')
         return StageResult.ok(ctx.node.stage, outputs=(ref,*refs), quality_state=QualityState.NEEDS_REVIEW,
             findings=[{'code':'REVIEW_INCOMPLETE', 'why':reason}],
             input_files=(str(_root(ctx)/'content'/unit/'current.json'),))
@@ -1277,7 +1072,7 @@ def _balanced_text_audit(ctx, content, context, policy):
             frozen_tickets[tid]['status'] = 'closed'
     payload = {'unit_id':unit, 'content_hash':h, 'source_context':context,
         'source_context_hash':context['source_context_hash'], 'policy_digest':policy.digest,
-        'review_mode':'balanced', 'review_status':'reviewed',
+        'review_enabled':True, 'review_status':'reviewed',
         'review_identity':review_identity,
         'review_outcome':outcome('verified' if accepted else 'known_error' if known else 'unverified', reasons),
         'review_failure':report['review_failure'], 'approval':None, 'approval_ref':{},
@@ -1289,7 +1084,7 @@ def _balanced_text_audit(ctx, content, context, policy):
             'ticket_ids':[t.ticket_id for t in tickets], 'closed_ticket_ids':sorted(closed)}],
         'content_identity':content_identity(content,context['reference_catalog'],policy_digest=policy.digest)}
     ref = T._emit(ctx, name='text_audit', kind='audit.text', file_type='ContentAuditV2', payload=payload,
-        inputs={'content':h,'review_mode':'balanced'}, path=_root(ctx)/'text_audit'/f'{unit}.json')
+        inputs={'content':h,'review_enabled':True}, path=_root(ctx)/'text_audit'/f'{unit}.json')
     directives = _balanced_directives(unit, h, fresh)
     return _with_routes(StageResult.ok(ctx.node.stage, outputs=(ref,*refs),
         quality_state=QualityState.ACCEPTED if accepted else QualityState.NEEDS_REVIEW,
@@ -1300,231 +1095,26 @@ def _balanced_text_audit(ctx, content, context, policy):
 
 def text_audit_stage(ctx):
     """One host check/review attempt; retry budgets stay in RepairCoordinator."""
-    from ..blocks.content.content_policy import applicable_items
-    from ..blocks.content.review import review_content, build_evidence_catalog, external_review_items
-    from ..blocks.content.math_checks import check_content_math, math_review_items, NO_FALLBACK
-    from ..blocks.content.review_partial import build_partial_review_report
-    from ..blocks.content.review_aliases import decode_evidence_response
-    from ..blocks.content.repair import finding_ticket, reconcile_tickets
-    from .diagnostics import technical_ticket
-    from ..blocks.content.review_outcome import content_identity, outcome
+    from ..blocks.content.review_outcome import content_identity
     ctx.services.cancel.checkpoint()
     T, unit = _t(), _unit(ctx)
-    response_refs = []
     try:
         content, _ = load_content(ctx)
         context = _frozen_context(ctx)
         policy = load_content_policy(context['learner_profile'])
-        if substantive_reviews_enabled():
+        if review_enabled():
             return _balanced_text_audit(ctx, content, context, policy)
-        if reviews_frozen():
-            h = content_digest(content)
-            payload = {'unit_id':unit, 'content_hash':h, 'source_context':context,
-                'source_context_hash':context['source_context_hash'], 'policy_digest':policy.digest,
-                'review_mode':'json_only', 'review_status':'not_run',
-                'review_outcome':frozen_review(), 'approval':None, 'approval_ref':{},
-                'check_reports':[], 'math_report':None, 'tickets':[],
-                'content_identity':content_identity(content,context['reference_catalog'],policy_digest=policy.digest)}
-            ref = T._emit(ctx,name='text_audit',kind='audit.text',file_type='ContentAuditV2',payload=payload,
-                inputs={'content':h,'review_mode':'json_only'},path=_root(ctx)/'text_audit'/f'{unit}.json')
-            return StageResult.ok(ctx.node.stage,outputs=(ref,),quality_state=QualityState.NOT_CHECKED,
-                input_files=(str(_root(ctx)/'content'/unit/'current.json'),))
-        if content.get('source_context_hash') != context['source_context_hash']:
-            raise ContractError('content source context changed')
-        doc = build_review_document(content, context['reference_catalog'])
-        local = check_content(content, context, policy)
-        previous_tickets, previous = _load_tickets(ctx)
-        # An author-media batch reruns text_audit after publishing its revision.
-        # Its tickets belong to media_plan's intent/anchor recheck, never to the
-        # body reviewer or its lesson:<unit> directive/hash namespace.
-        previous_tickets=[t for t in previous_tickets
-                          if t.target['artifact_id']!='author-media:'+unit]
-        authorities = {t['ticket_id']: t for t in previous.get('repair_authorities', [])}
-        authorities.update({t.ticket_id: t.as_dict() for t in previous_tickets
-                            if t.target.get('rule') == 'POST_MEDIA_CONTENT'})
-        repair_authorities = list(authorities.values())
         h = content_digest(content)
-        catalog = build_evidence_catalog(content, doc, context)
-        fresh = [finding_ticket(content,context,policy,row,catalog,deterministic=True)
-                 for row in local.blocking_issues]
-        reports, math_report, semantic = [local.as_dict()], {}, None
-        unresolved_reasons, review_failure = [], {}
-        current_external_failures = set()
-        transport = 'host-local-checks'
-        def review_problem(problem, rule='CONTENT-REVIEW-PROTOCOL'):
-            ticket=technical_ticket(unit_id=unit,artifact_id='lesson:'+unit,artifact_hash=h,
-                problem=problem,source=context['source_text'],owner='reviewer',kind='evidence_format',
-                allowed_paths=('/review/verdicts',),action='仅重试当前正文的审核并补齐证据；禁止改正文。',
-                expected='返回绑定当前来源与逐标准证据的有效审核；无法核实必须如实说明。',rule=rule)
-            fresh.append(replace(ticket,previous_attempt={'protocol':True,'closure_reason':problem}))
-        # R2-1（用户选 A）：**本地判据不再短路复核**。原来 `if not local.blocking_issues:`
-        # 让"结构/覆盖/依据/自测完整性"等机器判据一旦失败就整节 known_error，
-        # 模型质量复核**一条都不跑**（实测 run-20261011-220452：SS01 没有 ReviewReportV2、
-        # 没有 review_exchanges）。现在机器判据只产**可执行反馈**（工单带位置 + 怎么算过），
-        # 复核照常进行；两者合并后交给生成模型重写。
-        math_report = check_content_math(content,cancel=lambda:bool(getattr(ctx.services.cancel,'cancelled',False))).as_dict()
-        ctx.services.cancel.checkpoint()
-        for row in math_report['checks']:
-            if row['status']=='fail':
-                fresh.append(finding_ticket(content,context,policy,{
-                    'rule_id':'MATH-REPRESENTATION','subject_id':row['claim_id'],
-                    'issue_key':'math:'+row['model_id']+':'+row['relation_id'],
-                    'problem':row['reason'],'expected':'同一模型主张经数学验证通过，或保留准确条件并给出独立来源论证。',
-                    'repair_hint':'核对所绑定数学对象、定义域、条件和预期结果；修复后重跑独立数学检查。'},
-                    catalog,deterministic=True))
-            elif row['status'] not in {'pass','unknown'} or row.get('reason_code') in NO_FALLBACK:
-                reason_code = row.get('reason_code') or 'not_run'
-                reason = 'mathematical verification incomplete: '+row.get('reason','unknown')
-                detail = {'kind': 'timeout' if reason_code == 'timeout' else
-                          'cancelled' if reason_code == 'cancelled' else 'internal',
-                          'reason':reason, 'reason_code':reason_code,
-                          'model_id':row.get('model_id'), 'relation_id':row.get('relation_id')}
-                if not review_failure:
-                    review_failure = {**detail, 'failures':[]}
-                review_failure['failures'].append(detail)
-                unresolved_reasons.append(reason)
-        if not review_failure:
-            exchanges=[]
-            review_items=applicable_items(content,context,policy)+external_review_items(content,policy,repair_authorities)
-            frozen_review_items=[*review_items,*math_review_items(content,policy,math_report)]
-            review_catalog=build_evidence_catalog(content,doc,context,math_report)
-            def preserve(data):
-                directory=_root(ctx)/'content'/unit/'review_responses'
-                sequence=len(list(directory.glob('*.json')))+1
-                path=directory/f'{sequence:06d}.json'
-                write_json_atomic(path,{'content_hash':h,'response':data})
-                response_refs.append(_artifact(ctx,path,'content.review_response',h))
-            def preserve_exchange(data):
-                directory=_root(ctx)/'content'/unit/'review_exchanges'
-                sequence=len(list(directory.glob('*.json')))+1
-                path=directory/f'{sequence:06d}.json'
-                write_json_atomic(path,data)
-                exchanges.append(deepcopy(data))
-                response_refs.append(_artifact(ctx,path,'content.review_exchange',h))
-            try:
-                client,transport=T._gateway_client(ctx,role='text_judge',bucket='text_audit')
-                if client is None:
-                    from ..errors import CapabilityError
-                    raise CapabilityError('missing content review transport')
-                semantic=review_content(content,doc,context,review_items,
-                    math_report,client,response_sink=preserve,exchange_sink=preserve_exchange,
-                    available_theorem_names=_available_theorem_names(ctx, context),
-                    repair_context={'previous_tickets':[t.as_dict() for t in previous_tickets],
-                                    'machine_findings':local.as_dict(), 'math_findings':math_report}).as_dict()
-            except Exception as exc:
-                reraise_control_error(exc)
-                from ..providers.review_failures import classify_review_failure
-                failure_kind = classify_review_failure(exc)
-                reason = type(exc).__name__+': '+str(exc)
-                review_failure = {'kind':failure_kind, 'reason':reason}
-                if failure_kind == 'protocol':
-                    review_problem(reason)
-                else:
-                    unresolved_reasons.append(reason)
-                # Retain only rows revalidated against this invocation's
-                # host-captured exchanges. Never trust a partial report
-                # attached by a transport, or reuse an older content head.
-                semantic=build_partial_review_report(content,context,
-                    frozen_review_items,review_catalog,exchanges,exc,
-                    decode_response=decode_evidence_response)
-            if semantic:
-                reports.append(semantic)
-                fresh.extend(finding_ticket(content,context,policy,row,semantic['evidence_catalog'])
-                             for row in semantic['blocking_issues']+semantic['warnings']
-                             if row['rule_id'] != 'POST_MEDIA_CONTENT' and row.get('status')=='fail')
-                uncertain=[row for row in semantic['blocking_issues'] if row.get('status')!='fail']
-                unresolved_reasons.extend(row.get('reason','审核无法核实') for row in uncertain)
-                for row in uncertain:
-                    if (row.get('status')=='unknown' and row['rule_id']!='POST_MEDIA_CONTENT'
-                            and row['criterion_id'] not in semantic.get('unresolved_criteria',[])):
-                        ticket=finding_ticket(content,context,policy,row,semantic['evidence_catalog'])
-                        fresh.append(replace(ticket,previous_attempt={**ticket.previous_attempt,'unverified':True}))
-                current_external_failures = {ticket.ticket_id for ticket in previous_tickets
-                    if ticket.target.get('rule') == 'POST_MEDIA_CONTENT' and any(
-                        row.get('status') == 'fail' and row.get('criterion_id') ==
-                        f'external:{ticket.ticket_id}:{criterion.criterion_id}'
-                        for row in semantic['blocking_issues']
-                        for criterion in ticket.criteria if criterion.required)}
-        # An open historical ticket is evidence to retain, not a new verdict.
-        # Dispatch requires this invocation's validated failure/protocol defect.
-        current_ticket_ids = {ticket.ticket_id for ticket in fresh} | current_external_failures
-        known_error_ids = {ticket.ticket_id for ticket in fresh
-            if ticket.kind != 'evidence_format' and ticket.owner != 'reviewer'
-            and not (ticket.previous_attempt or {}).get('unverified')} | current_external_failures
-        # Reconciliation retargets retained tickets to the current repair head.
-        # Keep the independently confirmed failure version separate so a later
-        # unknown cannot turn that retargeting into evidence against this head.
-        previous_tickets = [replace(ticket,previous_attempt={**(ticket.previous_attempt or {}),
-            'confirmed_content_hash':h if ticket.ticket_id in current_external_failures else
-                (ticket.previous_attempt or {}).get('confirmed_content_hash',None if
-                    (ticket.previous_attempt or {}).get('unverified') else ticket.target.get('artifact_hash'))})
-            if ticket.kind != 'evidence_format' and ticket.owner != 'reviewer' else ticket
-            for ticket in previous_tickets]
-        confirmed={t.ticket_id:(t.previous_attempt or {}).get('confirmed_content_hash') for t in previous_tickets}
-        fresh = [replace(ticket,previous_attempt={**(ticket.previous_attempt or {}),
-            'unverified':bool((ticket.previous_attempt or {}).get('unverified')),
-            'confirmed_content_hash':confirmed.get(ticket.ticket_id) if
-                (ticket.previous_attempt or {}).get('unverified') else h})
-            if ticket.kind != 'evidence_format' and ticket.owner != 'reviewer'
-            else ticket
-            for ticket in fresh]
-        known_error_ids.update(ticket.ticket_id for ticket in previous_tickets
-            if (ticket.previous_attempt or {}).get('confirmed_content_hash') == h
-            and ticket.kind != 'evidence_format' and ticket.owner != 'reviewer')
-        protocol_closed=[t.ticket_id for t in previous_tickets if (t.previous_attempt or {}).get('protocol') and semantic and semantic['decision']=='accepted']
-        previous_active=[t for t in previous_tickets if t.ticket_id not in protocol_closed]
-        executed = {'rule:'+r['rule_id'] for r in local.rule_results
-                    if r['executed'] and r['status'] in ('pass','fail')}
-        executed.update('math:'+r['model_id']+':'+r['relation_id'] for r in math_report.get('checks',[])
-                        if r['status'] == 'pass')
-        tickets,closed=reconcile_tickets(fresh,previous_active,semantic['verdicts'] if semantic else [],content_hash=h,executed_checks=executed)
-        closed_ids=(set(previous.get('closed_ticket_ids',[])) | set(closed) | set(protocol_closed)) - {t.ticket_id for t in tickets}
-        blocking=[t for t in tickets if t.is_blocking]
-        frozen={t['ticket_id']:t for t in previous.get('frozen_tickets',[])}
-        frozen.update({t.ticket_id:t.as_dict() for t in previous_tickets+tickets})
-        for tid in closed_ids:
-            if tid in frozen: frozen[tid]['status']='closed'
-        approval,approval_ref={},None
-        if not blocking and semantic and semantic['decision']=='accepted':
-            head=read_json(_root(ctx)/'content'/unit/'current.json')
-            approval=approve_content(content,doc,reports,policy,source_context=context,math_report=math_report,
-                book_id=ctx.context.book_id,content_revision=head['content_revision'],
-                content_ref=head['content_ref'],closed_ticket_ids=closed_ids,repair_authorities=repair_authorities).as_dict()
-            path=_root(ctx)/'content'/unit/'approvals'/(content_digest(approval).replace('sha256:','')+'.json')
-            if path.exists() and read_json(path)!=approval: raise ContractError('immutable receipt collision')
-            if not path.exists():write_json_atomic(path,approval)
-            approval_ref=_artifact(ctx,path,'content.approval',h)
-        history=[*previous.get('events',[]),{'event':'criterion_review','content_hash':h,
-            'ticket_ids':[t.ticket_id for t in tickets],'closed_ticket_ids':closed+protocol_closed}]
-        payload={'unit_id':unit,'content_hash':h,'policy_digest':policy.digest,
-            'source_context':context,
-            'content_identity':content_identity(content,context['reference_catalog'],policy_digest=policy.digest),
-            'review_outcome':outcome('verified' if approval else 'known_error' if any(
-                t.ticket_id in known_error_ids for t in blocking) else 'unverified',
-                list(dict.fromkeys([t.problem for t in blocking] + unresolved_reasons))),
-            'review_failure':review_failure,
-            'source_context_hash':context['source_context_hash'],'review_document':doc.as_dict(),
-            'check_reports':reports,'math_report':math_report,'approval':approval,
-            'approval_ref':approval_ref.as_dict() if approval_ref else {},
-            'tickets':[t.as_dict() for t in tickets],'frozen_tickets':list(frozen.values()),
-            'closed_ticket_ids':sorted(closed_ids),'events':history,'transport':transport,
-            'repair_authorities':repair_authorities}
-        ref=T._emit(ctx,name='text_audit',kind='audit.text',file_type='ContentAuditV2',payload=payload,
-            inputs={'content':h,'source':context['source_context_hash'],'policy':policy.digest},
-            path=_root(ctx)/'text_audit'/f'{unit}.json')
-        # A current, validated content failure takes precedence over rechecking
-        # an unrelated protocol defect on the same known-bad body. Preserve all
-        # tickets; the next current-head audit still evaluates technical issues.
-        from .repair import content_ticket_dispatch
-        current_blocking=[t for t in blocking if t.ticket_id in current_ticket_ids]
-        content_repairs=[t for t in current_blocking if content_ticket_dispatch(t)[2]=='content']
-        dispatch=content_repairs or current_blocking
-        return _with_routes(StageResult.ok(ctx.node.stage,outputs=(ref,*((approval_ref,) if approval_ref else ()),*response_refs),
-            quality_state=QualityState.ACCEPTED if approval else QualityState.NEEDS_REVIEW,
-            findings=[{'ticket_id':t.ticket_id,'code':t.target['rule'],'why':t.problem} for t in blocking],
-            repair_requests=tuple(T._ticket_directives(dispatch,unit,h)),
-            input_files=(str(_root(ctx)/'content'/unit/'current.json'),
-                str(_root(ctx)/'source_context'/unit/'current.json'),str(Path(ctx.context.parse)/context['original_text']))),dispatch)
+        payload = {'unit_id':unit, 'content_hash':h, 'source_context':context,
+            'source_context_hash':context['source_context_hash'], 'policy_digest':policy.digest,
+            'review_enabled':False, 'review_status':'not_run',
+            'review_outcome':unreviewed(), 'approval':None, 'approval_ref':{},
+            'check_reports':[], 'math_report':None, 'tickets':[],
+            'content_identity':content_identity(content,context['reference_catalog'],policy_digest=policy.digest)}
+        ref = T._emit(ctx,name='text_audit',kind='audit.text',file_type='ContentAuditV2',payload=payload,
+            inputs={'content':h,'review_enabled':False},path=_root(ctx)/'text_audit'/f'{unit}.json')
+        return StageResult.ok(ctx.node.stage,outputs=(ref,),quality_state=QualityState.NOT_CHECKED,
+            input_files=(str(_root(ctx)/'content'/unit/'current.json'),))
     except Exception as exc:
         reraise_control_error(exc)
-        return StageResult.blocked(ctx.node.stage,f'content review blocked: {type(exc).__name__}: {exc}',outputs=tuple(response_refs))
+        return StageResult.blocked(ctx.node.stage,f'content review blocked: {type(exc).__name__}: {exc}')

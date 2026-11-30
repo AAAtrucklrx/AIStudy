@@ -13,13 +13,13 @@
 - 主程序：`src/aiforstudy/`
 - 阶段图：`src/aiforstudy/pipeline/graph.py`
 - 运行预算：`config/execution.json`
-- 审核模式：`config/review_mode.json`
+- 审核开关：`config/review_mode.json`
 - 模型配置：`config/models.json`
 
 ## 不可违反的底线
 
 1. **一套引擎**：CLI 与 UI 共用主引擎，不另起炉灶。根目录 `blocks/`、`lib/`、`tools/` 仍有调用，删除前先查引用和 `MANIFEST.in`。
-2. **状态诚实**：生成完成、可预览、审核通过、可发布是独立状态，不伪造通过；`balanced` 模式不硬套 `full` 的全部结构门禁。
+2. **状态诚实**：生成完成、可预览、审核通过、可发布是独立状态，不伪造通过，JSON 通信只校验必要结构。
 3. **缓存与恢复**：缓存复用必须核对输入身份和文件哈希；断点恢复保留已有尝试次数，不重置预算。
 4. **配置显式**：相对路径按当前工作区解析；缺凭据或依赖直接报错，不偷偷换模型、换供应商或跨工作区借数据。
 5. **保护资产**：`prompts/*.md` 是运行时程序资产，不当普通文档删改，改后必须验证调用方和缓存键；`THIRD_PARTY_NOTICES/` 与测试夹具说明保留。

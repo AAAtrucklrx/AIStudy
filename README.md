@@ -40,7 +40,7 @@ python3.12 -m venv .venv-linux
 ```
 
 > 运行模式：`release` 走真实模型；`replay` 只复用本地有效缓存；`smoke` 仅用本地替身跑流程。  
-> 默认审核模式为 `balanced`（见 `config/review_mode.json`），执行与预算策略见 `config/execution.json`。
+> `config/review_mode.json` 默认启用正文和成品审核。将 `review` 设为 `false` 可关闭实质审核，阶段仍会校验 JSON 通信格式。执行与预算策略见 `config/execution.json`。
 
 ## 代码地图
 

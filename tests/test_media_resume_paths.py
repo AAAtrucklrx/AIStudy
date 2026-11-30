@@ -10,7 +10,7 @@ from aiforstudy.blocks.media.code_execution import execute_code
 from aiforstudy.core.digest import digest_file
 from aiforstudy.core.jsonio import write_json_atomic
 from aiforstudy.core.resource_files import resource_run_root
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from test_media_code_contracts import approved_case
 from test_media_code_execution import mock_runtime
 
@@ -37,7 +37,7 @@ def pending_draft(tmp_path, monkeypatch):
     original, copied = tmp_path/'original', tmp_path/'copied'
     relative = Path('work/media/U/R')
     kwargs = dict(content=content, approval=approval, client=object(), reviewer=object())
-    with review_mode('full'), resource_run_root(original):
+    with review_override(True), resource_run_root(original):
         row = execute_code(request, out_dir=original/relative, **kwargs)
     assert row['state'] == 'needs_review' and row['render_profile'] == 'draft'
     shutil.copytree(original, copied)
@@ -47,7 +47,7 @@ def pending_draft(tmp_path, monkeypatch):
 def test_copied_pending_draft_review_and_final_render_leave_original_untouched(tmp_path, monkeypatch):
     request, kwargs, old, calls, original, copied, relative = pending_draft(tmp_path, monkeypatch)
     before = snapshot(original)
-    with review_mode('full'), resource_run_root(copied):
+    with review_override(True), resource_run_root(copied):
         resumed = execute_code(request, previous=old, out_dir=copied/relative,
                                evidence_only=True, **kwargs)
     assert snapshot(original) == before
@@ -63,7 +63,7 @@ def test_copied_pending_full_review_cannot_bypass_coordinator_budget(tmp_path, m
     from aiforstudy.pipeline.media_stages import _pending_protocol_review
     request, kwargs, old, calls, original, copied, relative = pending_draft(tmp_path, monkeypatch)
     before = snapshot(original)
-    with review_mode('full'), resource_run_root(copied):
+    with review_override(True), resource_run_root(copied):
         for _ in range(2):
             resumed = execute_code(request, previous=old, out_dir=copied/relative, **kwargs)
             assert _pending_protocol_review(resumed)
@@ -89,12 +89,12 @@ def test_copied_empty_response_resumes_original_slot_and_only_local_journal(tmp_
     original, copied = tmp_path/'original', tmp_path/'copied'
     relative = Path('work/media/U/R')
     kwargs = dict(content=content, approval=approval, client=object(), reviewer=object())
-    with review_mode('json_only'), resource_run_root(original):
+    with review_override(False), resource_run_root(original):
         old = execute_code(request, out_dir=original/relative, **kwargs)
     shutil.copytree(original, copied)
     before = snapshot(original)
     monkeypatch.setattr(code_generation, 'generate_media_code', generate)
-    with review_mode('json_only'), resource_run_root(copied):
+    with review_override(False), resource_run_root(copied):
         resumed = execute_code(request, out_dir=copied/relative, previous=old, **kwargs)
     assert snapshot(original) == before
     attempt = Path(resumed['code_attempts'][0]['directory'])
@@ -119,7 +119,7 @@ def test_resumed_feedback_never_reads_old_run_frame(tmp_path, local_bytes):
         local.write_bytes(local_bytes)
     row = {'request': {'acceptance_criteria': []}, 'validation': {'evidence_catalog': {
         'frame:1': {'kind': 'rendered_frame', 'path': str(old), 'sha256': digest_file(old)}}}}
-    with review_mode('balanced'), resource_run_root(copied):
+    with review_override(True), resource_run_root(copied):
         if local_bytes == b'offline frame':
             assert _feedback(row)['images'] == [str(local)]
         else:
@@ -150,7 +150,7 @@ def test_copied_balanced_incomplete_review_retains_identity_policy(tmp_path, mon
     original, copied = tmp_path/'original', tmp_path/'copied'
     relative = Path('work/media/U/R')
     kwargs = dict(content=content, approval=approval, client=object(), reviewer=reviewer)
-    with review_mode('balanced'), resource_run_root(original):
+    with review_override(True), resource_run_root(original):
         old = execute_code(request, out_dir=original/relative, **kwargs)
     assert old['validation']['ok'] is None and len(reviewer.calls) == 1
     if crash_projection:
@@ -163,7 +163,7 @@ def test_copied_balanced_incomplete_review_retains_identity_policy(tmp_path, mon
     journals = {path.relative_to(copied): path.read_bytes()
                 for path in copied.rglob('review-corrections-*.json')}
     before = snapshot(original)
-    with review_mode('balanced'), resource_run_root(copied):
+    with review_override(True), resource_run_root(copied):
         if changed_review:
             resumed = execute_code(request, out_dir=copied/relative, previous=old,
                 dependencies={'review_dependency_hash': 'review-v2'}, **kwargs)

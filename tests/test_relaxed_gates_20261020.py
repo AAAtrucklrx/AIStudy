@@ -78,12 +78,12 @@ def test_text_review_transport_failure_is_recorded_unverified_and_rerun_on_resum
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).parent / 'integration'))
     from test_balanced_content_pipeline import Client, artifact, context
-    from aiforstudy.core.review_mode import review_mode
+    from aiforstudy.core.review_mode import review_override
     from aiforstudy.pipeline import content_stages as stage, stage_io
     from aiforstudy.pipeline.gateway_client import ModelCallFailed
     client = Client([{'body_markdown': '正文可读。'}, ModelCallFailed('IncompleteRead', failure_kind='network')])
     monkeypatch.setattr(stage_io, '_gateway_client', lambda *a, **k: (client, 'offline'))
-    with review_mode('balanced'):
+    with review_override(True):
         stage.lesson_stage(context(tmp_path))
         result = stage.text_audit_stage(context(tmp_path, 'text_audit'))
     assert result.execution_state.value == 'succeeded' and result.quality_state.value == 'needs_review'

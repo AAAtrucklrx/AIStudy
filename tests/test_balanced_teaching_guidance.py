@@ -9,14 +9,14 @@ from aiforstudy.blocks.content.prompt import build_content_messages
 from aiforstudy.blocks.content.reader_document import project_reader
 from aiforstudy.blocks.content.review import review_content
 from aiforstudy.blocks.media.author_requirements import project_author_requests
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from support.content_case import teaching_case
 from test_balanced_content_review import Client, verdicts
 
 
 def test_balanced_author_example_is_visible_linked_gradeable_and_placeable():
     _, source = teaching_case()
-    with review_mode('balanced'):
+    with review_override(True):
         messages = build_content_messages('author', source, load_content_policy())
         payload = json.loads(messages[1]['content'])
         raw = payload['output_schema_example']
@@ -45,7 +45,7 @@ def test_balanced_author_example_is_visible_linked_gradeable_and_placeable():
 @pytest.mark.parametrize('role', ['author', 'repair'])
 def test_example_animation_request_survives_real_reader_and_media_projection(role):
     _, source = teaching_case()
-    with review_mode('balanced'):
+    with review_override(True):
         messages = build_content_messages(role, source, load_content_policy())
         example = json.loads(messages[1]['content'])['animation_requirement_example']
         content = normalize_author_output(example, source)['content']
@@ -87,7 +87,7 @@ def test_example_animation_request_survives_real_reader_and_media_projection(rol
 @pytest.mark.parametrize('role', ['author', 'repair', 'reviewer'])
 def test_balanced_roles_keep_teaching_quality_without_old_gate_instructions(role):
     content, source = teaching_case()
-    with review_mode('balanced'):
+    with review_override(True):
         messages = build_content_messages(role, {'source_context':source, 'content':content}, load_content_policy())
     task = messages[0]['content']
     assert '定义和概念不要求推导' in task
@@ -108,7 +108,7 @@ def test_reviewer_gets_same_three_criteria_with_explanation_and_property_proof_s
     content, source = teaching_case()
     content['body_markdown'] = '共轭的五条性质如下。性质都不难证明，留给读者做练习。'
     client = Client([verdicts('fail')])
-    with review_mode('balanced'):
+    with review_override(True):
         report = review_content(content, {}, source, (), None, client).as_dict()
     request = json.loads(client.calls[0][0][1]['content'])['frozen_context']
     criteria = {row['criterion_id']:row['expected'] for row in request['criteria']}

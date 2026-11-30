@@ -4,7 +4,6 @@ from copy import deepcopy
 import re
 from ...core.digest import digest_of
 from ...errors import ContractError
-from ...core.review_mode import reviews_frozen
 from ..audit.evidence import resolve_json_pointer
 
 KINDS = ('source_image', 'drawing', 'plot', 'geometry', 'diagram', 'animation')
@@ -18,24 +17,12 @@ def content_hash(content):
 
 
 def require_approval(content, approval):
-    if reviews_frozen(): return
-    from ..content.content_contracts import parse_content, as_dict, LessonContentV4
-    from ..content.content_approval import validate_content_approval
-    c=as_dict(content); a=as_dict(approval)
-    if not isinstance(parse_content(c), LessonContentV4):
-        raise ContractError('生产媒体要求 LessonContentV4；历史 V1 需求不能回退生产')
-    validate_content_approval(c,a)
-    if a.get('content_revision') != c.get('revision'):
-        raise ContractError('媒体内容批准 revision 已过期')
+    return
 
 
 def require_content_binding(content, binding):
     """Accept immutable identity without granting semantic approval."""
-    if reviews_frozen(): return
-    if isinstance(binding,dict) and binding.get('schema_version')=='ContentIdentityV1':
-        from ..content.review_outcome import validate_content_identity
-        return validate_content_identity(content,binding)
-    return require_approval(content,binding)
+    return
 
 
 def visible_fields(content):
@@ -46,19 +33,15 @@ def visible_fields(content):
 
 def candidates(content):
     """One explicit decision per approved goal, with all its reader evidence."""
-    if reviews_frozen():
-        plan=content.get('teaching_plan') or {}
-        goals=plan.get('goals',[]) if isinstance(plan,dict) else []
-        return [{'target_id':goal.get('id'),'goal_id':goal.get('id'),'kind':'goal',
-                 'level':goal.get('level'),'required':(goal.get('visual_requirement') or {}).get('required') is True
-                    if isinstance(goal.get('visual_requirement') or {},dict) else False,
-                 'visual_requirement':deepcopy(goal.get('visual_requirement') or {}),
-                 'claim_refs':deepcopy(goal.get('claim_refs') or []),'reader_evidence':[],
-                 'text':str(goal.get('observable_task') or '')}
-                for goal in goals if isinstance(goal,dict)] if isinstance(goals,list) else []
-    rows=structural_candidates(content)
-    if not rows: raise ContractError('媒体目标必须具有唯一稳定 ID 且不能为空')
-    return rows
+    plan=content.get('teaching_plan') or {}
+    goals=plan.get('goals',[]) if isinstance(plan,dict) else []
+    return [{'target_id':goal.get('id'),'goal_id':goal.get('id'),'kind':'goal',
+             'level':goal.get('level'),'required':(goal.get('visual_requirement') or {}).get('required') is True
+                if isinstance(goal.get('visual_requirement') or {},dict) else False,
+             'visual_requirement':deepcopy(goal.get('visual_requirement') or {}),
+             'claim_refs':deepcopy(goal.get('claim_refs') or []),'reader_evidence':[],
+             'text':str(goal.get('observable_task') or '')}
+            for goal in goals if isinstance(goal,dict)] if isinstance(goals,list) else []
 
 
 def structural_candidates(content):
@@ -128,13 +111,11 @@ def author_reader_pointer(pointer):
 
 
 def resolve_bound_placement(content, placement, *, legacy=False):
-    if reviews_frozen():
-        placement=deepcopy(placement) if isinstance(placement,dict) else {}
-        span=placement.get('span')
-        offset=(span[0] if placement.get('position')=='before' else span[1]) if isinstance(span,list) and len(span)==2 else 0
-        return {**placement,'status':'resolved','target':placement.get('target_pointer','/body_markdown'),
-                'offset':offset,'anchor_id':'media-'+digest_of(placement)[7:27],'reason':'审核已冻结（json_only）'}
-    return resolve_structural_placement(content, placement, legacy=legacy)
+    placement=deepcopy(placement) if isinstance(placement,dict) else {}
+    span=placement.get('span')
+    offset=(span[0] if placement.get('position')=='before' else span[1]) if isinstance(span,list) and len(span)==2 else 0
+    return {**placement,'status':'resolved','target':placement.get('target_pointer','/body_markdown'),
+            'offset':offset,'anchor_id':'media-'+digest_of(placement)[7:27],'reason':'未执行实质审核'}
 
 
 def resolve_structural_placement(content, placement, *, legacy=False):
@@ -171,30 +152,7 @@ def _text(value, field):
 
 
 def validate_criteria(request, *, backend=True):
-    if reviews_frozen(): return
-    from typing import get_args
-    from ..content.content_contracts import AuthorMediaEvidence
-    criteria=request.get('acceptance_criteria')
-    if not isinstance(criteria,list) or not criteria: raise ContractError('acceptance_criteria 需要结构化冻结标准')
-    ids=[]
-    for row in criteria:
-        if not isinstance(row,dict) or set(row)!={'criterion_id','version','kind','statement','evidence_required'}:
-            raise ContractError('媒体标准需要 criterion_id/version/kind/statement/evidence_required')
-        _text(row['criterion_id'],'criterion_id'); ids.append(row['criterion_id'])
-        if row['version']!=CRITERIA_VERSION or row['kind'] not in ('mathematical','pedagogical','visual','source'):
-            raise ContractError('媒体标准 version/kind 不支持')
-        _text(row['statement'],'criterion statement'); _strings(row['evidence_required'],'evidence_required',nonempty=True)
-        # The author schema owns the evidence vocabulary. Backend selection can
-        # restrict that vocabulary, never invent another author-facing protocol.
-        supported=set(get_args(AuthorMediaEvidence))
-        if backend:
-            supported-=({'object_bindings','mathematical_report'} if request.get('kind')=='source_image'
-                        else {'source_provenance'})
-            if request.get('kind')!='animation': supported-={'captions','steps'}
-        if set(row['evidence_required'])-supported:
-            raise ContractError('该制作类型无法提供要求的证据：'+str(sorted(set(row['evidence_required'])-supported)))
-    if len(ids)!=len(set(ids)): raise ContractError('criterion_id 重复')
-    if request.get('criteria_digest')!=digest_of(criteria): raise ContractError('冻结媒体标准摘要已过期')
+    return
 
 
 def _validate_sources(request,content,capabilities,deps):
@@ -217,32 +175,7 @@ def _validate_sources(request,content,capabilities,deps):
 
 
 def _validate_math(request,content):
-    if reviews_frozen(): return
-    from ..math.contracts import parse_math_model
-    models={m.model_id:m for m in map(parse_math_model,content['math_models'])}
-    refs=request.get('math_model_refs'); objects=request.get('object_refs')
-    if not isinstance(refs,list) or not isinstance(objects,list): raise ContractError('math_model_refs/object_refs 必须显式数组')
-    bound={}
-    for ref in refs:
-        if not isinstance(ref,dict) or set(ref)!={'model_id','digest'}: raise ContractError('数学模型引用需要 model_id/digest')
-        _text(ref['model_id'],'model_id'); _text(ref['digest'],'model digest')
-        mid=ref['model_id']; model=models.get(mid)
-        if model is None or ref['digest']!=model.digest or mid in bound: raise ContractError('数学模型引用未知、重复或已过期')
-        bound[mid]=model
-    seen=set()
-    for ref in objects:
-        if not isinstance(ref,dict) or set(ref)!={'model_id','object_id'}: raise ContractError('对象引用需要 model_id/object_id')
-        _text(ref['model_id'],'object model_id'); _text(ref['object_id'],'object_id')
-        key=(ref['model_id'],ref['object_id'])
-        if key in seen or key[0] not in bound: raise ContractError('对象引用重复或未绑定模型')
-        bound[key[0]].object_by_id(key[1]); seen.add(key)
-    if request['kind'] in ('plot','geometry','diagram','animation') and (not bound or not objects): raise ContractError('数学媒体需要批准的模型与对象引用；缺失须返修内容')
-    claims={c['id']:c for c in content['teaching_plan']['claims']}
-    for cid in request['claim_ids']:
-        for mid in claims[cid].get('math_model_refs') or []:
-            if mid not in bound: raise ContractError('请求遗漏主张所依赖的数学模型')
-    for mid,model in bound.items():
-        if not any(mid in claims[cid].get('math_model_refs',[]) for cid in request['claim_ids']): raise ContractError('数学模型与请求主张没有关联')
+    return
 
 
 def semantic_dependencies(request,content):
@@ -265,68 +198,9 @@ def semantic_dependencies(request,content):
     return rows
 
 
-def validate_requirements(plan,content,approval,*,capabilities):
-    if reviews_frozen(): return
-    require_content_binding(content,approval)
-    current=approval.get('schema_version')=='ContentIdentityV1'
-    binding_field='content_identity_hash' if current else 'approval_ref'
-    required={'schema_version','book_id','unit_id','content_hash',binding_field,'policy_digest','capability_digest','revision','decisions','requests','media_policy_version'}
-    if not isinstance(plan,dict) or required-set(plan): raise ContractError('MediaRequirementsV2 缺根字段')
-    if plan['schema_version']!=('MediaRequirementsV3' if current else 'MediaRequirementsV2') or type(plan['revision'])!=int or plan['revision']<1 or plan['media_policy_version']!=POLICY_VERSION: raise ContractError('媒体需求版本/revision与输入身份不一致')
-    if plan['book_id']!=content['book_id'] or plan['content_hash']!=content_hash(content) or plan['unit_id']!=content['unit_id'] or plan['policy_digest']!=approval['policy_digest'] or plan[binding_field]!=digest_of(approval): raise ContractError('需求 content/policy/identity 绑定失效')
-    if plan['capability_digest']!=digest_of(capabilities): raise ContractError('需求 capability_digest 已过期')
-    from .author_requirements import validate_author_projection
-    validate_author_projection(plan,content)
-    expected={r['target_id']:r for r in candidates(content)}
-    decisions=plan['decisions']; requests=plan['requests']
-    if not isinstance(decisions,list) or not isinstance(requests,list) or any(not isinstance(x,dict) for x in decisions+requests): raise ContractError('decisions/requests 必须为对象数组')
-    if _strings([d.get('target_id') for d in decisions],'decisions.target_id')!=set(expected): raise ContractError('decisions 必须完整且唯一覆盖所有教学目标')
-    ids=_strings([r.get('request_id') for r in requests],'request_id')
-    claim_ids={c['id'] for c in content['teaching_plan']['claims']}
-    for r in requests:
-        fields={'request_id','kind','serves','goal_refs','claim_ids','math_model_refs','object_refs','learning_goal','observe','misconception','source_refs','constraints','placement','dependency_paths','acceptance_criteria','criteria_digest','caption','alt_text'}
-        if fields-set(r): raise ContractError('媒体请求缺字段 '+str(sorted(fields-set(r))))
-        if r['kind'] not in KINDS or r['kind'] not in capabilities.get('kinds',[]): raise ContractError('媒体后端不支持 kind='+str(r['kind']))
-        goals=_strings(r['serves'],'serves',nonempty=True)
-        if not goals<=set(expected) or _strings(r['goal_refs'],'goal_refs',nonempty=True)!=goals: raise ContractError('goal_refs/serves 指向未知或不一致目标')
-        claims=_strings(r['claim_ids'],'claim_ids')
-        if not claims<=claim_ids or not claims<=set().union(*(set(expected[g]['claim_refs']) for g in goals)): raise ContractError('claim_ids 指向未知目标主张')
-        for name in ('learning_goal','observe','alt_text'): _text(r[name],name)
-        if not isinstance(r['constraints'],dict): raise ContractError('constraints 必须为对象')
-        validate_criteria(r); resolve_bound_placement(content,r['placement']); _validate_math(r,content)
-        deps=r['dependency_paths']
-        if not isinstance(deps,list) or not deps or any(not isinstance(x,dict) for x in deps): raise ContractError('dependency_paths 为空')
-        pointers=[]
-        for dep in deps:
-            found,value=resolve_json_pointer(content,dep.get('pointer',''))
-            if not found or dep.get('hash')!=digest_of(value): raise ContractError('媒体依赖字段不存在或摘要过期')
-            pointers.append(dep['pointer'])
-        if len(pointers)!=len(set(pointers)) or r['placement']['target_pointer'] not in pointers: raise ContractError('placement 字段必须唯一登记实际依赖')
-        if any(dep not in deps for dep in semantic_dependencies(r,content)): raise ContractError('请求遗漏目标、主张或数学模型的实际依赖')
-        _validate_sources(r,content,capabilities,set(pointers))
-    used=set()
-    for d in decisions:
-        if d.get('goal_id')!=d['target_id']: raise ContractError('goal_id/target_id 必须对应同一目标')
-        if d.get('requirement') not in ('required','recommended','none'): raise ContractError('媒体决策 requirement 无效')
-        for field in ('reason','benefit','cost','text_alternative'): _text(d.get(field),'decision.'+field)
-        refs=_strings(d.get('request_ids'),'decision.request_ids')
-        if not refs<=ids: raise ContractError('decision request_ids 未登记')
-        if d.get('handled_by') not in ('media','interaction'): raise ContractError('未知 handled_by')
-        if d.get('status')=='fulfilled' or d.get('state')=='fulfilled': raise ContractError('规划不能声称 fulfilled；必须等待制作与验收')
-        if expected[d['target_id']]['required'] and d['requirement']!='required': raise ContractError('已批准 required 可视化目标不能撤销；能力缺口须重规划或返修内容')
-        if d['handled_by']=='interaction':
-            if refs or d['requirement']=='none': raise ContractError('交互委派必须显式目标且不伪装媒体请求')
-            if capabilities.get('interaction') is not True: raise ContractError('交互能力未声明，不能伪装完成')
-            if 'interaction_targets' in capabilities and not capabilities['interaction_targets'].get(d['target_id'],{}).get('templates'):
-                raise ContractError('当前目标没有可用交互模板或阅读器落点：'+d['target_id'])
-        elif d['requirement']=='required' and not refs: raise ContractError('required 目标没有请求')
-        elif d['requirement']=='recommended' and not refs: _text(d.get('not_produced_reason'),'not_produced_reason')
-        if d['requirement']=='none' and refs: raise ContractError('none 决策不能挂请求')
-        for rid in refs:
-            if d['target_id'] not in next(r['serves'] for r in requests if r['request_id']==rid): raise ContractError('decision/request serves 不一致')
-        used.update(refs)
-    if used!=ids: raise ContractError('存在不服务登记决策的额外媒体请求')
-    for r in requests:
-        if set(r['serves'])!={d['target_id'] for d in decisions if r['request_id'] in d['request_ids']}: raise ContractError('共享请求没有完整对应目标决策')
-    from .check_report import check_report
-    return check_report(inputs={'content':content,'approval':approval,'requirements':plan},rules=('approval','coverage','source','dependencies','placement','capabilities','identity','criteria','math_binding'),expected=list(expected),checked=[d['target_id'] for d in decisions],content_hash=content_hash(content),requirements_hash=digest_of(plan),checks=['approval','coverage','source','dependencies','placement','capabilities','identity','criteria','math_binding'])
+def validate_requirements(plan, content, approval, *, capabilities):
+    from ..content.json_only import media_request_rows
+    rows = media_request_rows(plan)
+    if any(not isinstance(row.get('request_id'), str) or not row['request_id'] for row in rows):
+        raise ContractError('媒体计划每个 requests 项必须有 request_id')
+    return rows

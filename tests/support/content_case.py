@@ -157,9 +157,4 @@ def no_media_requirements(content, approval, *, capabilities=None, decision=None
 
 
 def reviewed_plan(content, plan):
-    """Attach an explicitly simulated review using the production verifier."""
-    from aiforstudy.blocks.media.intent_review import review_author_intent
-    plan['intent_review'] = review_author_intent(content, plan['author_media'],
-        plan['capabilities'], IntentReviewer())
-    assert plan['intent_review']['review_outcome']['status'] == 'verified'
     return plan

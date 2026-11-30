@@ -21,7 +21,7 @@ from aiforstudy.blocks.media.media_requirements import resolve_bound_placement
 from aiforstudy.blocks.media.evidence_digest import placements_digest
 from aiforstudy.core.digest import digest_of,digest_file
 from aiforstudy.errors import ContractError
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 
 ROOT=Path(__file__).resolve().parents[2]
 VIDEO=ROOT.parent/'文档/02-记录与报告/Manim与审核闭环改造证据-20261007-0035/T07/media/saddle-a1-h0-k0-final'
@@ -55,11 +55,11 @@ def fixture_view(tmp_path):
     return c,view,binding,figures,animations
 
 
-@pytest.fixture(scope='module', params=['full','balanced','json_only'])
+@pytest.fixture(scope='module', params=[True,False])
 def actual_reader(tmp_path_factory, request):
     # Module fixtures run before function-scoped full_review_contracts. Bind
     # each mode explicitly so global config cannot silently choose the layout.
-    with review_mode(request.param):
+    with review_override(request.param):
         return _actual_reader(tmp_path_factory)
 
 

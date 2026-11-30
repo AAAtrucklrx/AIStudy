@@ -6,7 +6,7 @@ import subprocess
 import pytest
 
 from aiforstudy.checks.offline import check_browser_execution, _browser_executable
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 
 
 @pytest.fixture(scope='module')
@@ -41,7 +41,7 @@ def test_balanced_browser_checks_video_playback_without_requiring_metadata(tmp_p
             video_html = '<section data-animation-player>视频加载失败</section>'
     (tmp_path/'index.html').write_text('<!doctype html><meta charset="utf-8">'
         '<main><article class="reader-document">零和一在数轴上。</article>' + video_html + '</main>')
-    with review_mode('balanced'):
+    with review_override(True):
         report = check_browser_execution(tmp_path, node=shutil.which('node'), workspace_root=root)
     assert report.status == ('failed' if variant in ('corrupt', 'broken_player', 'missing_video') else 'accepted'), report.as_dict()
     if variant in ('corrupt', 'broken_player', 'missing_video'):

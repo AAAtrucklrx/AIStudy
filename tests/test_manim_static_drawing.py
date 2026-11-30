@@ -5,7 +5,7 @@ from aiforstudy.blocks.media.code_contracts import BACKENDS, validate_media_code
 from aiforstudy.blocks.media.code_execution import _render_row
 from aiforstudy.blocks.media import code_runtime
 from aiforstudy.core.digest import digest_file
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -47,7 +47,7 @@ def test_png_only_static_result_mounts_without_fabricated_svg(tmp_path):
     assert row["entry"]["svg"] is None
     assert "animation" not in row
     from aiforstudy.pipeline.media_stages import _copy_static_resources
-    with review_mode("balanced"):
+    with review_override(True):
         entry, paths = _copy_static_resources(row, "U", tmp_path / "published")
     assert entry["file"] == "figures/U/manim-still/figure.png"
     assert Path(paths["figure.png"]).read_bytes() == source.read_bytes()

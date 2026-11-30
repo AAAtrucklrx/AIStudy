@@ -63,8 +63,7 @@ def digest_text(text: str) -> str:
 
 def digest_of(obj: Any, *, check: bool = True) -> str:
     """对**逻辑身份**取指纹。`check=True` 时会拒绝 run_id/时间/绝对路径一类的键。"""
-    from .review_mode import reviews_frozen
-    if check and not reviews_frozen():
+    if check:
         _check(obj)
     return digest_text(canonical_json(obj))
 

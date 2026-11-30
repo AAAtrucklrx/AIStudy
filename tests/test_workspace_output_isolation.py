@@ -186,7 +186,7 @@ def test_parallel_same_ids_keep_stage_files_and_reader_in_workspace(tmp_path, mo
     from PIL import Image
     from aiforstudy.blocks.media import code_runtime, validation
     from aiforstudy.checks import offline
-    from aiforstudy.core.review_mode import current_review_mode
+    from aiforstudy.core.review_mode import review_enabled
     from aiforstudy.pipeline import media as media_pipeline
     from aiforstudy.pipeline.engine import build_engine, execute
     from aiforstudy.pipeline.services import Providers
@@ -195,7 +195,7 @@ def test_parallel_same_ids_keep_stage_files_and_reader_in_workspace(tmp_path, mo
     engines = []
     for label,mode in [('A','balanced'),('B','json_only')]:
         ws = setup_book(tmp_path/label)
-        write_json_atomic(ws.config/'review_mode.json',{'mode':mode})
+        write_json_atomic(ws.config/'review_mode.json',{'review':mode})
         transport = BalancedTransport(False)
         original_body = transport.body
         transport.body = lambda rev, f=original_body, label=label: f(rev)+' 工作区标记：'+label
@@ -210,7 +210,7 @@ def test_parallel_same_ids_keep_stage_files_and_reader_in_workspace(tmp_path, mo
         active = resource_files.relocated_source_dir('work')
         assert out_dir.is_relative_to(active)
         label = 'A' if out_dir.is_relative_to(engines[0].workspace.root) else 'B'
-        assert current_review_mode() == ('balanced' if label=='A' else 'json_only')
+        assert review_enabled() == ('balanced' if label=='A' else 'json_only')
         path = out_dir/'figure.png'
         Image.new('RGB',(640,360),'red' if label=='A' else 'blue').save(path)
         return {'status':'ok','source_dir':str(out_dir),'resources':[
@@ -230,7 +230,7 @@ def test_parallel_same_ids_keep_stage_files_and_reader_in_workspace(tmp_path, mo
     for label,engine,(result,store) in zip(('A','B'),engines,finished):
         assert not result.failed_nodes and not result.blocked_nodes,result.as_dict()
         assert store.root.is_relative_to(engine.workspace.root)
-        assert read_json(store.root/'state.json')['review_mode'] == ('balanced' if label=='A' else 'json_only')
+        assert read_json(store.root/'state.json')['review_enabled'] == (True if label=='A' else False)
         manifest = read_json(store.work/'products/figures'/f'{UNIT}.json')['payload']['requests'][0]
         review_calls = engine.services.providers.llm.roles.count('media_substantive_review')
         if label == 'A':

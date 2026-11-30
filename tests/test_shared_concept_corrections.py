@@ -6,7 +6,7 @@ import json
 import pytest
 
 from aiforstudy.core.jsonio import read_json, write_json_atomic
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from aiforstudy.pipeline import content_stages as stages
 from test_content_generation_v3 import context
 from test_balanced_content_review import Client
@@ -34,7 +34,7 @@ def test_review_sees_corrected_public_entry_before_it_can_become_shared(tmp_path
     client = Client([{'body_markdown':'使用修正后的模平方关系。', 'corrections':[correction()]},
                      {'verdicts':[{'status':'pass', 'reason':'已核对修正后的公共定义和正文。'}]}])
     monkeypatch.setattr(stages._t(), '_gateway_client', lambda *_a, **_k:(client,'offline'))
-    with review_mode('balanced'):
+    with review_override(True):
         assert stages.lesson_stage(ctx).execution_state.value == 'succeeded'
         before = stages._frozen_context(ctx)
         assert next(c for c in before['concept_index']['concepts'] if c['id']=='CA')['formal'] == OLD
@@ -54,7 +54,7 @@ def test_shared_correction_does_not_expand_prior_theorem_proof_context(tmp_path,
     client=Client([{'body_markdown':'使用修正式。','corrections':[correction()]},
                    {'verdicts':[{'status':'pass','reason':'已检查明确勘误。'}]}])
     monkeypatch.setattr(stages._t(),'_gateway_client',lambda *_a,**_k:(client,'offline'))
-    with review_mode('balanced'):
+    with review_override(True):
         stages.lesson_stage(ctx); stages.text_audit_stage(context(tmp_path,'text_audit'))
     assert 'PRIOR_PROOF_MUST_STAY_HIDDEN' not in client.calls[1][0][1]['content']
 
@@ -66,7 +66,7 @@ def test_next_unit_uses_confirmed_correction_but_existing_source_stays_frozen(tm
                      {'verdicts':[{'status':'pass','reason':'修正成立。'}]},
                      {'body_markdown':'下一小节。'}])
     monkeypatch.setattr(stages._t(), '_gateway_client', lambda *_a, **_k:(client,'offline'))
-    with review_mode('balanced'):
+    with review_override(True):
         stages.lesson_stage(ctx)
         before = stages._frozen_context(ctx)
         revision = (tmp_path/'work/products/content/U/revisions/000001.json').read_bytes()
@@ -91,7 +91,7 @@ def test_unaccepted_proposal_never_updates_shared_catalog(tmp_path, monkeypatch)
     client = Client([{'body_markdown':'仍需核对。','corrections':[correction()]},
                      {'verdicts':[{'status':'fail','reason':'修正缺少条件。'}]}])
     monkeypatch.setattr(stages._t(),'_gateway_client',lambda *_a,**_k:(client,'offline'))
-    with review_mode('balanced'):
+    with review_override(True):
         stages.lesson_stage(ctx); stages.text_audit_stage(context(tmp_path,'text_audit'))
     assert not (tmp_path/'work/products/concepts/corrections.json').exists()
 
@@ -101,7 +101,7 @@ def test_published_source_snapshot_keeps_real_profile_changes_visible(tmp_path,m
     from aiforstudy.blocks.content.source_context import LearnerProfileV1
     ctx=setup(tmp_path)
     monkeypatch.setattr(stages._t(),'_gateway_client',lambda *_a,**_k:(Client([{'body_markdown':'正文'}]),'offline'))
-    with review_mode('balanced'):
+    with review_override(True):
         stages.lesson_stage(ctx)
         old=stages._frozen_context(ctx)
         monkeypatch.setattr(content_policy,'load_learner_profile',lambda:LearnerProfileV1(profile_id='changed-profile'))
@@ -183,7 +183,7 @@ def test_old_formula_as_explicit_counterexample_is_not_host_confirmed_error():
     current=deepcopy(value['reference_catalog'])
     current['entries'][0].update(markdown=NEW,version='corrected')
     audit={'content_identity':{'reference_catalog':value['reference_catalog']}}
-    with review_mode('balanced'):
+    with review_override(True):
         state=catalog_review_outcome(value['content'],current,audit,{'status':'verified','reasons':[]})
     assert state['status']=='unverified'
 
@@ -196,7 +196,7 @@ def test_counterexample_may_stay_unchanged_but_new_public_card_needs_current_rev
     body='依据 [[CONCEPT:CA|模平方]]，错误写法是 '+OLD+'，正确写法是 '+NEW+'。'
     client=Client([{'body_markdown':body}, {'verdicts':[{'status':'pass','reason':'旧审核记录。'}]}])
     monkeypatch.setattr(stages._t(),'_gateway_client',lambda *_a,**_k:(client,'offline'))
-    with review_mode('balanced'):
+    with review_override(True):
         stages.lesson_stage(ctx); stages.text_audit_stage(context(tmp_path,'text_audit'))
         source=stages._frozen_context(ctx)
         products=tmp_path/'work/products'
@@ -236,7 +236,7 @@ def test_reader_projection_refreshes_old_references_without_rewriting_or_reusing
     old['content']['body_markdown']='参看 [[CONCEPT:CA|模平方]]。'
     old['reference_catalog']['entries'].append({'id':'CA','kind':'CONCEPT','label':'模平方',
         'unit_id':'U','markdown':OLD,'version':'old'})
-    with review_mode('balanced'):
+    with review_override(True):
         old['reader_document']=project_reader(old['content'],old['reference_catalog']).as_dict()
         save(tmp_path,old)
         before=(tmp_path/'work/products/lesson/V.json').read_bytes()
@@ -252,7 +252,7 @@ def test_reader_projection_refreshes_old_references_without_rewriting_or_reusing
     assert (tmp_path/'work/products/lesson/V.json').read_bytes()==before
     from aiforstudy.blocks.render.diagnostics import build_diagnostic_preview
     write_json_atomic(tmp_path/'state.json',{'book_id':'B'})
-    with review_mode('balanced'):
+    with review_override(True):
         report=build_diagnostic_preview(tmp_path,unit_ids=['V'],out_dir=tmp_path.parent/(tmp_path.name+'-preview'))
     from pathlib import Path
     data=json.loads((Path(report['output_dir'])/'data/data.js').read_text().split('=',1)[1].strip().removesuffix(';'))
@@ -269,7 +269,7 @@ def test_confirmed_body_impact_dispatches_only_affected_unit_with_existing_two_r
     from aiforstudy.pipeline.execution_control import ExecutionPolicy
     from test_theorem_index import row, save
     ctx=setup(tmp_path); source=stages._frozen_context(ctx)
-    with review_mode('balanced'):
+    with review_override(True):
         for unit, body in [('V','依据 [[CONCEPT:CA|模平方]] 得 '+OLD),
                            ('W','仅回看 [[CONCEPT:CA|模平方]]。'),('X','无关的正文')]:
             old=row(unit,'C'+unit); old['content']['body_markdown']=body
@@ -301,7 +301,7 @@ def test_two_confirmed_revisions_repair_first_old_body_to_final_value(tmp_path):
     from test_theorem_index import row, save
     ctx=setup(tmp_path); source=stages._frozen_context(ctx)
     final=r'$|z|^2=z\bar z$'
-    with review_mode('balanced'):
+    with review_override(True):
         old=row('V','CV'); old['content']['body_markdown']='依据 [[CONCEPT:CA|模平方]] 得 '+OLD
         old['reference_catalog']['entries'].append({'id':'CA','kind':'CONCEPT','label':'模平方',
             'unit_id':'U','markdown':OLD,'version':'old'})
@@ -387,7 +387,7 @@ def test_runner_refreshes_completed_reference_pages_and_repairs_only_old_body(tm
     assert next(r for r in rendered['catalog']['entries'] if r['id']=='CA')['markdown']==NEW
     if exhausted:
         from aiforstudy.blocks.render.diagnostics import build_diagnostic_preview
-        with review_mode('balanced'):
+        with review_override(True):
             report=build_diagnostic_preview(base.store.root,unit_ids=['V'],out_dir=tmp_path/'preview-exhausted')
         from pathlib import Path
         data=json.loads((Path(report['output_dir'])/'data/data.js').read_text().split('=',1)[1].strip().removesuffix(';'))

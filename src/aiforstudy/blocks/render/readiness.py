@@ -3,7 +3,7 @@ from copy import deepcopy
 
 from ...core.digest import digest_of
 from ...errors import ContractError
-from ...core.review_mode import reviews_frozen, substantive_reviews_enabled
+from ...core.review_mode import review_enabled
 
 
 #: 修改计划 G1/A5：页面与报告统一使用的失败类别名称。
@@ -82,7 +82,7 @@ def reader_problem_summary(data, selected, state=None):
     for unit in selected:
         row=data['units'].get(unit) or {}
         review=row.get('review_outcome') or {}
-        if ((reviews_frozen() and not substantive_reviews_enabled()) or review.get('status')=='verified') and row.get('reader_document') and not row.get('diagnostic_problems'):
+        if ((not review_enabled()) or review.get('status')=='verified') and row.get('reader_document') and not row.get('diagnostic_problems'):
             continue
         available=bool(row.get('reader_document'))
         status='missing' if not available else 'known_error' if 'known_error' in states(review) else 'unverified'
@@ -103,8 +103,6 @@ def validate_media_bindings(content, plan, manifest):
         raise ContractError('教学组合需要当前媒体需求契约，不能把旧或缺失需求当作无需媒体')
     from ..media.author_requirements import validate_author_projection
     validate_author_projection(plan, content)
-    from ..media.intent_review import validate_plan_intent
-    validate_plan_intent(plan, content)
     requests = plan['requests']
     ids = [r.get('request_id') for r in requests]
     if any(not isinstance(rid, str) or not rid for rid in ids) or len(ids) != len(set(ids)):

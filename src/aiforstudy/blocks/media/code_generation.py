@@ -6,15 +6,13 @@ import json
 
 from ...core.digest import digest_of
 from ...core.prompt_assets import compose_prompt_assets
-from ...core.review_mode import reviews_frozen, substantive_reviews_enabled
+from ...core.review_mode import review_enabled
 from ...errors import CapabilityError, ContractError
 from ..content.content_contracts import as_dict
 from .code_contracts import BACKENDS, MAX_CODE_CHARS, GeneratedMediaCodeV1, validate_media_code
 from .animation_example import cross_terms_example
 from .static_example import conjugate_static_example
-from .math_context import ApprovedMathContext
 from .media_context import generation_input
-from .media_requirements import resolve_bound_placement
 from .review_policy import DEFAULT_DISPLAY_PROFILES, build_media_quality_contract
 
 
@@ -40,11 +38,7 @@ def _inputs(request, content, approval):
     if not isinstance(request, dict) or request.get('kind') not in BACKENDS:
         raise CapabilityError('media code generation requires drawing or animation; no legacy fallback')
     request, content, approval = deepcopy(request), as_dict(content), as_dict(approval)
-    if reviews_frozen():
-        return request, content, approval
-    context = ApprovedMathContext.from_content_binding(content, approval, request)
-    resolve_bound_placement(content, request.get('placement'))
-    return context.request, content, approval
+    return request, content, approval
 
 
 def _repair(feedback, previous, request):
@@ -58,7 +52,7 @@ def _repair(feedback, previous, request):
         if not isinstance(images, list) or any(not isinstance(path, str) or not path.strip() for path in images):
             raise ContractError('repair feedback images must be a list of actual frame paths')
     if previous is not None:
-        if not isinstance(previous, dict) and not substantive_reviews_enabled():
+        if not isinstance(previous, dict) and not review_enabled():
             raise ContractError('repair previous must be the original generated program object')
         # Invalid candidates can have wrong IDs/backends. Preserve them as raw
         # diagnostic evidence without granting their metadata any authority.
@@ -140,7 +134,7 @@ def _messages(request, content, approval, repair):
     payload = {'role_task':'media_code_generation','backend':backend,
                'request':request,
                'generation_input_schema':projected['schema_version'],
-               'review_mode':projected['review_mode'],
+               'review_enabled':projected['review_enabled'],
                'approved_content':projected['approved_content'],
                # Approval receipts belong to host validation and audit. Keep
                # the historical prompt key as a constant, with no provenance.
@@ -220,7 +214,7 @@ def generate_media_code(request, *, content, approval, client, feedback=None, pr
         candidate = run_local_generation(messages, GenerationClient(),
             lambda raw: _model_candidate(raw, request, content), tag='media-code:' + request['request_id'],
             correction_tag='media-code-json:' + request['request_id'],
-            max_corrections=2 if substantive_reviews_enabled() else 0,
+            max_corrections=2,
             correction_journal=correction_journal, correction_guard=False, response_sink=remember)
     except Exception as exc:
         reraise_control_error(exc)
@@ -232,7 +226,7 @@ def generate_media_code(request, *, content, approval, client, feedback=None, pr
         # 网络/超时类失败不含任何“模型做不出合格答复”的信息：不停止，继续用剩余候选（用户 2026-10-20 定放宽）。
         from ...providers.review_failures import classify_review_failure
         transport = classify_review_failure(exc) in TRANSPORT_FAILURE_KINDS
-        failure.generation_stopped = syntax_exhausted or (substantive_reviews_enabled() and not transport)
+        failure.generation_stopped = syntax_exhausted or (review_enabled() and not transport)
         raise failure from exc
     return _new_backend(candidate)
 

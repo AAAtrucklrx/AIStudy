@@ -136,8 +136,6 @@ class StageContext:
     #: Host validation of the previous rejected patch; consumes the same repair rounds.
     repair_feedback: dict | None = None
     #: Runner 核验完整旧产物和生成依赖后，才可要求政策重检冻结候选。
-    recheck_only: bool = False
-    recheck_reason: str = ""
 
     @property
     def scope_key(self) -> str:

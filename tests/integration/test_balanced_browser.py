@@ -5,7 +5,7 @@ import shutil
 import pytest
 
 from aiforstudy.checks.offline import check_browser_execution, _browser_executable
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 
 
 @pytest.mark.parametrize('defect', [None, 'image', 'exception', 'empty', 'hidden', 'body_missing'])
@@ -24,7 +24,7 @@ def test_balanced_browser_checks_actual_page_and_ignores_unused_model_binding(tm
         body='<main><h1>复数</h1></main>'
         script+='window.__DATA__.units.U.reader_document={blocks:[{json_pointer:"/body_markdown",raw_text:"应当显示的正文"}]};'
     (tmp_path/'index.html').write_text('<!doctype html><meta charset="utf-8">'+body+'<script>'+script+'</script>')
-    with review_mode('balanced'):
+    with review_override(True):
         report=check_browser_execution(tmp_path,node=shutil.which('node'),workspace_root=root)
     # 用户 2026-10-20 定：只有正文显示问题判不通过；坏图、脚本报错在正文正常时只记警告。
     body_defect = defect in ('empty','hidden','body_missing')
@@ -58,7 +58,7 @@ def test_balanced_browser_checks_body_separately_from_optional_header(
     (tmp_path / 'index.html').write_text('<!doctype html><meta charset="utf-8">'
         '<main><article class="unit">' + header + body + '</article><footer>学习页面</footer></main>'
         '<script>' + data + '</script>')
-    with review_mode('balanced'):
+    with review_override(True):
         report = check_browser_execution(tmp_path, node=shutil.which('node'), workspace_root=root)
     assert report.status == status, report.as_dict()
     assert bool(report.evidence['reader_content_errors']) == (status == 'failed')

@@ -7,10 +7,10 @@ from ..contracts.stage import StageResult
 from ..errors import ContractError
 from ..core.jsonio import read_json_soft
 from ..core.digest import digest_file, digest_of
-from ..core.review_mode import reviews_frozen, frozen_review, substantive_reviews_enabled
+from ..core.review_mode import unreviewed, review_enabled
 from ..blocks.content.review_outcome import aggregate_outcomes, outcome
 from .services import StageContext, reraise_control_error
-from .stage_io import _store_root,_emit,_file_digest
+from .stage_io import _store_root,_emit
 def _rendered_chapters(ctx: StageContext) -> tuple[Path, ...]:
     root = _store_root(ctx) / "legacy" / "render"
     selected = ctx.plan.resolved_scope or ()
@@ -164,7 +164,7 @@ def delivery_stage(ctx: StageContext) -> StageResult:
     entrypoint=str((Path(book_reader['out_dir']) if book_reader else chapters[0])/'index.html')
     book_fields={'entrypoint':entrypoint,'book_reader':book_reader,'book_reader_error':book_error}
     book_findings=[{'code':'book-reader','why':book_error}] if book_error else []
-    if substantive_reviews_enabled():
+    if review_enabled():
         # Rendering already ran the browser against these exported files. Carry
         # that result, rather than re-running every old delivery gate or browser.
         receipts={chapter.name:(read_json_soft(_store_root(ctx)/'products/render'/(chapter.name+'.json')) or {}).get('payload') or {}
@@ -190,99 +190,27 @@ def delivery_stage(ctx: StageContext) -> StageResult:
         ref=_emit(ctx,name='delivery',kind='delivery.scope',file_type='delivery.scope',
             payload={**book_fields,'scope_kind':str(ctx.node.scope_key),'chapters':[c.name for c in chapters],
                 'members':members,'stage_receipts':receipts,'preview_available':True,
-                'formally_published':False,'partial':partial,'review_mode':'balanced',
+                'formally_published':False,'partial':partial,'review_enabled':True,
                 'review_status':'passed' if review['status']=='verified' else 'needs_review',
                 'review_outcome':review,'offline_acceptance':{
                     'passed':all(c.get('status')=='accepted' for c in checks),
                     'blocked':any(c.get('status') in ('blocked','not_run') for c in checks),
-                    'checks':checks,'review_mode':'balanced'}},
+                    'checks':checks,'review_enabled':True}},
             inputs={'chapters':[c.name for c in chapters],'member_digests':members},findings=book_findings)
         return StageResult.ok(ctx.node.stage,outputs=(ref,*book_outputs),findings=tuple(book_findings),
             quality_state=QualityState.ACCEPTED if review['status']=='verified' else QualityState.NEEDS_REVIEW)
-    if reviews_frozen():
-        tree = _store_root(ctx)/'legacy/render'
-        members = {page.relative_to(tree).as_posix(): digest_file(page)
-                   for chapter in render_dirs for page in sorted(chapter.rglob('*')) if page.is_file()}
-        ref = _emit(ctx, name='delivery', kind='delivery.scope', file_type='delivery.scope',
-            payload={**book_fields,'scope_kind': str(ctx.node.scope_key), 'chapters': [c.name for c in chapters],
-                'members': members, 'stage_receipts': {}, 'preview_available': True,
-                'formally_published': False, 'partial': bool(book_error or (book_reader or {}).get('partial')), 'review_mode': 'json_only',
-                'review_status': 'not_run', 'review_outcome': frozen_review(),
-                'offline_acceptance': {'status': 'not_run', 'passed': None, 'blocked': False,
-                                       'checks': [], 'review_mode': 'json_only'}},
-            inputs={'chapters': [c.name for c in chapters], 'member_digests': members},findings=book_findings)
-        return StageResult.ok(ctx.node.stage, outputs=(ref,*book_outputs), findings=tuple(book_findings),quality_state=QualityState.NOT_CHECKED)
-    from ..checks.offline import run_offline_acceptance
-    from ..delivery.resources import ResourceManifest
-
-    try:
-        receipt_evidence = validate_reader_delivery(ctx)
-    except ContractError as exc:
-        return StageResult.blocked(ctx.node.stage, f"分阶段交付证据不完整：{exc}")
-    chapters = _rendered_chapters(ctx)
-    if not chapters or any(not (c / "index.html").is_file() for c in chapters):
-        return StageResult.blocked(
-            ctx.node.stage, "没有任何已渲染的章：交付必须建立在**本次运行的**渲染产物上。",
-            outputs=())
-    if any(p.is_symlink() for c in render_dirs for p in c.rglob("*")):
-        return StageResult.failed(ctx.node.stage, "交付资源不能包含符号链接", outputs=())
-    manifest = ResourceManifest(book_id=ctx.context.book_id)
-    members: dict[str, str] = {}
-    tree = _store_root(ctx) / "legacy" / "render"
-    for page in sorted(p for c in render_dirs for p in c.rglob("*") if p.is_file()):
-        rel = page.relative_to(tree).as_posix()
-        manifest.add_file(logical_name=rel, kind=_kind_of(page), source=page,
-                          book_id=ctx.context.book_id, scope_key=ctx.node.scope_key)
-        members[rel] = _file_digest(page) or ""
-    verify = manifest.verify(tree)
-    if not verify["ok"]:
-        return StageResult.failed(
-            ctx.node.stage, f"资源清单自检不过：{verify['problems'][:3]}", outputs=())
-
-    # 离线验收：逐项给出 accepted/failed/blocked，**不用 skipped 冒充通过**（§15 A26）。
-    # 环境缺能力时它就是 blocked，于是这里如实 blocked —— 不把"没验"当"验过了"。
-    tree = _store_root(ctx) / "legacy" / "render"
-    # Runtime discovery belongs to the user's workspace, including installed wheels.
-    # jsdom directory existence is never used as evidence of browser execution.
-    import shutil as _shutil
-    report = run_offline_acceptance(tree_root=tree, node=_shutil.which("node"),
-                                    workspace_root=Path(ctx.workspace.root))
-    findings = [*book_findings, *[{"code": f"offline-{c.name}", "why": c.detail}
-                for c in report.checks if not c.ok]]
-    ref = _emit(ctx, name="delivery", kind="delivery.scope", file_type="delivery.scope",
-                # ⚠️ 用 `scope_key`，不是 `node.grain` —— `Node` 上没有 `grain`
-                #    （粒度挂在 `graph.StageSpec` 上）。第一版这么写直接 AttributeError，
-                #    而它被 `except` 之外的路径暴露成 failed（不是静默通过，这点是对的）。
-                payload={**book_fields,"scope_kind": str(ctx.node.scope_key), "stage_receipts": receipt_evidence, "chapters":
-                         [c.name for c in chapters],
-                         "resources": manifest.as_dict(), "members": members,
-                         "preview_available": True, "formally_published": False,
-                         "review_outcome": aggregate_outcomes([row['review_outcome'] for row in receipt_evidence.values()]+
-                             ([book_reader['review_outcome']] if book_reader else [])+
-                             ([outcome('missing',['全书阅读入口未生成：'+book_error])] if book_error else [])+
-                             ([] if report.passed else [outcome('unverified' if report.blocked else 'missing',[c.detail for c in report.checks if not c.ok])])),
-                         "partial": bool(book_error or (book_reader or {}).get('partial') or any(row['partial'] for row in receipt_evidence.values())),
-                         "offline_acceptance": report.as_dict(),
-                         # ⚠️ run_id 只能从 `store` 拿：`Services` 上**没有** `run_id`
-                         #    （第一版这么写又是 AttributeError）。直接调阶段时 store 可能
-                         #    是 None，所以给一个明确的"未知"而不是崩。
-                         "publish_pending": {
-                             # `store.run_id` 本身已经是 `run-…`，再拼一次会成 `run-run-…`
-                             "release_id": (str(ctx.services.store.run_id)
-                                            if ctx.services.store is not None
-                                            else "（直接调阶段，无 run 作用域）"),
-                                             "note": "§14：M10 通过前不自动切换发布指针"},
-                         "notes": list(manifest.conflicts)},
-                inputs={"chapters": [c.name for c in chapters],
-                        "member_digests": members},
-                findings=findings)
-    if book_error or (book_reader and book_reader['review_outcome']['status']!='verified') or not report.passed or any(row['review_outcome']['status']!='verified' or not row['coverage_complete']
-                               for row in receipt_evidence.values()):
-        return StageResult.ok(ctx.node.stage, outputs=(ref,*book_outputs),
-                              quality_state=QualityState.NEEDS_REVIEW,
-                              findings=tuple(findings))
-    return StageResult.ok(ctx.node.stage, outputs=(ref,*book_outputs),
-                          quality_state=QualityState.ACCEPTED)
+    tree = _store_root(ctx)/'legacy/render'
+    members = {page.relative_to(tree).as_posix(): digest_file(page)
+               for chapter in render_dirs for page in sorted(chapter.rglob('*')) if page.is_file()}
+    ref = _emit(ctx, name='delivery', kind='delivery.scope', file_type='delivery.scope',
+        payload={**book_fields,'scope_kind': str(ctx.node.scope_key), 'chapters': [c.name for c in chapters],
+            'members': members, 'stage_receipts': {}, 'preview_available': True,
+            'formally_published': False, 'partial': bool(book_error or (book_reader or {}).get('partial')), 'review_enabled': False,
+            'review_status': 'not_run', 'review_outcome': unreviewed(),
+            'offline_acceptance': {'status': 'not_run', 'passed': None, 'blocked': False,
+                                   'checks': [], 'review_enabled': False}},
+        inputs={'chapters': [c.name for c in chapters], 'member_digests': members},findings=book_findings)
+    return StageResult.ok(ctx.node.stage, outputs=(ref,*book_outputs), findings=tuple(book_findings),quality_state=QualityState.NOT_CHECKED)
 
 
 def _kind_of(path: Path) -> str:

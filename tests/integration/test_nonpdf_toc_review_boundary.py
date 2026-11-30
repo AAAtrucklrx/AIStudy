@@ -95,12 +95,12 @@ def test_nonpdf_toc_review_preserves_control_exception_at_stage_boundary(tmp_pat
     assert not (services.store.work / 'products/toc/toc.json').exists()
 
 
-@pytest.mark.parametrize('mode', ['full', 'balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 @pytest.mark.parametrize(('error_type', 'status'), [(Cancelled, 'cancelled'),
                                                    (BudgetExceeded, 'budget_stopped')])
 def test_nonpdf_toc_review_control_stop_reaches_persisted_run(tmp_path, monkeypatch, error_type, status, mode):
     workspace = imported_book(tmp_path, monkeypatch, error=error_type('offline controlled stop'))
-    write_json_atomic(workspace.config / 'review_mode.json', {'mode': mode})
+    write_json_atomic(workspace.config / 'review_mode.json', {'review': mode})
     result, store, _ = run_request(_request('mini-book'), workspace, until='toc')
     assert result.status == status, result.as_dict()
     state = read_json(store.state_path)
@@ -113,21 +113,21 @@ def test_nonpdf_toc_review_control_stop_reaches_persisted_run(tmp_path, monkeypa
     assert not (store.work / 'products/toc/toc.json').exists()
 
 
-@pytest.mark.parametrize('mode', ['full', 'balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 def test_budget_stop_blocks_pending_model_nodes_and_preserves_completed_reader(tmp_path, monkeypatch, mode):
     from aiforstudy.contracts.enums import ExecutionState, QualityState
-    from aiforstudy.core.review_mode import review_mode
+    from aiforstudy.core.review_mode import review_override
     from aiforstudy.errors import EXIT_BUDGET
     from aiforstudy.pipeline.graph import ExecutionGraph
     from aiforstudy.pipeline.runner import Runner
     from aiforstudy.pipeline.state import NodeState
 
     workspace = imported_book(tmp_path, monkeypatch)
-    write_json_atomic(workspace.config / 'review_mode.json', {'mode': mode})
+    write_json_atomic(workspace.config / 'review_mode.json', {'review': mode})
     request = _request('mini-book')
     engine = build_engine(request, workspace, until='toc', parallelism=1)
     store = RunStore.create(workspace.root / 'runs', request, engine.plan, control=engine.services.control)
-    store.save_state({**store.load_state(), 'review_mode': mode})
+    store.save_state({**store.load_state(), 'review_enabled': mode})
     # A reader already completed before an independent remaining review stopped.
     # Feed the real body-acceptance logic persistent lesson/render state; do not
     # replace _body_acceptance or its result with a test stub.
@@ -155,7 +155,7 @@ def test_budget_stop_blocks_pending_model_nodes_and_preserves_completed_reader(t
     runner = Runner(engine.services, graph, store, resume=True,
                     initial_completed={node.node_id for node in completed})
     runner._states = store.node_states()
-    with review_mode(mode):
+    with review_override(mode):
         assert runner._body_acceptance(graph.by_id(), [], {}, []) == (True, [])
     result = runner.run()
     assert result.status == 'budget_stopped', result.as_dict()
@@ -215,7 +215,7 @@ def test_shared_concept_repair_control_stop_finishes_run_and_keeps_consumed_roun
         tmp_path, monkeypatch, error_type, status):
     from aiforstudy.blocks.content.concept_corrections import proposed_corrections, publish_corrections
     from aiforstudy.contracts.enums import ExecutionState, QualityState
-    from aiforstudy.core.review_mode import review_mode
+    from aiforstudy.core.review_mode import review_override
     from aiforstudy.pipeline import content_stages, stage_io
     from aiforstudy.pipeline.concept_repairs import collect_body_repairs
     from aiforstudy.pipeline.graph import ExecutionGraph
@@ -223,7 +223,7 @@ def test_shared_concept_repair_control_stop_finishes_run_and_keeps_consumed_roun
     from aiforstudy.pipeline.state import NodeState
 
     workspace = _mini_book(tmp_path)
-    write_json_atomic(workspace.config / 'review_mode.json', {'mode': 'balanced'})
+    write_json_atomic(workspace.config / 'review_mode.json', {'review': True})
     unit, concept = 'CH01-S01', 'C-0001'
     before, after = r'$zz=|z|^2$', r'$z\bar z=|z|^2$'
     write_json_atomic(workspace.root / 'book/parse/concepts.json', {'concepts': [
@@ -248,7 +248,7 @@ def test_shared_concept_repair_control_stop_finishes_run_and_keeps_consumed_roun
 
     model = Model()
     monkeypatch.setattr(stage_io, '_gateway_client', lambda *args, **kwargs: (model, 'offline-model'))
-    with review_mode('balanced'):
+    with review_override(True):
         produced = content_stages.lesson_stage(ctx)
         assert produced.execution_state == ExecutionState.SUCCEEDED, produced.as_dict()
         source = content_stages._frozen_context(ctx)
@@ -268,7 +268,7 @@ def test_shared_concept_repair_control_stop_finishes_run_and_keeps_consumed_roun
                                 execution_state=ExecutionState.SUCCEEDED,
                                 quality_state=QualityState.NOT_CHECKED,
                                 outputs=[ref.as_dict() for ref in produced.outputs]))
-    store.save_state({**store.load_state(), 'review_mode': 'balanced'})
+    store.save_state({**store.load_state(), 'review_enabled': True})
     graph = ExecutionGraph(nodes=(lesson, Node('text_audit:' + unit, 'text_audit', unit,
                                                requires=(lesson.node_id,)),
                                   Node('toc-pending', 'toc', 'book')),

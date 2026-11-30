@@ -25,7 +25,6 @@ AUDIT = ('blocks/audit/__init__.py','blocks/audit/contracts.py','blocks/audit/ev
          'blocks/audit/loop.py','pipeline/diagnostics.py','pipeline/repair.py')
 CONTENT = ('core/source_boundaries.py','core/video_evidence.py','core/course_library.py','blocks/content',
            'blocks/media/author_requirements.py','blocks/media/author_diagnostics.py','blocks/media/media_requirements.py',
-           'blocks/media/intent_review.py',
            'pipeline/content_stages.py','pipeline/content_revalidation.py','resources/teaching_profiles.json') + MATH + AUDIT
 MEDIA = ('blocks/media','core/resource_files.py','pipeline/media_stages.py','pipeline/media.py','pipeline/resource_binding.py',
          'pipeline/media_review_recovery.py','blocks/figures','blocks/visual','providers/capabilities.py','providers/runtime_paths.py') + MATH + AUDIT
@@ -72,7 +71,7 @@ STAGE_PACKAGE_PATHS['delivery'] = tuple(dict.fromkeys(
     STAGE_PACKAGE_PATHS['delivery'] + STAGE_PACKAGE_PATHS['render']))
 STAGE_ROLES = {
     'source_format':('lesson',),
-    'concepts':('concepts',),'lesson':('lesson','source_inventory'),
+    'concepts':('concepts',),'lesson':('lesson',),
     'text_audit':('text_judge',),'media_plan':('figures','judge'),'figures':('figures','judge'),
     'audit':('judge',),'interaction':('interaction',),'toc':('toc_review',),'body':('source_repair',),
 }

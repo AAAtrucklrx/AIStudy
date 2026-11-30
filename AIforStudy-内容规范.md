@@ -1,7 +1,7 @@
 # AIforStudy 内容规范
 
 本文件说明正文生成、媒体配合与审核返修的核心要求。具体字段和限额以代码和配置为准：
-- 审核模式：`config/review_mode.json`、`src/aiforstudy/core/review_mode.py`（默认 `balanced`；另有严格模式 `full` 和仅格式校验 `json_only`）
+- 审核开关见 `config/review_mode.json`，默认 `review: true`。
 - 内容策略与提示词：`src/aiforstudy/blocks/content/content_policy.py`、`prompt.py`、`prompts/common.md`
 - 返修次数与预算：`src/aiforstudy/blocks/content/repair.py`、`config/execution.json`
 
@@ -21,8 +21,8 @@
 
 ## 3. 审核与返修边界
 
-- **`balanced`（默认）**：直接审读正文、原文来源和媒体需求，抓实质性的知识错误、漏条件、推导断层和结构问题；缺少内部 ID 或辅助绑定不算教学错误。
-- **`full`（严格模式）**：额外启用数学契约与 CAS 计算校验；CAS 明确判错（`fail`）不能被大模型改判通过，`unknown` 保留原状态。
+- **实质审核**：直接审读正文、原文来源和媒体需求，抓实质性的知识错误、漏条件、推导断层和结构问题；缺少内部 ID 或辅助绑定不算教学错误。
+- **JSON 通信**始终检查阶段交接的必要字段和类型，由宿主写入来源身份并补齐可选数组。
 - **返修原则**：基于上一稿定点修改反馈问题再输出完整 JSON，不借机全文重写；纯格式/语法错误只修格式，不动已正确的数学内容。
 - **状态独立**：生成完成、可预览、审核通过和可发布分开记录；返修次数耗尽可保留问题供预览，不强行改成通过。
 

@@ -301,7 +301,7 @@ def test_fixed_runtime_preflight_explicitly_disables_narration(monkeypatch, tmp_
     assert seen[0]['narration'] == {'enabled':False}
 
 
-@pytest.mark.parametrize('mode', ['full', 'balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 @pytest.mark.parametrize('entry', ['generate', 'fix'])
 @pytest.mark.parametrize('field,value', [
     ('canonical_spoken_text', '模型自行审定的口语。'),
@@ -309,25 +309,25 @@ def test_fixed_runtime_preflight_explicitly_disables_narration(monkeypatch, tmp_
 ])
 def test_model_cannot_add_editorial_narration_fields(mode, entry, field, value):
     from aiforstudy.blocks.media.code_generation import generate_media_code, fix_media_code
-    from aiforstudy.core.review_mode import review_mode
+    from aiforstudy.core.review_mode import review_override
     from aiforstudy.errors import ContractError
     from test_media_code_contracts import approved_case, Client
     content, approval, req, original = approved_case('animation')
     forged = deepcopy(original)
     forged['steps'][0][field] = value
     client = Client(forged)
-    with review_mode(mode), pytest.raises(ContractError, match='editorial|审定'):
+    with review_override(mode), pytest.raises(ContractError, match='editorial|审定'):
         if entry == 'generate':
             generate_media_code(req, content=content, approval=approval, client=client)
         else:
             fix_media_code(req, content=content, approval=approval, client=client, program=original, error='fixture syntax repair')
 
 
-@pytest.mark.parametrize('mode', ['full', 'balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 @pytest.mark.parametrize('change', ['new_words', 'changed_review', 'changed_caption', 'changed_id'])
 def test_technical_fix_cannot_reuse_review_for_modified_speech(mode, change):
     from aiforstudy.blocks.media.code_generation import fix_media_code
-    from aiforstudy.core.review_mode import review_mode
+    from aiforstudy.core.review_mode import review_override
     from aiforstudy.errors import ContractError
     from test_media_code_contracts import approved_case, Client
     content, approval, req, original = approved_case('animation')
@@ -339,15 +339,15 @@ def test_technical_fix_cannot_reuse_review_for_modified_speech(mode, change):
     elif change == 'changed_caption': forged['steps'][0]['caption'] = '改变了口语关联内容'
     else: forged['steps'][0]['step_id'] = 'new_step'
     snapshot = deepcopy(original)
-    with review_mode(mode), pytest.raises(ContractError, match='editorial|审定'):
+    with review_override(mode), pytest.raises(ContractError, match='editorial|审定'):
         fix_media_code(req, content=content, approval=approval, client=Client(forged), program=original, error='fix code')
     assert original == snapshot
 
 
-@pytest.mark.parametrize('mode', ['full', 'balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 def test_technical_fix_restores_editorial_script_from_trusted_original(mode):
     from aiforstudy.blocks.media.code_generation import fix_media_code
-    from aiforstudy.core.review_mode import review_mode
+    from aiforstudy.core.review_mode import review_override
     from test_media_code_contracts import approved_case, Client
     content, approval, req, original = approved_case('animation')
     original['steps'][0].update(canonical_spoken_text='负一次方项。',
@@ -357,7 +357,7 @@ def test_technical_fix_restores_editorial_script_from_trusted_original(mode):
     repaired['steps'][0].pop('canonical_spoken_text')
     repaired['steps'][0].pop('spoken_review')
     client = Client(repaired)
-    with review_mode(mode):
+    with review_override(mode):
         result = fix_media_code(req, content=content, approval=approval, client=client, program=original, error='fix code')
     assert result['code'] == repaired['code']
     assert result['steps'][0]['canonical_spoken_text'] == original['steps'][0]['canonical_spoken_text']
@@ -375,16 +375,16 @@ def test_minimax_volume_is_positive_and_pitch_is_integer(settings):
         n.configured_backend({'backend':'minimax','voice':'teacher', **settings})
 
 
-@pytest.mark.parametrize('mode', ['full', 'balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 @pytest.mark.parametrize('entry', ['generate', 'fix'])
 def test_ordinary_model_narration_needs_no_editorial_approval(mode, entry):
     from aiforstudy.blocks.media.code_generation import generate_media_code, fix_media_code
-    from aiforstudy.core.review_mode import review_mode
+    from aiforstudy.core.review_mode import review_override
     from test_media_code_contracts import approved_case, Client
     content, approval, req, original = approved_case('animation')
     candidate = deepcopy(original)
     candidate['steps'][0]['narration_text'] = '保持向量的方向与长度。'
-    with review_mode(mode):
+    with review_override(mode):
         if entry == 'generate':
             result = generate_media_code(req, content=content, approval=approval, client=Client(candidate))
         else:

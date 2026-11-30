@@ -41,14 +41,3 @@ try:  # 守卫缺失是环境问题，要**显式喊出来**，不静默放行
 except Exception as _exc:  # noqa: BLE001 - 故意宽：装不上必须刺眼
     print(f"[conftest] ⚠️ 离线守卫未装上（{_exc!r}）：本次运行的外网**不受保护**。",
           file=sys.stderr)
-
-# Existing contract tests also exercise the restorable full-review mode.
-# JSON-only tests opt into their own run context explicitly.
-import pytest
-
-
-@pytest.fixture(autouse=True)
-def full_review_contracts():
-    from aiforstudy.core.review_mode import review_mode
-    with review_mode('full'):
-        yield

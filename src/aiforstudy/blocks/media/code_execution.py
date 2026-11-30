@@ -9,28 +9,21 @@ from pathlib import Path
 import time
 import json
 
-from ...core.digest import digest_file, digest_of, digest_text
+from ...core.digest import digest_of, digest_text
 from ...core.jsonio import write_json_atomic, read_json_soft
-from ...core.review_mode import reviews_frozen, frozen_review, substantive_reviews_enabled, current_review_mode
-from ...errors import Cancelled, CapabilityError, ContractError
-from ..audit.evidence import resolve_json_pointer
+from ...core.review_mode import unreviewed, review_enabled
+from ...errors import CapabilityError, ContractError
 from .math_context import ApprovedMathContext
 
 MAX_CODE_ATTEMPTS = 3
 
 
 def _bound_row(request, content, approval, context):
-    deps=[]
-    for dep in ([] if reviews_frozen() else request.get('dependency_paths',[])):
-        found,value=resolve_json_pointer(content,dep['pointer'])
-        if not reviews_frozen() and (not found or digest_of(value)!=dep['hash']):
-            raise ContractError('approved media dependency changed')
-        deps.append({**dep,'value':deepcopy(value)})
     return {'request_id':request['request_id'],'kind':request['kind'],
         'request':deepcopy(request),'request_hash':digest_of(request),
         'criteria_digest':request.get('criteria_digest'),'math_context_digest':context.digest,
         'approved_reader_document_hash':approval.get('reader_document_hash'),
-        'approved_dependencies':deps,'resources':[],'state':'failed','reason':''}
+        'approved_dependencies':[],'resources':[],'state':'failed','reason':''}
 
 
 OUTPUT_LIMIT_HINT = ('上一次请求把输出额度全部用于思考，没有输出任何代码。请缩短推理：'
@@ -78,27 +71,18 @@ def _feedback(row, include_needs_review=False):
 
 
 def _actionable_failures(row, include_needs_review=False):
-    if substantive_reviews_enabled():
+    if review_enabled():
         from .validation import actionable_media_failures
         return actionable_media_failures(row.get('validation') or {}, items=[],
                                          include_needs_review=include_needs_review)
-    if reviews_frozen(): return []
-    from .review_policy import media_review_policy
-    from .validation import actionable_media_failures, media_review_items, result_digest
-    report=row.get('validation') or {}
-    if report.get('result_hash')!=result_digest(row): return []
-    return actionable_media_failures(report,items=media_review_items(row['request'],row,media_review_policy()))
+    return []
 
 
 def _unverified_review_without_revision(row):
+    if not review_enabled():
+        return False
     report=row.get('validation') or {}
-    if substantive_reviews_enabled():
-        return bool(report) and not report.get('ok') and not _actionable_failures(row)
-    unresolved=(bool(report.get('review_failure')) or any(
-        issue.get('code')=='MEDIA_CALL_FAILED' or str(issue.get('code','')).startswith('MEDIA_REVIEW_')
-        for issue in report.get('issues',[])) or any(
-        verdict.get('status')=='needs_review' for verdict in report.get('verdicts',[])))
-    return unresolved and not _actionable_failures(row)
+    return bool(report) and not report.get('ok') and not _actionable_failures(row)
 
 
 def _failure_kind(exc):
@@ -135,7 +119,7 @@ def _doubt_repair_due(row, history):
     `needs_review_repair` on an attempt reserves the repair for the next one; a
     reservation on any earlier attempt means the repair was already made.
     """
-    return (substantive_reviews_enabled() and bool(history) and len(history) < MAX_CODE_ATTEMPTS
+    return (review_enabled() and bool(history) and len(history) < MAX_CODE_ATTEMPTS
             and not any(a.get('needs_review_repair') for a in history[:-1])
             and bool(_actionable_failures(row, include_needs_review=True)))
 
@@ -163,8 +147,8 @@ def _render_row(base, program, rendered, profile):
     row['code_product']={'schema_version':'GeneratedMediaProductV1',
         'program_hash':digest_of(program),'code_hash':digest_text(program['code']),
         'context_digest':row['math_context_digest'],'backend':program.get('backend','manim'),
-        'input_binding_status':'not_run' if reviews_frozen() else 'pass',
-        'mathematical_status':'not_run' if reviews_frozen() else 'requires_visual_review',
+        'input_binding_status':'not_run',
+        'mathematical_status':'not_run',
         'object_bindings':deepcopy(program.get('object_bindings',[])),'steps':deepcopy(program.get('steps',[]))}
     if row['kind']=='animation':
         row['animation']={'schema_version':'1.0','request_id':row['request_id'],
@@ -191,12 +175,12 @@ def _render_row(base, program, rendered, profile):
 
 def _complete_unreviewed(row):
     """A completed render is usable without claiming a review passed."""
-    row.update(state='fulfilled',reason='审核已冻结（json_only）',review_outcome=frozen_review())
+    row.update(state='fulfilled',reason='未执行实质审核',review_outcome=unreviewed())
     for name in ('validation','review','media_review'):
         row.pop(name,None)
     if row.get('animation'):
         row['animation'].update(status='fulfilled',math_report=None,frame_report=None,
-                                review_outcome=frozen_review())
+                                review_outcome=unreviewed())
     return row
 
 
@@ -214,35 +198,21 @@ def _apply_review(row, report):
     row.update(state='fulfilled' if report['ok'] else report['decision'],
         reason='；'.join(issue['message'] for issue in report['issues']),
         review={'ok':report['ok'],'problems':report.get('review_problems',[])})
-    if substantive_reviews_enabled():
-        row.update(review_outcome=deepcopy(report['review_outcome']), review_mode='balanced',
-                   review_status=report['review_outcome'].get('review_status', 'completed'))
-        if row.get('animation'):
-            row['animation'].update(status=row['state'], math_report=None, frame_report=None,
-                                    review_outcome=deepcopy(row['review_outcome']))
-        return row
-    if row['kind']=='animation':
-        if report['ok']:
-            from .evidence_digest import validation_digest
-            row['animation'].update(status='fulfilled',math_report=report['math_report'],
-                frame_report={'status':'pass','validation_hash':validation_digest(report)})
-        else:
-            row['animation'].update(status=row['state'],math_report=None,frame_report=None)
+    row.update(review_outcome=deepcopy(report['review_outcome']), review_enabled=True,
+               review_status=report['review_outcome'].get('review_status', 'completed'))
+    if row.get('animation'):
+        row['animation'].update(status=row['state'], math_report=None, frame_report=None,
+                                review_outcome=deepcopy(row['review_outcome']))
     return row
 
 
-def _complete_review(previous, *, request, base, history, content, reviewer, workspace_root,
-                     cancel, runtime_context, out_dir, identity, source_relocated=False):
-    """修改计划 D5/E1：已有完整成品而截图或审核未完成时，只补截图和审核，不占新候选。
-
-    A draft animation that now passes continues to its final render with the same
-    program, exactly as the first run would have; no model call is made here.
-    """
-    from .code_runtime import render_generated_code
+def _complete_review(previous, *, request, history, content, reviewer, workspace_root,
+                     out_dir, identity, source_relocated=False):
+    """Complete the review of an already rendered candidate."""
     from .validation import validate_media, validate_media_report, media_review_identity, result_digest
     row=deepcopy(previous);row['code_attempts']=history
     pending_report=deepcopy(row.get('validation') or {})
-    if (substantive_reviews_enabled() and pending_report.get('ok') is not True
+    if (review_enabled() and pending_report.get('ok') is not True
             and pending_report.get('review_identity')==media_review_identity(request,row)
             and (pending_report.get('review_failure') or {}).get('kind') not in (None,'resources','capture')):
         base_path=Path(row['source_dir']).resolve()
@@ -273,37 +243,6 @@ def _complete_review(previous, *, request, base, history, content, reviewer, wor
     attempt=history[-1] if history else None
     attempt_dir=_attempt_directory(out_dir,identity,len(history))
     write_json_atomic(attempt_dir/'resumed-validation.json',row['validation'])
-    if row['state']=='fulfilled' and row['kind']=='animation' and row.get('render_profile')=='draft':
-        program=row['candidate_spec']
-        row={**deepcopy(base),'code_attempts':history,'candidate_spec':program,
-            'spec_hash':digest_of(program),'render_profile':'final',
-            'review_history':deepcopy(row.get('review_history',[])),
-            'state':'needs_review','reason':'草稿已通过，正式渲染待完成'}
-        write_json_atomic(out_dir/'result.json',row)
-        try:
-            rendered=render_generated_code(program,context=runtime_context,out_dir=attempt_dir/'final',
-                workspace_root=workspace_root,profile='final',cancel=cancel)
-            write_json_atomic(attempt_dir/'final-runtime.json',rendered)
-            if rendered.get('status')=='cancelled': raise Cancelled(rendered.get('reason') or 'final code render cancelled')
-            if rendered.get('status') not in ('ok','rendered','needs_review','fulfilled') or not rendered.get('resources'):
-                row.update(state='blocked' if rendered.get('status')=='blocked' else 'failed',
-                           reason=rendered.get('reason') or '正式渲染没有可验证媒体资源')
-                row['validation']={'ok':False,'decision':row['state'],'result_hash':result_digest(row),
-                    'verdicts':[],'review_problems':[],
-                    'issues':[{'code':'MEDIA_RENDER_FAILED','message':row['reason']}]}
-            else:
-                row=_render_row({**base,'code_attempts':history,'review_history':deepcopy(row.get('review_history',[]))},program,rendered,'final')
-                _apply_review(row,validate_media(request,row,client=getattr(reviewer,'after_evidence_client',reviewer),workspace_root=workspace_root,content=content))
-                write_json_atomic(attempt_dir/'final-validation.json',row['validation'])
-        except Exception as exc:
-            row.update(state='blocked' if isinstance(exc,CapabilityError) else 'failed',
-                       reason=f'{type(exc).__name__}: {exc}')
-            row['validation']={'ok':False,'decision':row['state'],'result_hash':result_digest(row),
-                'verdicts':[],'review_problems':[],
-                'issues':[{'code':'MEDIA_RENDER_FAILED','message':row['reason']}]}
-            write_json_atomic(out_dir/'result.json',row)
-            from ...pipeline.services import reraise_control_error
-            reraise_control_error(exc)
     if row['state']=='fulfilled':
         validate_media_report(request,row,row['validation'])
     if attempt is not None:
@@ -336,8 +275,7 @@ def execute_code(request, *, content, approval, out_dir, client, reviewer,
     from .code_runtime import preflight_generated_code, render_generated_code
     from .validation import validate_media, validate_media_report
     from ...pipeline.services import reraise_control_error
-    frozen=reviews_frozen()
-    substantive=substantive_reviews_enabled()
+    review=review_enabled()
     context=ApprovedMathContext.from_content_binding(content,approval,request)
     base=_bound_row(request,content,approval,context)
     base.update(deepcopy(dependencies or {}),repair_tickets=deepcopy(repair_context or []))
@@ -352,7 +290,7 @@ def execute_code(request, *, content, approval, out_dir, client, reviewer,
     from ...pipeline.media_review_recovery import require_compatible_pending_evidence
     # A crash may leave result.json newer than the published stage manifest.
     # Check both before selecting by the new generation identity or writing state.
-    if not frozen or substantive:
+    if review:
         for prior in (previous,persisted):
             pending=require_compatible_pending_evidence(request,prior,dependencies=dependencies,
                 math_context_digest=context.digest,generation_identity=identity)
@@ -382,9 +320,6 @@ def execute_code(request, *, content, approval, out_dir, client, reviewer,
     history=deepcopy(previous.get('code_attempts',[])) if same else []
     for index,attempt in enumerate(history,1):
         attempt['directory']=str(_attempt_directory(out_dir,identity,index))
-    if not frozen and same and not evidence_only and pending_protocol:
-        # Full protocol repairs are owned by the existing finite coordinator budget.
-        return {**deepcopy(previous),'code_attempts':history}
     if history and history[-1].get('state')=='network_paused':
         # Plan N: a network pause is not a candidate. Reuse the same slot and
         # directory; its correction journal resends the unanswered request.
@@ -439,7 +374,7 @@ def execute_code(request, *, content, approval, out_dir, client, reviewer,
             current['code_product']['context_digest']=context.digest
         if isinstance(current.get('animation'),dict):
             current['animation'].setdefault('source_binding',{})['context_digest']=context.digest
-        if frozen and not substantive:
+        if not review:
             _complete_unreviewed(current)
             write_json_atomic(out_dir/'result.json',current)
             return current
@@ -453,9 +388,8 @@ def execute_code(request, *, content, approval, out_dir, client, reviewer,
             except (ContractError,OSError,ValueError,TypeError,KeyError):
                 current_review=False
         if evidence_only or not current_review or _review_incomplete(previous):
-            return _complete_review(current,request=request,base=base,history=history,
-                content=content,reviewer=reviewer,workspace_root=workspace_root,cancel=cancel,
-                runtime_context=runtime_context,out_dir=out_dir,identity=identity,
+            return _complete_review(current,request=request,history=history,
+                content=content,reviewer=reviewer,workspace_root=workspace_root,out_dir=out_dir,identity=identity,
                 source_relocated=source_relocated)
         previous=current
     elif evidence_only and not (same and old_program):
@@ -488,18 +422,17 @@ def execute_code(request, *, content, approval, out_dir, client, reviewer,
                 reason=rendered.get('reason') or '冻结代码资源重建失败')
         else:
             row=_render_row(base,old_program,rendered,'final')
-            if frozen and not substantive: _complete_unreviewed(row)
+            if not review: _complete_unreviewed(row)
             else:
-                return _complete_review(row,request=request,base=base,history=history,
-                    content=content,reviewer=reviewer,workspace_root=workspace_root,cancel=cancel,
-                    runtime_context=runtime_context,out_dir=out_dir,identity=identity)
+                return _complete_review(row,request=request,history=history,
+                    content=content,reviewer=reviewer,workspace_root=workspace_root,out_dir=out_dir,identity=identity)
         write_json_atomic(out_dir/'result.json',row);return row
     if generation_stopped:
         return deepcopy(previous)
     # These are generation attempts, not worker subprocess attempts. An exhausted
     # failure survives coordinator re-entry, avoiding hidden infinite paid loops.
     if len(history)>=MAX_CODE_ATTEMPTS:
-        if substantive:
+        if review:
             return deepcopy(previous)
         row=deepcopy(previous);row.update(state='needs_review',reason='本请求已达到三次代码制作上限；保留全部失败与源码，需显式重启制作。')
         return row
@@ -538,13 +471,8 @@ def execute_code(request, *, content, approval, out_dir, client, reviewer,
             write_json_atomic(attempt_dir/'context.json',runtime_context)
             row.update(candidate_spec=program,spec_hash=digest_of(program))
             # A static Figure is inexpensive and uses the final display directly.
-            profiles=('draft','final') if request['kind']=='animation' and not frozen else ('final',)
+            profiles=('final',)
             for profile in profiles:
-                if profile=='final' and request['kind']=='animation' and not frozen:
-                    row={**deepcopy(base),'code_attempts':history,'candidate_spec':program,
-                        'spec_hash':digest_of(program),'render_profile':'final',
-                        'state':'needs_review','reason':'草稿已通过，正式渲染待完成'}
-                    write_json_atomic(out_dir/'result.json',row)
                 if cancel is not None: cancel.checkpoint()
                 rendered=render_generated_code(program,context=runtime_context,
                     out_dir=attempt_dir/profile,workspace_root=workspace_root,profile=profile,cancel=cancel)
@@ -579,13 +507,13 @@ def execute_code(request, *, content, approval, out_dir, client, reviewer,
                     if rendered.get('status')=='blocked': raise CapabilityError(rendered.get('reason') or 'code worker unavailable')
                     raise ContractError(rendered.get('reason') or '代码运行没有可验证媒体资源')
                 row=_render_row({**base,'code_attempts':history},program,rendered,profile)
-                if frozen and not substantive:
+                if not review:
                     _complete_unreviewed(row)
                     continue
                 report=validate_media(request,row,client=reviewer,workspace_root=workspace_root,content=content)
                 _apply_review(row,report)
                 base['review_history']=deepcopy(row['review_history'])
-                if substantive: last_rendered=deepcopy(row)
+                if review: last_rendered=deepcopy(row)
                 write_json_atomic(attempt_dir/(profile+'-validation.json'),report)
                 if not report['ok']: break
             attempt.update(state=row['state'],reason=row['reason'],wall_seconds=round(time.monotonic()-start,3),
@@ -594,8 +522,6 @@ def execute_code(request, *, content, approval, out_dir, client, reviewer,
             # receipt is issued, not changed underneath its result hash.
             row['code_attempts']=deepcopy(history)
             if row['state']=='fulfilled':
-                # Attempt telemetry is excluded from pixel authority; see validator.
-                if not frozen: validate_media_report(request,row,row['validation'])
                 write_json_atomic(out_dir/'result.json',row);return row
             if row['state']=='blocked' or any(p.get('target_artifact_kind')=='content' for p in (row.get('validation') or {}).get('review_problems',[]) if isinstance(p,dict)):
                 break
@@ -604,7 +530,7 @@ def execute_code(request, *, content, approval, out_dir, client, reviewer,
                 # visual failure can still use the remaining candidate budget.
                 # A needs_review verdict with a concrete fix gets one repair per
                 # resource, inside the same three-attempt budget.
-                if (substantive and len(history)<MAX_CODE_ATTEMPTS
+                if (review and len(history)<MAX_CODE_ATTEMPTS
                         and not any(a.get('needs_review_repair') for a in history)
                         and _actionable_failures(row, include_needs_review=True)):
                     attempt['needs_review_repair']=True
@@ -622,7 +548,7 @@ def execute_code(request, *, content, approval, out_dir, client, reviewer,
                 write_json_atomic(attempt_dir/'invalid-program.json',candidate)
                 old_program=candidate
             # Never let a failed final render retain an accepted draft receipt.
-            failed_final=row.get('render_profile')=='final' and request['kind']=='animation' and not frozen
+            failed_final=False
             row={**deepcopy(base),'code_attempts':history}
             if failed_final: row['render_profile']='final'
             if old_program is not None:
@@ -655,7 +581,7 @@ def execute_code(request, *, content, approval, out_dir, client, reviewer,
             row['code_attempts']=deepcopy(history)
             write_json_atomic(attempt_dir/'attempt.json',attempt)
             write_json_atomic(out_dir/'result.json',row)
-    if substantive and not row.get('resources') and last_rendered:
+    if review and not row.get('resources') and last_rendered:
         failure=row.get('reason','')
         row=deepcopy(last_rendered)
         row.update(state='needs_review',code_attempts=deepcopy(history),

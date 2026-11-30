@@ -24,14 +24,14 @@ def require_compatible_pending_evidence(request, row, *, dependencies, math_cont
     remake; ordinary resume only preserves or completes this evidence task.
     """
     from .media_stages import _pending_protocol_review
-    from ..core.review_mode import substantive_reviews_enabled
+    from ..core.review_mode import review_enabled
     pending=bool(row and _pending_protocol_review(row))
     report=(row or {}).get('validation') or {}
     # Balanced transport failures deliberately have ok=None. They still own a
     # reserved correction journal; lost bytes must not create a fresh directory
     # and a new allowance. Pre-review resource/capture failures reserve no call.
     # This byte guard adds no full-protocol dependency gate.
-    balanced_incomplete=bool(substantive_reviews_enabled() and row and row.get('resources')
+    balanced_incomplete=bool(review_enabled() and row and row.get('resources')
         and row.get('code_generation_identity')==generation_identity
         and report.get('ok') is not True and report.get('review_failure')
         and report['review_failure'].get('kind') not in ('resources','capture'))

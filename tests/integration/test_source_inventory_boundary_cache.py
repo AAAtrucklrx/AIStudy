@@ -1,16 +1,6 @@
 """Changing source exercise boundaries invalidates prior semantic inventories."""
 from aiforstudy.core import source_boundaries
-from aiforstudy.pipeline.content_stages import _inventory_identity
 import pytest
-
-
-def test_inventory_cache_tracks_source_boundary_interpretation(tmp_path, monkeypatch):
-    policy = tmp_path/'source_boundaries.py'
-    policy.write_text('old boundary interpretation')
-    monkeypatch.setattr(source_boundaries, '__file__', str(policy))
-    before = _inventory_identity()
-    policy.write_text('new boundary interpretation')
-    assert _inventory_identity() != before
 
 
 @pytest.mark.parametrize('stage,path', [

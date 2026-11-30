@@ -8,7 +8,7 @@ from aiforstudy.blocks.content.content_policy import load_content_policy
 from aiforstudy.blocks.content.generation_corrections import LocalCorrectionRequired
 from aiforstudy.blocks.content.json_only import normalize_author_output
 from aiforstudy.blocks.content.prompt import build_content_messages
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from support.content_case import teaching_case
 
 OLD, NEW = r'z^a=e^{a\ln z}', r'z^a=e^{a\operatorname{Ln} z}'
@@ -51,7 +51,7 @@ def test_effective_proposal_is_listed_as_retained_with_old_public_value():
 
 def test_prompts_carry_review_and_repair_rules():
     _, source = teaching_case()
-    with review_mode('balanced'):
+    with review_override(True):
         reviewer = build_content_messages('reviewer', source, load_content_policy())[0]['content']
         repair = build_content_messages('repair', {'source_context': source}, load_content_policy())[0]['content']
     for phrase in ('不是公共卡片的现值', '已修 / 仍在 / 撤回', '轮次将尽', 'ticket_responses',
@@ -67,6 +67,6 @@ def test_ticket_responses_survive_normalization_but_not_the_reader():
     assert env['content']['ticket_responses'] == responses
     content, _ = teaching_case()
     content['ticket_responses'] = responses
-    with review_mode('balanced'):
+    with review_override(True):
         reader = project_reader(normalize_author_output({'content': content})['content'], {'entries': []}).as_dict()
     assert '反例' not in json.dumps(reader, ensure_ascii=False)

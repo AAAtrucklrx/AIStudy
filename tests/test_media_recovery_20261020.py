@@ -1,7 +1,7 @@
 """修改计划 B1/E1（2026-10-20）：恢复时按失败位置续做；原为 tmp/intent-policy-20261016 下的离线探针。"""
 import json
 import pytest
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from aiforstudy.errors import Cancelled
 from aiforstudy.blocks.media.code_execution import execute_code, OUTPUT_LIMIT_HINT
 from test_balanced_media_review import CONTENT, PROGRAM, REQUEST, ROOT, Maker, Reviewer, verdict
@@ -14,7 +14,7 @@ def kwargs(tmp_path, maker, reviewer):
 def test_length_budget_not_refunded_by_reentry(tmp_path,responses):
     maker, reviewer=Maker(responses),Reviewer([verdict('pass')])
     kw=kwargs(tmp_path,maker,reviewer)
-    with review_mode('balanced'):
+    with review_override(True):
         row=execute_code(REQUEST,**kw)
         replay=execute_code(REQUEST,previous=row,**kw)
     assert len(maker.calls)==2
@@ -23,7 +23,7 @@ def test_length_budget_not_refunded_by_reentry(tmp_path,responses):
 def test_doubt_budget_not_refunded_by_reentry(tmp_path):
     maker,reviewer=Maker(),Reviewer([doubt('将图例中的 +φ 改成 −φ')])
     kw=kwargs(tmp_path,maker,reviewer)
-    with review_mode('balanced'):
+    with review_override(True):
         row=execute_code(REQUEST,**kw)
         replay=execute_code(REQUEST,previous=row,**kw)
     assert len(maker.calls)==2
@@ -44,7 +44,7 @@ class StopBeforeSecondAttemptAfterRender:
 def test_interrupted_length_retry_retains_hint(tmp_path):
     maker,reviewer=Maker([_truncated(),PROGRAM]),Reviewer([verdict('pass')])
     kw=kwargs(tmp_path,maker,reviewer)
-    with review_mode('balanced'):
+    with review_override(True):
         with pytest.raises(Cancelled):execute_code(REQUEST,cancel=StopBeforeSecondAttempt(),**kw)
         prior=json.loads((tmp_path/'result.json').read_text())
         assert len(prior['code_attempts'])==1 and prior['code_attempts'][0]['output_limit']
@@ -55,7 +55,7 @@ def test_interrupted_length_retry_retains_hint(tmp_path):
 def test_interrupted_doubt_retry_gets_its_reserved_repair(tmp_path):
     maker,reviewer=Maker(),Reviewer([doubt('将图例中的 +φ 改成 −φ'),verdict('pass')])
     kw=kwargs(tmp_path,maker,reviewer)
-    with review_mode('balanced'):
+    with review_override(True):
         with pytest.raises(Cancelled):execute_code(REQUEST,cancel=StopBeforeSecondAttemptAfterRender(),**kw)
         prior=json.loads((tmp_path/'result.json').read_text())
         assert len(prior['code_attempts'])==1 and prior['code_attempts'][0]['needs_review_repair']
@@ -71,7 +71,7 @@ BROKEN = {'code': PROGRAM['code'] + "        raise TypeError('Arrow got an unexp
 
 def test_technical_error_is_fixed_without_a_new_candidate(tmp_path):
     maker, reviewer = Maker([BROKEN, PROGRAM]), Reviewer([verdict('pass')])
-    with review_mode('balanced'):
+    with review_override(True):
         row = execute_code(REQUEST, **kwargs(tmp_path, maker, reviewer))
     assert row['state'] == 'fulfilled'
     assert len(row['code_attempts']) == 1
@@ -84,7 +84,7 @@ def test_technical_error_is_fixed_without_a_new_candidate(tmp_path):
 
 def test_technical_fixes_are_capped_at_two_then_use_candidates(tmp_path):
     maker, reviewer = Maker([BROKEN, BROKEN, BROKEN, PROGRAM]), Reviewer([verdict('pass')])
-    with review_mode('balanced'):
+    with review_override(True):
         row = execute_code(REQUEST, **kwargs(tmp_path, maker, reviewer))
     assert sum(a.get('technical_fixes', 0) for a in row['code_attempts']) == 2
     assert len(row['code_attempts']) == 2 and row['state'] == 'fulfilled'
@@ -112,7 +112,7 @@ def test_capture_failure_blocks_without_redraw_and_resume_only_reviews(tmp_path,
     _flaky_capture(monkeypatch, {2})          # 1 = 预检试拍成功；2 = 成品截图失败
     maker, reviewer = Maker([PROGRAM]), Reviewer([verdict('pass')])
     kw = kwargs(tmp_path, maker, reviewer)
-    with review_mode('balanced'):
+    with review_override(True):
         row = execute_code(REQUEST, **kw)
         assert row['state'] == 'blocked' and row['validation']['capture_failed']
         assert len(maker.calls) == 1 and len(row['code_attempts']) == 1 and not reviewer.calls
@@ -126,7 +126,7 @@ def test_capture_preflight_failure_is_recorded_and_media_still_made(tmp_path, mo
     """用户 2026-10-20 定放宽：试拍失败只记录，照常制作；恢复时只补截图与审核。"""
     _flaky_capture(monkeypatch, {1})
     maker, reviewer = Maker([PROGRAM]), Reviewer([verdict('pass')])
-    with review_mode('balanced'):
+    with review_override(True):
         row = execute_code(REQUEST, **kwargs(tmp_path, maker, reviewer))
     assert row['state'] == 'fulfilled' and len(maker.calls) == 1
     assert json.loads((tmp_path / 'preflight.json').read_text())['capture_preflight'].startswith('failed')
@@ -143,7 +143,7 @@ def _drop():
 
 def test_transport_failure_uses_the_next_candidate_instead_of_stopping(tmp_path):
     maker, reviewer = Maker([_drop(), PROGRAM]), Reviewer([verdict('pass')])
-    with review_mode('balanced'):
+    with review_override(True):
         row = execute_code(REQUEST, **kwargs(tmp_path, maker, reviewer))
     assert row['state'] == 'fulfilled' and len(row['code_attempts']) == 2
     assert not row['code_attempts'][0].get('generation_stopped')
@@ -152,7 +152,7 @@ def test_transport_failure_uses_the_next_candidate_instead_of_stopping(tmp_path)
 def test_old_transport_stopped_record_is_regenerated_on_resume(tmp_path):
     maker, reviewer = Maker([_drop()]), Reviewer([verdict('pass')])
     kw = kwargs(tmp_path, maker, reviewer)
-    with review_mode('balanced'):
+    with review_override(True):
         row = execute_code(REQUEST, **kw)
         # 模拟 10-16 运行留下的旧记录：停止标记在、failure_kind 缺失、原因里是 IncompleteRead
         for attempt in row['code_attempts']:

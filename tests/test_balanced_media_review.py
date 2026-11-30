@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from aiforstudy.core.digest import digest_file
 
 ROOT = Path(__file__).parents[1]
@@ -57,7 +57,7 @@ def picture(tmp_path):
 def test_balanced_reviews_real_picture_with_content_without_metadata_gates(tmp_path):
     from aiforstudy.blocks.media.validation import validate_media
     reviewer = Reviewer([verdict('fail')])
-    with review_mode('balanced'):
+    with review_override(True):
         report = validate_media(REQUEST, picture(tmp_path), client=reviewer, content=CONTENT, workspace_root=ROOT)
     assert report['ok'] is False
     assert report['verdicts'] == verdict('fail')['verdicts']
@@ -74,7 +74,7 @@ def test_balanced_real_code_revision_is_bounded_and_persisted(tmp_path, statuses
     maker, reviewer = Maker(), Reviewer([verdict(s) for s in statuses])
     kwargs = dict(content=CONTENT, approval={}, out_dir=tmp_path, client=maker,
                   reviewer=reviewer, workspace_root=ROOT)
-    with review_mode('balanced'):
+    with review_override(True):
         row = execute_code(REQUEST, **kwargs)
         resumed = execute_code(REQUEST, previous=row, **kwargs)
     assert row['review_outcome']['status'] == outcome, row
@@ -93,7 +93,7 @@ def test_balanced_review_syntax_uses_five_corrections_then_keeps_unverified(tmp_
     from aiforstudy.blocks.media.validation import validate_media
     reviewer = Reviewer(['{"verdicts": ['])
     row = picture(tmp_path)
-    with review_mode('balanced'):
+    with review_override(True):
         report = validate_media(REQUEST, row, client=reviewer, content=CONTENT, workspace_root=ROOT)
         replayed = validate_media(REQUEST, row, client=reviewer, content=CONTENT, workspace_root=ROOT)
     assert report['review_outcome']['status'] == 'unverified'
@@ -109,11 +109,11 @@ def test_balanced_animation_reviews_decoded_final_video_without_step_declaration
     request = {**REQUEST, 'kind': 'animation'}
     code = 'from manim import *\nclass GeneratedScene(Scene):\n    def construct(self):\n        d=Dot()\n        self.add(d)\n        self.play(d.animate.shift(RIGHT),run_time=.4)\n'
     reviewer = Reviewer([verdict('pass')])
-    with review_mode('balanced'):
+    with review_override(True):
         row = render_generated_code({'code': code}, context={'request': request}, out_dir=tmp_path,
                                     workspace_root=ROOT, profile='final')
         assert row['status'] == 'rendered', row
-        assert row['review_mode'] == 'balanced'
+        assert row['review_enabled'] == True
         report = validate_media(request, row, client=reviewer, content=CONTENT, workspace_root=ROOT)
     assert report['ok'] is True, report
     frames = [e for e in report['evidence_catalog'].values() if e['kind'] == 'rendered_frame']
@@ -146,7 +146,7 @@ def test_balanced_animation_review_receives_produced_steps_and_actual_caption_te
     monkeypatch.setattr(validation, '_substantive_targets',
                         lambda *args: ([(row['resources'][0], tmp_path/'actual.png')], []))
     reviewer = Reviewer([verdict('needs_review')])
-    with review_mode('balanced'):
+    with review_override(True):
         report = validation.validate_media({**REQUEST, 'kind': 'animation'}, row,
             client=reviewer, content=CONTENT, workspace_root=ROOT)
     assert len(reviewer.calls) == 1
@@ -165,7 +165,7 @@ def test_balanced_animation_missing_optional_steps_and_text_still_reaches_review
     monkeypatch.setattr(validation, '_substantive_targets',
                         lambda *args: ([(row['resources'][0], tmp_path/'actual.png')], []))
     reviewer = Reviewer([verdict('needs_review')])
-    with review_mode('balanced'):
+    with review_override(True):
         report = validation.validate_media({**REQUEST, 'kind': 'animation'}, row,
             client=reviewer, content=CONTENT, workspace_root=ROOT)
     assert len(reviewer.calls) == 1
@@ -181,7 +181,7 @@ def test_balanced_animation_missing_optional_steps_and_text_still_reaches_review
 def test_unknown_transport_or_content_problem_does_not_rebuy_code(tmp_path, response):
     from aiforstudy.blocks.media.code_execution import execute_code
     maker, reviewer = Maker(), Reviewer([response])
-    with review_mode('balanced'):
+    with review_override(True):
         row = execute_code(REQUEST, content=CONTENT, approval={}, out_dir=tmp_path,
                            client=maker, reviewer=reviewer, workspace_root=ROOT)
     assert row['resources'] and row['state'] == 'needs_review'
@@ -197,7 +197,7 @@ def test_code_json_corrections_do_not_multiply_candidate_attempts(tmp_path, exha
     from aiforstudy.blocks.media.code_execution import execute_code
     maker = Maker(['{"code":', '{"code":', '{"code":' if exhausted else PROGRAM])
     reviewer = Reviewer([verdict('pass')])
-    with review_mode('balanced'):
+    with review_override(True):
         row = execute_code(REQUEST, content=CONTENT, approval={}, out_dir=tmp_path,
                            client=maker, reviewer=reviewer, workspace_root=ROOT)
         if exhausted:
@@ -212,7 +212,7 @@ def test_code_json_corrections_do_not_multiply_candidate_attempts(tmp_path, exha
 def test_failed_later_generation_preserves_last_real_media_and_original_verdict(tmp_path):
     from aiforstudy.blocks.media.code_execution import execute_code
     maker, reviewer = Maker([PROGRAM, RuntimeError('generation provider unavailable')]), Reviewer([verdict('fail')])
-    with review_mode('balanced'):
+    with review_override(True):
         row = execute_code(REQUEST, content=CONTENT, approval={}, out_dir=tmp_path,
                            client=maker, reviewer=reviewer, workspace_root=ROOT)
     assert len(maker.calls) == 2 and len(reviewer.calls) == 1
@@ -226,7 +226,7 @@ def test_balanced_unknown_content_problem_is_not_declared_a_known_error(tmp_path
     from aiforstudy.blocks.media.validation import validate_media
     reviewer = Reviewer([{'verdicts': [{'status': 'needs_review', 'reason': '无法判断正文是否正确。'}],
                           'problems': [{'target_artifact_kind': 'content', 'status': 'needs_review', 'reason': '无法判断。'}]}])
-    with review_mode('balanced'):
+    with review_override(True):
         report = validate_media(REQUEST, picture(tmp_path), client=reviewer, content=CONTENT, workspace_root=ROOT)
     assert report['review_outcome']['status'] == 'unverified'
 
@@ -234,7 +234,7 @@ def test_balanced_unknown_content_problem_is_not_declared_a_known_error(tmp_path
 def test_valid_json_nonprogram_is_feedback_for_execution_not_a_metadata_gate(tmp_path):
     from aiforstudy.blocks.media.code_execution import execute_code
     maker, reviewer = Maker([42, PROGRAM]), Reviewer([verdict('pass')])
-    with review_mode('balanced'):
+    with review_override(True):
         row = execute_code(REQUEST, content=CONTENT, approval={}, out_dir=tmp_path,
                            client=maker, reviewer=reviewer, workspace_root=ROOT)
     assert row['state'] == 'fulfilled', row

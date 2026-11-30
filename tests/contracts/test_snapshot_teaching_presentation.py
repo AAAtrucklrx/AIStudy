@@ -7,7 +7,7 @@ import pytest
 from aiforstudy.blocks.render.diagnostics import build_reader_snapshot
 from aiforstudy.core.digest import digest_file, digest_of
 from aiforstudy.core.jsonio import write_json_atomic
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from test_diagnostic_preview_boundary import run_fixture
 
 
@@ -34,7 +34,7 @@ def authored_run(tmp_path):
 
 def snapshot(run,tmp_path,mode):
     before = {str(p.relative_to(run)):digest_file(p) for p in run.rglob('*') if p.is_file()}
-    with review_mode(mode):
+    with review_override(mode):
         report=build_reader_snapshot(run,unit_ids=['U'],out_dir=tmp_path/'reader')
     assert before == {str(p.relative_to(run)):digest_file(p) for p in run.rglob('*') if p.is_file()}
     data=json.loads((Path(report['output_dir'])/'data/data.js').read_text().split('=',1)[1].strip().removesuffix(';'))
@@ -43,7 +43,7 @@ def snapshot(run,tmp_path,mode):
     return report,data['units']['U']
 
 
-@pytest.mark.parametrize('mode',['balanced','json_only','full'])
+@pytest.mark.parametrize('mode',[True,False])
 def test_snapshot_roles_reach_dom_and_keep_proof_media_owned(tmp_path,mode):
     run=authored_run(tmp_path)
     report,unit=snapshot(run,tmp_path,mode)
@@ -55,7 +55,7 @@ def test_snapshot_roles_reach_dom_and_keep_proof_media_owned(tmp_path,mode):
     assert result.returncode==0,result.stderr
 
 
-@pytest.mark.parametrize('mode',['balanced','json_only'])
+@pytest.mark.parametrize('mode',[True,False])
 @pytest.mark.parametrize('damage',['legacy','partial_quote','missing_claims'])
 def test_limited_snapshot_keeps_legacy_or_invalid_draft_readable(tmp_path,mode,damage):
     run=authored_run(tmp_path);path=run/'work/products/lesson/U.json'

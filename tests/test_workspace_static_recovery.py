@@ -107,7 +107,7 @@ def test_frozen_plot_spec_repair_reads_and_writes_only_copied_run(tmp_path,monke
 def test_static_stage_rebinds_prior_row_before_cache_validation_and_failure_persistence(tmp_path,monkeypatch,kind):
     from aiforstudy.pipeline import media_stages as stage
     from aiforstudy.core.jsonio import write_json_atomic
-    from aiforstudy.core.review_mode import review_mode
+    from aiforstudy.core.review_mode import review_override
     from aiforstudy.contracts.artifact import ArtifactRef
     from test_media_plan_stage import ctx
     content,approval,request,previous,old_run,new_run=fixture(tmp_path,kind)
@@ -135,7 +135,7 @@ def test_static_stage_rebinds_prior_row_before_cache_validation_and_failure_pers
         return ArtifactRef(book_id='B',kind=kind,logical_key='unit:U',path=stage._path(ctx,name))
     monkeypatch.setattr(stage,'validate_manifest',check_manifest)
     monkeypatch.setattr(stage,'_emit',emit)
-    with resource_run_root(new_run),review_mode('full'):
+    with resource_run_root(new_run),review_override(True):
         stage.figures_stage(context)
     assert len(observed)==1
     assert Path(observed[0]['source_dir'])==local

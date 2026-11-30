@@ -2,7 +2,7 @@
 const fs=require('fs'), path=require('path'), os=require('os'), {spawn}=require('child_process');
 const [chromePath,root,policyJson]=process.argv.slice(2);
 const displayPolicy=policyJson ? JSON.parse(policyJson) : null;
-const usabilityOnly=displayPolicy?.review_mode==='balanced';
+const usabilityOnly=displayPolicy?.review_enabled===true;
 /* 目录模式跑在 file:// 上（代理把回环也挡掉更保险）；**服务模式**要访问本机 HTTP，
    回环必须放行，否则连被测服务都连不上（外网仍由死代理 + Fetch 白名单挡住）。 */
 const servedMode=/^https?:\/\//i.test(root);

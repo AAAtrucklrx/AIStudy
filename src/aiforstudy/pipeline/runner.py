@@ -30,17 +30,14 @@ from copy import deepcopy
 from contextvars import copy_context
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-
-from ..contracts.artifact import ArtifactRef
 from ..contracts.enums import ExecutionState, QualityState
 from ..blocks.audit.contracts import PatchOutcome
 from ..contracts.stage import StageResult
 from ..core.digest import digest_file, digest_of
-from ..core.review_mode import (configured_review_mode, review_mode, reviews_frozen,
-                               substantive_reviews_enabled)
+from ..core.review_mode import review_enabled, review_override
 from ..errors import (EXIT_BUDGET, EXIT_CANCELLED, EXIT_OK, EXIT_QUALITY, EXIT_USAGE,
                       AifsError, BudgetExceeded, Cancelled, ContractError)
-from .events import (KIND_BUDGET_STOP, KIND_CANCELLED, KIND_RUN_FINISHED, KIND_RUN_STARTED,
+from .events import (KIND_BUDGET_STOP, KIND_RUN_FINISHED, KIND_RUN_STARTED,
                      KIND_STAGE_BLOCKED, KIND_STAGE_CACHED, KIND_STAGE_FAILED,
                      KIND_STAGE_FINISHED, KIND_STAGE_SKIPPED, KIND_STAGE_STARTED)
 from .events import KIND_NOTE
@@ -88,8 +85,8 @@ class RunResult:
     # `budget.py` 早就把 `policy_source` 设在策略对象上了，只是没有出口。
     policy_source: str = ""
     policy_digest: str = ""
-    review_mode: str = "full"
-    review_status: str = "full"
+    review_enabled: bool = True
+    review_status: str = "not_run"
 
     def as_dict(self) -> dict:
         return {"run_id": self.run_id, "book_id": self.book_id, "goal": self.goal,
@@ -106,7 +103,7 @@ class RunResult:
                 "recovery_hint": self.recovery_hint,
                 "elapsed_seconds": round(self.elapsed_seconds, 3),
                 "policy_source": self.policy_source, "policy_digest": self.policy_digest,
-                "review_mode": self.review_mode, "review_status": self.review_status}
+                'review_enabled': self.review_enabled, "review_status": self.review_status}
 
 
 def _satisfies(node: Node, state: NodeState | None, *, consumer: Node | None = None) -> bool:
@@ -142,10 +139,11 @@ class Runner:
         recorded = store.load_state()
         if resume:
             self._validate_restored_paths(recorded)
-        self._review_mode = recorded.get('review_mode') or (
-            'full' if resume else configured_review_mode(services.workspace))
-        if not resume and 'review_mode' not in recorded:
-            store.save_state({**recorded, 'review_mode': self._review_mode})
+        if 'review_enabled' not in recorded:
+            recorded = store.save_state({**recorded, 'review_enabled': review_enabled(services.workspace)})
+        self._review_enabled = recorded['review_enabled']
+        if type(self._review_enabled) is not bool:
+            raise ContractError('run state requires a boolean review_enabled')
         from uuid import uuid4
         self.services.media_review_session_id = uuid4().hex
         self.initial_completed = set(initial_completed or ())
@@ -158,7 +156,7 @@ class Runner:
             gate.observer = self._network_event
         #: §4.2：返修的**唯一**入口。阶段只交 `repair_requests`，由它决定排不排批次。
         self._repair = RepairCoordinator(self.services.control.policy,
-            max_content_rounds=2 if self._review_mode == 'balanced' else None)
+            max_content_rounds=2 if self._review_enabled else None)
         #: 每个单元的返修账（跨阶段、跨 resume 共用同一份）
         self._repair_states: dict[str, UnitRepairState] = {}
         self._repair_resume_rerun: set[str] = set()
@@ -326,7 +324,7 @@ class Runner:
                          for p in STAGE_ADAPTER_PATHS.get(stage_name, ())},
             "python": global_env["python"], "dependencies": global_env["dependencies"]}
 
-    def _stage_snapshot(self, node: Node, *, candidate_generation=False) -> dict:
+    def _stage_snapshot(self, node: Node) -> dict:
         from .runtime_dependencies import STAGE_ROLES
         snapshot = {k:v for k,v in self._input_snapshot.items() if k not in ("runtime", "configuration")}
         from ..core.jsonio import read_json_soft
@@ -345,7 +343,7 @@ class Runner:
         snapshot["runtime"] = self._stage_runtime_identity(node.stage)
         if node.stage in ('lesson', 'text_audit', 'media_plan', 'figures', 'audit',
                           'interaction', 'render', 'delivery'):
-            snapshot['configuration']['review_mode'] = self._review_mode
+            snapshot['configuration']['review_enabled'] = self._review_enabled
         from .runtime_dependencies import INTERACTION_CAPABILITY_CONSUMERS
         if node.stage in INTERACTION_CAPABILITY_CONSUMERS:
             from .interaction_runtime import interaction_runtime_inputs
@@ -355,21 +353,6 @@ class Runner:
         if node.stage in ("lesson", "text_audit", "media_plan"):
             from ..blocks.content.content_policy import PROFILE_PATH
             snapshot["learner_profile_resource"] = self._tree_digest(PROFILE_PATH)
-        if candidate_generation and node.stage == "lesson":
-            # Rule implementation changes trigger a free candidate recheck; the
-            # actual author policy and prompt data still invalidate generation.
-            from ..blocks.content.content_policy import load_content_policy, prompt_rules
-            policy=load_content_policy()
-            snapshot["runtime"]["package"].pop("blocks/content",None)
-            content_root=self._runtime_package_root()/"blocks/content"
-            snapshot["runtime"]["package"]["content_generation_components"] = {
-                p.name:self._tree_digest(p) for p in sorted(content_root.glob("*.py"))
-                if p.name not in ("content_policy.py","review.py","review_aliases.py",
-                                  "review_partial.py","repair.py")}
-            from .runtime_dependencies import CONTENT_AUTHOR_ASSETS
-            snapshot["runtime"]["package"]["content_author_assets"] = {
-                name:self._tree_digest(self._runtime_package_root()/name) for name in CONTENT_AUTHOR_ASSETS}
-            snapshot["runtime"]["author_policy"] = prompt_rules(policy,"author")
         if node.stage == "figures" and self.graph.graph_version == GRAPH_VERSION:
             snapshot["media_resources"] = self._media_resource_identities(node)
         return snapshot
@@ -456,7 +439,7 @@ class Runner:
         return identity
 
     def inputs_digest(self, node: Node, *, recorded_upstream: bool = False,
-                      exclude_deps: tuple = (), candidate_generation=False) -> str:
+                      exclude_deps: tuple = ()) -> str:
         impl = self.services.stages.get(node.stage)
         module_name=getattr(impl,"__module__",type(impl).__module__)
         module_path=getattr(sys.modules.get(module_name),"__file__",None)
@@ -486,7 +469,7 @@ class Runner:
             node.node_id, stage_version=STAGE_VERSION,
             inputs={"plan_digest": digest_of(plan_identity),
                     "generation_request": generation_request,
-                    "source_snapshot": self._stage_snapshot(node, candidate_generation=candidate_generation),
+                    "source_snapshot": self._stage_snapshot(node),
                     "scope_key": node.scope_key, "upstream": upstream,
                     "implementation": implementation,
                     "implementation_module": (self._tree_digest(Path(module_path))
@@ -495,32 +478,6 @@ class Runner:
     def _store_root(self) -> Path:
         from .work_paths import store_root
         return store_root(getattr(self.services,'workspace',None),self.store)
-
-    def _logic_fingerprint(self, node: Node) -> str:
-        """"跟审核逻辑有关"的输入指纹：**不含上游产物**。
-
-        用途见 `NodeState.logic_digest`：证书有效性由它判定，而不是事后重算
-        `inputs_digest`（后者连同当时的上游集合一起固化，批次重排后必然对不上）。
-        """
-        impl = self.services.stages.get(node.stage)
-        module_name=getattr(impl,"__module__",type(impl).__module__)
-        module_path=getattr(sys.modules.get(module_name),"__file__",None)
-        implementation={"module":module_name,
-                        "name":getattr(impl,"__qualname__",type(impl).__qualname__),
-                        "cache_version":getattr(impl,"cache_version",None)}
-        plan_identity = self._cache_plan_identity()
-        generation_request = self._request_obj.as_dict()
-        for name in ("budget", "parallelism", "resume", "idempotency_key"):
-            generation_request.pop(name, None)
-        return digest_of({
-            "stage_version": STAGE_VERSION,
-            "implementation": implementation,
-            "implementation_module": (self._tree_digest(Path(module_path))
-                                      if module_path else "unavailable"),
-            "plan_digest": digest_of(plan_identity),
-            "generation_request": generation_request,
-            "source_snapshot": self._stage_snapshot(node),
-            "scope_key": node.scope_key})
 
     def _resolve_declared(self, rel: str) -> Path:
         path = Path(rel)
@@ -544,12 +501,6 @@ class Runner:
         state = self._states.get(node.node_id)
         if state is None:
             return
-        # 证书相关指纹：**每次跑完都记**（与有没有声明输入文件无关）
-        state.logic_digest = self._logic_fingerprint(node)
-        if node.stage == "lesson":
-            state.candidate_generation_digest = (
-                self.inputs_digest(node, candidate_generation=True) if state.finished_ok() else "")
-            state.policy_identity = self._content_policy_identity() if state.finished_ok() else ""
         declared = tuple(str(x) for x in (getattr(result, "input_files", ()) or ()))
         if not declared:
             self.store.update_node(state)
@@ -562,132 +513,11 @@ class Runner:
                                for rel in declared}
         self.store.update_node(state)
 
-    def _content_policy_identity(self) -> str:
-        return self._tree_digest(self._runtime_package_root() / "blocks/content/content_policy.py")
-
-    def _policy_recheck_allowed(self, node: Node) -> bool:
-        """Only an otherwise valid, proven candidate may survive a policy change."""
-        previous = self._states.get(node.node_id)
-        if (not self.resume or self.graph.graph_version != GRAPH_VERSION or node.stage != "lesson"
-                or previous is None or not previous.candidate_generation_digest
-                or not previous.policy_identity or previous.policy_identity == "missing"
-                or self._pending_batch.get((node.scope_key, node.stage)) is not None
-                or node.scope_key in self._repair_queue
-                or any(dep in self._rerun_nodes for dep in node.requires)):
-            return False
-        repair_state = (self.store.load_state().get("repair_states") or {}).get(node.scope_key) or {}
-        if repair_state.get("active_batch_id"):
-            return False
-        current_policy = self._content_policy_identity()
-        if current_policy in ("missing", previous.policy_identity):
-            return False
-        if (not previous.input_files or set(previous.input_files) != set(previous.input_digests)
-                or any(value == "missing" for value in previous.input_digests.values())
-                or not self._declared_inputs_unchanged(node)):
-            return False
-        required = {"lesson.content", "lesson.content_head", "lesson.unit"}
-        if not required <= {row.get("kind") for row in previous.outputs}:
-            return False
-        return (self.store.reusable(previous, inputs_digest=previous.inputs_digest)
-                and previous.candidate_generation_digest == self.inputs_digest(node, candidate_generation=True))
-
-    def _reader_cache_valid(self, node: Node) -> bool:
-        if reviews_frozen() or not self.resume or node.stage not in ('render', 'delivery'):
-            return True
-        from .delivery_stage import validate_reader_delivery
-        ctx = StageContext(node=node, request=self._request_obj, plan=self._plan_obj,
-            workspace=self.services.workspace, context=self.services.context, services=self.services)
-        try:
-            validate_reader_delivery(ctx, chapter_key=node.scope_key if node.stage == 'render' else None)
-            return True
-        except (ContractError, ValueError, KeyError, OSError):
-            return False
-
-    def _finalized_resume_evidence(self, node: Node) -> dict | None:
-        """Reuse an audited repair without rewriting its initial stage history.
-
-        Audit may replace the figures ledger it consumed. Only its verified final SHA
-        can certify that one replacement; all other outputs still require their original
-        SHA. Recompute the original input identities against today's source/config/code
-        before accepting that evidence, and require already-reused direct dependencies.
-        """
-        if self.graph.graph_version == GRAPH_VERSION:
-            return None
-        if not self.resume or node.stage not in ('figures', 'audit'):
-            return None
-        if any(self._states.get(dep) is None or
-               self._states[dep].execution_state is not ExecutionState.CACHED
-               for dep in node.requires):
-            return None
-        unit = node.scope_key
-        figure_id, audit_id = f'figures:{unit}', f'audit:{unit}'
-        proof = self._final_audit_evidence(include_needs_review=True).get(figure_id)
-        if proof is None or proof.get('evidence_node') != audit_id:
-            return None
-        nodes = self.graph.by_id()
-        ids = (f'lesson:{unit}', figure_id, audit_id)
-        try:
-            for key in ids:
-                state = self._states[key]
-                if not state.finished_ok() or not state.outputs or key not in nodes:
-                    return None
-                if key == audit_id:
-                    # audit 这一条看 `logic_digest`（实现 + 请求 + 计划 + 原文快照，
-                    # **不含上游**），而不是事后重算 `inputs_digest`。
-                    # 理由：`inputs_digest` 是"派发那一刻"连同当时上游一起固化的，
-                    # 批次失效重排会让上游在之后变化 —— 事后**没有任何一种重算**能等于它，
-                    # 证书就永远失效（实测：audit 每次都重跑）。
-                    # `logic_digest` 在阶段跑完时记下、现在按同一口径重算比对，于是
-                    # "实现/配置/原文变了要重跑"仍成立，而"图被换过"由声明摘要管。
-                    if (not state.logic_digest
-                            or state.logic_digest != self._logic_fingerprint(nodes[key])):
-                        return None
-                    continue
-                # ⚠️ lesson/figures 这两条要**自洽**：登记输入指纹必须与
-                #    "按**登记的上游摘要**重算"一致（`recorded_upstream=True`）。
-                #    用登记值是有意的：证书的职责之一就是允许"图产物被替换并由 audit
-                #    认证"，那会改变磁盘上的图内容，所以这里**不能**看磁盘；
-                #    而①正常的产物替换不会打破自洽，②有人**篡改登记身份**
-                #    （`change='recorded_inputs'` 把 `inputs_digest` 改成全 0）会被抓住 ——
-                #    这正是那条测试要守的"最终证据不能掩盖被改过的账"。
-                if state.inputs_digest != self.inputs_digest(nodes[key],
-                                                             recorded_upstream=True):
-                    return None
-            audit = self._states[audit_id]
-            evidence = next(raw for raw in audit.outputs
-                            if raw.get('content_digest') == proof['evidence_digest'])
-            payload = _json.loads(Path(evidence['path']).read_text(encoding='utf-8'))['payload']
-            # 证书只对**它声明的那一版图**有效：把声明的摘要与盘上今天的图对上
-            figure_state = self._states[figure_id]
-            if not figure_state.outputs:
-                return None
-            if str(payload.get('final_figures_digest') or '') != self._tree_digest(
-                    Path(figure_state.outputs[0]['path'])):
-                return None
-            final_figure_path = Path(payload['final_figures_path']).resolve()
-            replacements = 0
-            for key in ids:
-                state = self._states[key]
-                for raw in state.outputs:
-                    ref = ArtifactRef.from_dict(raw)
-                    if (not ref.content_digest or ref.book_id != self.services.context.book_id or
-                            ref.producer_stage != state.stage):
-                        return None
-                    if (key == figure_id and ref.kind == 'figures.ledger' and
-                            ref.path.resolve() == final_figure_path):
-                        ref.replace(content_digest=proof['final_figures_digest']).verify()
-                        replacements += 1
-                    else:
-                        ref.verify()
-            return proof if replacements == 1 else None
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration, ContractError):
-            return None
-
     # ── 主循环
     def run(self) -> RunResult:
         from ..blocks.visual.worker import worker_concurrency
         from ..core.resource_files import resource_run_root
-        with (resource_run_root(self.store.root), review_mode(self._review_mode),
+        with (resource_run_root(self.store.root), review_override(self._review_enabled),
               worker_concurrency(self.services.control.policy.render['max_concurrent_workers'])):
             return self._run_bound()
 
@@ -803,16 +633,13 @@ class Runner:
                     review_incomplete = previous is not None and any(
                         isinstance(f, dict) and f.get('code') == 'REVIEW_INCOMPLETE' for f in (previous.findings or []))
                     reusable_ctx = (not upstream_reran and declared_ok and not review_incomplete
-                                    and nid not in self._repair_resume_rerun
-                                    and self._reader_cache_valid(node))
-                    finalized = (self._finalized_resume_evidence(node)
-                                 if (previous is not None and reusable_ctx) else None)
+                                    and nid not in self._repair_resume_rerun)
                     from .media_review_recovery import pending_media_transport_resume
                     if (self.resume and previous is not None and reusable_ctx
                             and not pending_media_transport_resume(self, node)
-                            and (finalized or self.store.reusable(previous, inputs_digest=digest))):
+                            and self.store.reusable(previous, inputs_digest=digest)):
                         self._mark(nid, node, ExecutionState.CACHED,
-                                   inputs_digest=previous.inputs_digest if finalized else digest,
+                                   inputs_digest=digest,
                                    outputs=list(previous.outputs),
                                    quality_state=previous.quality_state,
                                    attempt=previous.attempt, findings=list(previous.findings),
@@ -820,8 +647,7 @@ class Runner:
                                    started_at=previous.started_at)
                         self.store.emit(KIND_STAGE_CACHED, stage=node.stage, node_id=nid,
                                         scope_key=node.scope_key,
-                                        message="最终审核证据仍有效，复用返修结果" if finalized else "输入未变，复用",
-                                        data={"finalization_evidence": finalized} if finalized else {})
+                                        message="输入未变，复用")
                         pending.pop(nid)
                         dispatched = True
                         continue
@@ -952,13 +778,10 @@ class Runner:
         self.store.emit(KIND_STAGE_STARTED, stage=node.stage, node_id=node.node_id,
                         scope_key=node.scope_key)
         started = self.services.wall_clock()
-        recheck_only = self._policy_recheck_allowed(node)
         ctx = StageContext(node=node, request=self._request_obj, plan=self._plan_obj,
                            workspace=self.services.workspace, context=self.services.context,
                            services=self.services,
-                           repair_batch=self._pending_batch.get((node.scope_key, node.stage)),
-                           recheck_only=recheck_only,
-                           recheck_reason="content policy changed; generation inputs and candidate verified" if recheck_only else "")
+                           repair_batch=self._pending_batch.get((node.scope_key, node.stage)))
         impl = self.services.stages.get(node.stage)
         try:
             # Concepts is a serial book-wide batch. Its actual API calls carry
@@ -1233,7 +1056,7 @@ class Runner:
                     candidate = read_json_soft(Path(ref['path'])) if ref.get('path') else None
                     if isinstance(candidate,dict):
                         candidate.pop('revision',None)
-                        if self._review_mode == 'balanced':
+                        if self._review_enabled:
                             # The same lesson repair may now add an animation
                             # without changing correct prose. Count that actual
                             # request change as progress, not a new budget.
@@ -1501,172 +1324,12 @@ class Runner:
                 # 的那些文件就又变回盲区（这正是本机制要治的病）。
                 input_files=(previous.input_files if previous else ()),
                 input_digests=(dict(previous.input_digests) if previous else {}),
-                logic_digest=(previous.logic_digest if previous else ""),
-                candidate_generation_digest=(previous.candidate_generation_digest if previous else ""),
-                policy_identity=(previous.policy_identity if previous else ""),
                 outputs=list(outputs or []),
                 error=error, findings=list(findings or []),
                 usage_ref=usage_ref, started_at=started_at,
                 finished_at=self.services.wall_clock())
             self._states[node_id] = record
             self.store.update_node(record)
-
-    def _final_quality_overrides(self) -> dict[str, dict]:
-        """Only accepted evidence may supersede a node's original quality."""
-        if reviews_frozen():
-            return {}
-        return self._content_receipt_overrides() if self.graph.graph_version == GRAPH_VERSION else self._final_audit_evidence()
-
-    def _content_receipt_overrides(self) -> dict[str, dict]:
-        """Only a verified content receipt can accept its current lesson candidate."""
-        from .content_stages import load_content
-        overrides = {}
-        for nid,node in self.graph.by_id().items():
-            if node.stage != "lesson":
-                continue
-            original=self._states.get(nid)
-            review_id=f"text_audit:{node.scope_key}"
-            reviewed=self._states.get(review_id)
-            if (not original or not original.finished_ok() or not reviewed or not reviewed.finished_ok()
-                    or reviewed.quality_state != QualityState.ACCEPTED):
-                continue
-            try:
-                ctx=StageContext(node=node,request=self._request_obj,plan=self._plan_obj,
-                    workspace=self.services.workspace,context=self.services.context,services=self.services)
-                _,approval=load_content(ctx,approved=True)
-                for raw in (*original.outputs,*reviewed.outputs):
-                    ArtifactRef.from_dict(raw).verify()
-                lesson_refs=[raw for raw in original.outputs if raw.get("kind")=="lesson.unit"]
-                if len(lesson_refs)!=1:
-                    continue
-                payload=_json.loads(Path(lesson_refs[0]["path"]).read_text())["payload"]
-                if payload.get("content_hash")!=approval["content_hash"]:
-                    continue
-                overrides[nid]={"quality_state":"accepted", "initial_quality_state":original.quality_state.value,
-                    "evidence_node":review_id, "content_hash":approval["content_hash"],
-                    "policy_digest":approval["policy_digest"]}
-            except (ContractError, OSError, KeyError, ValueError, TypeError):
-                continue
-        return overrides
-
-    def _final_audit_evidence(self, *, include_needs_review: bool = False,
-                              trace: list | None = None) -> dict[str, dict]:
-        """Verify final files independently of whether their reviewed quality passed.
-
-        A completed negative review is reusable evidence, never an approval. The
-        broader mode is used only by resume; quality promotion keeps accepted only.
-
-        ⚠️ `trace`（可诊断性，2026-10-07 补）：这个函数原来有**六处静默 `continue`
-        和一个吃掉全部异常的 `except`**，于是"证据没构造出来"这件事在外部表现为
-        `{}` —— 与"条件本来就不成立"完全无法区分。实测踩过：逐项打印判据全部满足，
-        函数仍返回 `{}`，只能靠猜。**静默的 continue 比错误更难查。**
-        传入一个 list 就会把"每个候选节点为什么被跳过"记进去（默认 None = 零开销）。
-        """
-        def _why(reason: str) -> None:
-            if trace is not None:
-                trace.append(reason)
-
-        overrides = {}
-        allowed_quality = {QualityState.ACCEPTED}
-        if include_needs_review:
-            allowed_quality.add(QualityState.NEEDS_REVIEW)
-        for audit_id, state in self._states.items():
-            if (state.stage != "audit" or not state.finished_ok()
-                    or state.quality_state not in allowed_quality):
-                _why(f"{audit_id}: 不是已完成的 audit（stage={state.stage} "
-                     f"state={state.execution_state.value} quality={state.quality_state.value}）")
-                continue
-            unit = state.scope_key
-            targets = {f"lesson:{unit}", f"figures:{unit}"}
-            for raw in state.outputs:
-                try:
-                    ref = ArtifactRef.from_dict(raw).verify()
-                    if ref.producer_stage != "audit" or ref.book_id != self.services.context.book_id:
-                        _why(f"{audit_id}: 产物不是本 run 的 audit 产物"
-                             f"（producer={ref.producer_stage} book={ref.book_id}）")
-                        continue
-                    payload = _json.loads(ref.path.read_text(encoding="utf-8"))["payload"]
-                    if (payload.get("unit_id") != unit
-                            or payload.get("final_quality") != state.quality_state.value
-                            or set(payload.get("supersedes_nodes") or ()) != targets):
-                        _why(f"{audit_id}: 载荷身份不符（unit={payload.get('unit_id')!r} "
-                             f"final_quality={payload.get('final_quality')!r} "
-                             f"vs state={state.quality_state.value!r} "
-                             f"supersedes={sorted(payload.get('supersedes_nodes') or ())} "
-                             f"vs {sorted(targets)}）")
-                        continue
-                    paths = {}
-                    for kind in ("lesson", "figures"):
-                        path = Path(payload[f"final_{kind}_path"]).resolve()
-                        if not path.is_relative_to(self.store.work.resolve()):
-                            raise ValueError("Final audit evidence is outside the run")
-                        if digest_file(path) != payload[f"final_{kind}_digest"]:
-                            raise ValueError("Final audit evidence content changed")
-                        paths[kind] = path
-                    checks = payload["final_checks"]
-                    lesson, figures, audit = checks["lesson"], checks["figures"], checks["audit"]
-                    if (not isinstance(lesson.get("problems"), list)
-                            or audit.get("quality_state") not in ("accepted", "needs_review")
-                            or type(audit.get("blocking_open")) is not int
-                            or audit["blocking_open"] < 0
-                            or not isinstance(audit.get("review_errors"), list)):
-                        _why(f"{audit_id}: final_checks 结构不合法（lesson.problems="
-                             f"{type(lesson.get('problems')).__name__} "
-                             f"audit.quality_state={audit.get('quality_state')!r} "
-                             f"blocking_open={audit.get('blocking_open')!r} "
-                             f"review_errors={type(audit.get('review_errors')).__name__}）")
-                        continue
-                    ledger = _json.loads(paths["figures"].read_text(encoding="utf-8"))["payload"]
-                    if (ledger.get("source_lesson_sha256") != payload["final_lesson_digest"]
-                            or not isinstance(ledger.get("requests"), list)):
-                        _why(f"{audit_id}: 图账本与最终教案对不上（ledger.source="
-                             f"{str(ledger.get('source_lesson_sha256'))[:20]} "
-                             f"vs final_lesson_digest={str(payload['final_lesson_digest'])[:20]} "
-                             f"requests={type(ledger.get('requests')).__name__}）")
-                        continue
-                    complete = all(request.get("state") in ("fulfilled", "not_applicable")
-                                   for request in ledger["requests"])
-                    if (figures.get("source_lesson_sha256") != payload["final_lesson_digest"]
-                            or figures.get("requests_complete") is not complete
-                            or figures.get("quality_state") != ("accepted" if complete else "needs_review")):
-                        _why(f"{audit_id}: final_checks.figures 与图账本不一致"
-                             f"（source_ok="
-                             f"{figures.get('source_lesson_sha256') == payload['final_lesson_digest']} "
-                             f"requests_complete={figures.get('requests_complete')!r} "
-                             f"重算={complete} quality={figures.get('quality_state')!r} "
-                             f"应为={'accepted' if complete else 'needs_review'!r}）")
-                        continue
-                    accepted = (not lesson["problems"] and not lesson.get("error") and complete
-                                and audit["quality_state"] == "accepted"
-                                and audit["blocking_open"] == 0 and not audit["review_errors"])
-                    if (payload["final_quality"] == "accepted") != accepted:
-                        _why(f"{audit_id}: final_quality 与重算结论不一致"
-                             f"（final_quality={payload['final_quality']!r} 重算 accepted={accepted}："
-                             f"lesson.problems={lesson.get('problems')!r} "
-                             f"lesson.error={lesson.get('error')!r} complete={complete} "
-                             f"audit.quality_state={audit.get('quality_state')!r} "
-                             f"blocking_open={audit.get('blocking_open')!r} "
-                             f"review_errors={audit.get('review_errors')!r}）")
-                        continue
-                    for request in ledger["requests"]:
-                        for resource in request.get("resources") or []:
-                            path = Path(resource["path"]).resolve()
-                            if (not path.is_relative_to(self.store.work.resolve())
-                                    or digest_file(path) != resource["sha256"]):
-                                raise ValueError("Figure resource content changed")
-                    for target in targets:
-                        original = self._states.get(target)
-                        if original is not None and original.finished_ok():
-                            overrides[target] = {"quality_state": payload["final_quality"],
-                                "initial_quality_state": original.quality_state.value,
-                                "evidence_node": audit_id,
-                                "evidence_digest": ref.content_digest,
-                                "final_lesson_digest": payload["final_lesson_digest"],
-                                "final_figures_digest": payload["final_figures_digest"]}
-                except (OSError, ValueError, KeyError, TypeError, AttributeError, ContractError):
-                    # Missing/stale evidence never promotes a node's original quality.
-                    continue
-        return overrides
 
     # ── 收尾
     def _policy_identity(self) -> dict:
@@ -1682,13 +1345,12 @@ class Runner:
                 "policy_digest": digest}
 
     def _finish(self, started: float) -> RunResult:
-        overrides = self._final_quality_overrides()
         counts: dict[str, int] = {}
         quality: dict[str, int] = {}
         failed: list[str] = []
         for node_id, state in self._states.items():
             counts[state.execution_state.value] = counts.get(state.execution_state.value, 0) + 1
-            effective = overrides.get(node_id, {}).get("quality_state", state.quality_state.value)
+            effective = state.quality_state.value
             quality[effective] = quality.get(effective, 0) + 1
             if state.execution_state is ExecutionState.FAILED:
                 failed.append(node_id)
@@ -1702,13 +1364,12 @@ class Runner:
         nodes = self.graph.by_id()
         not_accepted = [nid for nid, node in nodes.items()
                         if node.required and nid in self._states
-                        and overrides.get(nid, {}).get("quality_state",
-                            self._states[nid].quality_state.value) != QualityState.ACCEPTED.value
+                        and self._states[nid].quality_state is not QualityState.ACCEPTED
                         and self._states[nid].execution_state
                         is not ExecutionState.NOT_APPLICABLE]
         incomplete = [nid for nid in nodes if nid not in self._states]
-        balanced = substantive_reviews_enabled()
-        if balanced:
+        review = self._review_enabled
+        if review:
             # Frozen generation/receipt checks do not decide substantive quality.
             # Missing actual text, media or page review remains unresolved.
             not_accepted = [nid for nid in not_accepted
@@ -1736,10 +1397,10 @@ class Runner:
                                     for o in s.outputs)
             for s in self._states.values() if s.stage == 'render')
         partial = preview_available and bool(failed or blocked or incomplete)
-        # 用户 2026-10-20 定：balanced 下按正文判定验收——全部正文已生成、页面正文能正常显示即算通过；
+        # 用户 2026-10-20 定：按正文判定验收——全部正文已生成、页面正文能正常显示即算通过；
         # 媒体缺失、审核未核实等技术问题只在提示与运行记录里列出，不影响退出码。
         body_ok, body_notes = (self._body_acceptance(nodes, failed, blocked, incomplete)
-                               if balanced and not cancelled and not self._budget_stop_reason else (False, []))
+                               if review and not cancelled and not self._budget_stop_reason else (False, []))
         if self._budget_stop_reason:
             status, exit_code = "budget_stopped", EXIT_BUDGET
         elif cancelled:
@@ -1750,18 +1411,13 @@ class Runner:
             status, exit_code = 'partial', EXIT_QUALITY
         elif failed or (set(blocked) - quality_blocked) or incomplete:
             status, exit_code = "failed", EXIT_USAGE
-        elif (not_accepted or quality_blocked) and (balanced or not reviews_frozen()):
+        elif (not_accepted or quality_blocked) and review:
             status, exit_code = "needs_review", EXIT_QUALITY
         else:
             status, exit_code = "succeeded", EXIT_OK
 
-        policy = self.services.control.policy
-        scope_accepted = ((not reviews_frozen() and status == "succeeded" and not failed and not blocked and not incomplete)
-                          or bool(body_ok))
-        release_ready = bool(scope_accepted and not body_ok and self.graph.goal == "deliver"
-                             and self.graph.profile == "release"
-                             and policy.release_ready_possible
-                             and self.graph.truncated_at is None)
+        scope_accepted = bool(body_ok)
+        release_ready = False
 
         failure_stage = None
         for nid in (failed + list(blocked)):
@@ -1791,33 +1447,31 @@ class Runner:
             hint = f"有 {len(blocked)} 个节点因上游不满足被阻断（**没有**拿旧输出接着跑）。"
         elif incomplete:
             hint = f"有 {len(incomplete)} 个节点未开始：{incomplete[:3]}。"
-        elif balanced:
+        elif review:
             hint = ('本轮实质审核仍有未解决或未核实问题；保留已有产物和问题记录。'
-                    if not_accepted else '本轮实质审核已完成；被冻结的旧检查未执行，未授予正式发布认证。')
-        elif reviews_frozen():
-            hint = "执行已完成；审核已冻结，仅检查 JSON 语法，未授予正式发布认证。"
-        elif not_accepted or quality_blocked:
-            hint = f"有 {len(not_accepted)} 个 required 阶段未 accepted，不能发布。"
+                    if not_accepted else '本轮实质审核已完成。')
+        else:
+            hint = "执行已完成；实质审核已关闭。"
 
         result = RunResult(
             run_id=self.store.run_id, book_id=self.services.context.book_id,
             goal=self.graph.goal, profile=self.graph.profile, status=status,
             exit_code=exit_code, scope_accepted=scope_accepted,
             release_ready=release_ready, execution_counts=counts, quality_counts=quality,
-            quality_overrides=overrides,
+            quality_overrides={},
             preview_available=preview_available, partial=partial,
             failed_nodes=failed, blocked_nodes=blocked, truncated_at=self.graph.truncated_at,
             failure_stage=failure_stage, recovery_hint=hint,
-            review_mode=self._review_mode,
+            review_enabled=self._review_enabled,
             review_status=(('needs_review' if not_accepted or failed or blocked or incomplete else
                             'passed' if any(n.stage in ('text_audit','audit','render')
                                 and nid in self._states for nid,n in nodes.items()) else 'not_run')
-                           if balanced else 'not_run' if reviews_frozen() else 'full'),
+                           if review else 'not_run'),
             elapsed_seconds=self.services.wall_clock() - started,
             **self._policy_identity())
         self.store.set_status(status, exit_code=exit_code, release_ready=release_ready,
                               scope_accepted=scope_accepted, failure_stage=failure_stage,
-                              quality_overrides=overrides,
+                              quality_overrides={},
                               preview_available=preview_available, partial=partial,
                               stop_reason=(self._budget_stop_reason or
                                            (NETWORK_PAUSE_REASON if network_paused

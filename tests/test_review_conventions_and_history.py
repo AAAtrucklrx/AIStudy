@@ -7,7 +7,7 @@ import pytest
 
 from aiforstudy.blocks.content.content_policy import load_content_policy
 from aiforstudy.blocks.content.prompt import build_content_messages
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from aiforstudy.pipeline import content_stages as stage, stage_io
 from support.content_case import teaching_case
 from test_balanced_content_review import Client
@@ -20,7 +20,7 @@ def test_production_messages_distinguish_conventions_from_actual_errors(role):
     source['source_text'] = '本书明确约定符号 a 的适用范围，当前用法保持自洽。'
     request = {'source_context': source, 'content': content}
     before = deepcopy(request)
-    with review_mode('balanced'):
+    with review_override(True):
         messages = build_content_messages(role, request, load_content_policy())
     assert request == before
     system = messages[0]['content']
@@ -44,7 +44,7 @@ def test_rereview_receives_prior_suggestion_and_failure_without_an_extra_call(tm
     client = Client([draft, {'verdicts': previous}, fixed,
                      {'verdicts': [{'status': 'pass', 'reason': '离线判词：已恢复零；此前建议不要求返修。'}]}])
     monkeypatch.setattr(stage_io, '_gateway_client', lambda *a, **k: (client, 'offline'))
-    with review_mode('balanced'):
+    with review_override(True):
         assert stage.lesson_stage(context(tmp_path)).execution_state.value == 'succeeded'
         first = stage.text_audit_stage(context(tmp_path, 'text_audit'))
         assert len(first.repair_requests) == 1

@@ -6,7 +6,7 @@ from types import ModuleType
 from aiforstudy.blocks.content.content_policy import load_content_policy
 from aiforstudy.blocks.content.generation import generate_content
 from aiforstudy.blocks.content.source_context import SourceContext
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from aiforstudy.pipeline import content_stages as stages
 from support.content_case import teaching_case, authoring
 from test_content_generation_v3 import context, scripted_client
@@ -32,7 +32,7 @@ def test_theorem_material_is_prompt_only_and_stable_during_json_correction(tmp_p
         def chat_json(self, messages, **_kwargs):
             requests.append(deepcopy(messages))
             return '{"content":' if len(requests) == 1 else {'data': authoring(content)}
-    with review_mode('balanced'):
+    with review_override(True):
         before = SourceContext.model_validate(source).digest
         result = generate_content(source, load_content_policy(), Client(),
             available_theorem_names=[EXPLANATION['name']], correction_journal=tmp_path/'journal.json')
@@ -68,7 +68,7 @@ def test_author_journal_freezes_completed_material_in_textbook_order(tmp_path, m
             requests.append(deepcopy(messages))
             return {'data': authoring(teaching_case()[0])}
     monkeypatch.setattr(stages._t(), '_gateway_client', lambda *_a, **_k: (Client(), 'offline'))
-    with review_mode('balanced'):
+    with review_override(True):
         first = stages.lesson_stage(ctx)
         assert first.execution_state.value == 'succeeded', first.error
         _install_available(monkeypatch, lambda *_a, **_k: (_ for _ in ()).throw(
@@ -90,7 +90,7 @@ def test_candidate_revalidation_uses_frozen_author_material(tmp_path, monkeypatc
     ctx = context(tmp_path)
     _install_available(monkeypatch, lambda *_a, **_k: [deepcopy(EXPLANATION)])
     monkeypatch.setattr(stages._t(), '_gateway_client', lambda *_a, **_k: (scripted_client(), 'offline'))
-    with review_mode('full'):
+    with review_override(True):
         result = stages.lesson_stage(ctx)
         assert result.execution_state.value == 'succeeded', result.error
         saved = json.loads((tmp_path/'work/products/content/U/generation-journal.input.json').read_text())

@@ -4,10 +4,8 @@ from dataclasses import dataclass
 import json
 from ...core.digest import canonical_json, digest_of
 from ...errors import ContractError
-from ...core.review_mode import reviews_frozen
 from ..math import parse_math_model
-from .media_requirements import require_approval, require_content_binding, validate_criteria, _validate_math, semantic_dependencies
-from ..audit.evidence import resolve_json_pointer
+from .media_requirements import require_approval
 
 
 @dataclass(frozen=True, init=False)
@@ -29,32 +27,6 @@ class ApprovedMathContext:
         from ..content.content_contracts import as_dict
         from .media_context import generation_input
         c,a=as_dict(content),as_dict(approval)
-        if reviews_frozen():
-            obj=object.__new__(cls)
-            object.__setattr__(obj,'_payload',canonical_json({'content':c,'approval':a,'request':request}))
-            object.__setattr__(obj,'_generation_payload',canonical_json(generation_input(c,a,request)))
-            return obj
-        require_content_binding(c,a)
-        if not isinstance(request,dict): raise ContractError('approved media request required')
-        validate_criteria(request)
-        if not request.get('request_id'): raise ContractError('media request_id required')
-        goals={g['id']:g for g in c['teaching_plan']['goals']}
-        claims={k['id']:k for k in c['teaching_plan']['claims']}
-        if not isinstance(request.get('goal_refs'),list) or not request['goal_refs'] or not set(request['goal_refs'])<=set(goals):
-            raise ContractError('media request references unknown teaching goals')
-        if request.get('serves')!=request['goal_refs'] or not isinstance(request.get('claim_ids'),list) or not set(request['claim_ids'])<=set(claims):
-            raise ContractError('media request references unknown teaching claims')
-        _validate_math(request,c)
-        deps=request.get('dependency_paths')
-        if not isinstance(deps,list): raise ContractError('media dependency_paths required')
-        actual={}
-        for dep in deps:
-            if not isinstance(dep,dict): raise ContractError('media dependency must be a pointer/hash')
-            pointer=dep.get('pointer'); found,value=resolve_json_pointer(c,pointer or '')
-            if not found or dep.get('hash')!=digest_of(value): raise ContractError('media dependency is stale')
-            actual[pointer]=dep['hash']
-        if any(actual.get(d['pointer'])!=d['hash'] for d in semantic_dependencies(request,c)):
-            raise ContractError('media request omitted approved semantic dependencies')
         obj=object.__new__(cls)
         object.__setattr__(obj,'_payload',canonical_json({'content':c,'approval':a,'request':request}))
         object.__setattr__(obj,'_generation_payload',canonical_json(generation_input(c,a,request)))

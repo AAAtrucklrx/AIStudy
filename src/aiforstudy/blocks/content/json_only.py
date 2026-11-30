@@ -1,11 +1,8 @@
-"""Non-reviewing adapters for consuming JSON while reviews are frozen.
-
-Defaults only fill absent fields; a supplied host context owns run identity and
-source metadata. Prose, mathematical data and unknown fields remain intact.
-"""
+"""Normalize the JSON exchanged by authors, stages and the reader."""
 from copy import deepcopy
 
 from .content_contracts import LessonContentV4
+from ...errors import ContractError
 
 _TEACHING_GROUPS = ('prerequisite_recaps', 'annotations', 'explainables', 'examples', 'concepts',
                     'teaching_evidence', 'math_models', 'learning_checks', 'exercise_regions',
@@ -52,11 +49,13 @@ def normalize_content(value, source=None):
     data.setdefault('revision', 0)
     data.setdefault('level', None)
     for field in _TEACHING_GROUPS:
-        data.setdefault(field, [])
+        if data.get(field) is None:
+            data[field] = []
     data.setdefault('teaching_plan', {})
     if isinstance(data['teaching_plan'], dict):
         for field in ('goals', 'claims', 'prerequisites'):
-            data['teaching_plan'].setdefault(field, [])
+            if data['teaching_plan'].get(field) is None:
+                data['teaching_plan'][field] = []
     # Reader object defaults are structural conveniences, never invented lessons.
     for group in ('prerequisite_recaps', 'annotations', 'explainables', 'examples',
                   'concepts', 'learning_checks', 'exercise_regions', 'notation', 'corrections'):
@@ -142,16 +141,15 @@ def normalize_author_output(raw, source=None):
                           path='/content/body_markdown',
                           fix='返回完整正文对象：content.body_markdown 写出本节完整正文，不要只返回包装或片段。',
                           passing_criterion='content.body_markdown 为非空的完整正文。')
-    if source is not None:
-        from .concept_corrections import correction_shape_errors
-        shared = correction_shape_errors(envelope['content'], _mapping(source))
-        if shared:
-            # 修改计划 C2（用户 2026-10-20 定放宽）：无效的公共卡修正不打回整稿，只记警告；
-            # proposed_corrections 本来就不会发布它，审核材料里能看到。
-            envelope['correction_warnings'] = [row['detail'] for row in shared]
     envelope.setdefault('schema_version', 'ContentAuthoringV1')
-    envelope.setdefault('media_requirements', {'schema_version': 'AuthorMediaRequirementsV1',
-                                                'decisions': [], 'requests': []})
+    try:
+        envelope['media_requirements'] = normalize_media_requirements(
+            envelope.get('media_requirements', {'requests': []}))
+    except ContractError as exc:
+        raise shape_error(str(exc), code='media_requirements_shape',
+                          path='/media_requirements',
+                          fix='返回媒体需求对象，requests 写成对象数组。没有媒体时使用空数组。',
+                          passing_criterion='media_requirements.requests 是对象数组。') from exc
     if not isinstance(raw, dict):
         envelope['unreviewed_response'] = deepcopy(raw)
     return envelope
@@ -179,22 +177,28 @@ def _merge_teaching_value(nested, root, *, join_text=False):
     return deepcopy(nested)
 
 
+def media_request_rows(value):
+    rows = value.get('requests') if isinstance(value, dict) else None
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise ContractError('媒体 requests 必须为对象数组')
+    return rows
+
+
 def normalize_media_requirements(value):
-    data = _mapping(value)
-    if not isinstance(value, dict):
-        data['unreviewed_requirements'] = deepcopy(value)
+    media_request_rows(value)
+    data = deepcopy(value)
     data.setdefault('schema_version', 'AuthorMediaRequirementsV1')
-    data.setdefault('decisions', [])
-    data.setdefault('requests', [])
-    rows = data['requests'] if isinstance(data['requests'], list) else []
-    for index, row in enumerate(rows):
-        if not isinstance(row, dict):
-            continue
+    if data.get('decisions') is None:
+        data['decisions'] = []
+    if not isinstance(data['decisions'], list) or any(not isinstance(row, dict) for row in data['decisions']):
+        raise ContractError('媒体 decisions 必须为对象数组')
+    for index, row in enumerate(data['requests']):
         row.setdefault('request_key', f'unreviewed-request-{index}')
         row.setdefault('kind', 'animation' if row.get('type') == 'animation' else 'image')
         for field in ('goal_refs', 'claim_ids', 'math_model_ids', 'object_refs', 'conditions',
                       'acceptance_criteria'):
-            row.setdefault(field, [])
+            if row.get(field) is None:
+                row[field] = []
         for field in ('learning_goal', 'observe', 'misconception', 'mathematical_objects',
                       'caption', 'alt_text'):
             row.setdefault(field, '')

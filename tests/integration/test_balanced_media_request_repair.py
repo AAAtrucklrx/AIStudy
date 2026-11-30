@@ -32,7 +32,7 @@ class MediaOnlyRepairTransport(TeachingTransport):
 
 def test_media_only_progress_can_use_two_existing_rounds_then_keeps_unresolved_html(tmp_path):
     workspace = setup_book(tmp_path)
-    write_json_atomic(workspace.root/'config/review_mode.json', {'mode': 'balanced'})
+    write_json_atomic(workspace.root/'config/review_mode.json', {'review': True})
     transport = MediaOnlyRepairTransport()
     result, store = execute(build_engine(_request(), workspace,
         providers=Providers(llm=transport), until='text_audit'))
@@ -52,8 +52,8 @@ def test_media_only_progress_can_use_two_existing_rounds_then_keeps_unresolved_h
 
     # Use the existing offline assembler, not a browser or a fake acceptance.
     from aiforstudy.blocks.render.diagnostics import build_reader_snapshot
-    from aiforstudy.core.review_mode import review_mode
-    with review_mode('balanced'):
+    from aiforstudy.core.review_mode import review_override
+    with review_override(True):
         snapshot = build_reader_snapshot(store.root, unit_ids=[UNIT], out_dir=tmp_path/'reader-preview',
             parse_root=workspace.root/'book/parse')
     from pathlib import Path

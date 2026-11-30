@@ -8,7 +8,7 @@ from aiforstudy.blocks.content.reader_document import project_reader, _anchor
 from aiforstudy.blocks.content.json_only import normalize_author_output
 from aiforstudy.blocks.content.review_outcome import content_identity
 from aiforstudy.blocks.media.media_requirements import content_hash
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from support.content_case import teaching_case
 
 
@@ -24,7 +24,7 @@ def row(unit='A', cid='C-A', name='实虚部分别收敛判据', status='verifie
             'steps':[{'id':'s1','no':1,'markdown':'由[[CONCEPT:C-OTHER|另一依据]]给出完整第一步。','basis':''},
                      {'id':'s2','no':2,'markdown':'完整第二步。','basis':''}]}],
         'annotations':[{'id':'note','kind':'pitfall','title':'无需依赖的批注','markdown':'不会复制整个课程。'}]}}
-    with review_mode('balanced'):
+    with review_override(True):
         content=normalize_author_output(raw,source)['content']
         reader=project_reader(content,source['reference_catalog']).as_dict()
     return {'content':content,'reader_document':reader,'reference_catalog':source['reference_catalog'],
@@ -74,14 +74,14 @@ def test_shared_explanation_id_cannot_mix_distinct_theorem_proofs(other_kind):
     a['content']['explainables'].append({**deepcopy(a['content']['explainables'][0]),
         'concept_id':'C-SECOND', 'kind':other_kind, 'name':'同一局部 ID 的另一定理',
         'steps':[{'id':'different-proof', 'no':1, 'markdown':'不能混入第一条定理的证明。', 'basis':''}]})
-    with review_mode('balanced'):
+    with review_override(True):
         a['reader_document']=project_reader(a['content'],a['reference_catalog']).as_dict()
     assert not build_theorem_index([a])['by_unit']
 
 
 def save(run,r,audit_status='verified',audit_hash=None):
     content=r['content'];unit=content['unit_id'];ch=content_hash(content)
-    with review_mode('balanced'):
+    with review_override(True):
         identity=content_identity(content,r['reference_catalog'],policy_digest='test-policy')
     lesson={'content':content,'content_hash':ch,'content_identity':identity}
     audit={'content_hash':audit_hash or ch,'content_identity':deepcopy(identity),'review_outcome':{'status':audit_status}}
@@ -101,7 +101,7 @@ def test_changed_catalog_identity_cannot_certify_reusable_teaching(tmp_path,stag
     record=json.loads(path.read_text())
     record['payload']['content_identity']['reference_catalog']['entries'][0]['markdown']='未绑定审核的另一条结论。'
     path.write_text(json.dumps(record))
-    with review_mode('balanced'):
+    with review_override(True):
         assert available_theorem_explanations(tmp_path,'B',unit_order=['A','B'])==[]
         rows=load_theorem_rows(tmp_path)
     if stage=='text_audit':
@@ -128,7 +128,7 @@ def save_current_head(run,r):
 @pytest.mark.parametrize('corruption', ['old-head', 'different-ref', 'changed-revision', 'different-content'])
 def test_current_head_and_immutable_revision_control_reuse(tmp_path,corruption):
     a=row();save(tmp_path,a);head,revision=save_current_head(tmp_path,a)
-    with review_mode('balanced'):
+    with review_override(True):
         assert len(available_theorem_explanations(tmp_path,'B',unit_order=['A','B']))==1
     if corruption in {'changed-revision','different-content'}:
         revision.write_text(json.dumps({**a['content'],'title':'另一个版本'}))
@@ -147,7 +147,7 @@ def test_current_head_and_immutable_revision_control_reuse(tmp_path,corruption):
             duplicate=revision.with_name('000002.json');duplicate.write_bytes(revision.read_bytes())
             current['content_ref']['path']=str(duplicate)
         head.write_text(json.dumps(current))
-    with review_mode('balanced'):
+    with review_override(True):
         assert available_theorem_explanations(tmp_path,'B',unit_order=['A','B'])==[]
         assert load_theorem_rows(tmp_path)==[]
 
@@ -158,7 +158,7 @@ def test_damaged_optional_reuse_input_does_not_interrupt_the_next_author(tmp_pat
     save(tmp_path,row())
     path=tmp_path/'work/products'/relative;path.parent.mkdir(parents=True,exist_ok=True)
     path.write_text('{unfinished')
-    with review_mode('balanced'):
+    with review_override(True):
         assert available_theorem_explanations(tmp_path,'B',unit_order=['A','B'])==[]
 
 
@@ -177,7 +177,7 @@ def test_media_content_findings_override_text_approval_only_for_current_open_err
         ticket['status']='closed'
     path=product_path(tmp_path,stage);path.parent.mkdir(parents=True,exist_ok=True)
     path.write_text(json.dumps({'payload':{'tickets':[ticket]}}))
-    with review_mode('balanced'):
+    with review_override(True):
         rows=load_theorem_rows(tmp_path)
         available=available_theorem_explanations(tmp_path,'B',unit_order=['A','B'])
     assert len(rows)==1
@@ -193,7 +193,7 @@ def test_media_content_findings_override_text_approval_only_for_current_open_err
 
 def test_author_support_only_uses_completed_verified_earlier_units(tmp_path):
     save(tmp_path,row('A','C-A'));save(tmp_path,row('B','C-B'),audit_status='known_error');save(tmp_path,row('D','C-D'))
-    with review_mode('balanced'):
+    with review_override(True):
         entries=available_theorem_explanations(tmp_path,'C',unit_order=['A','B','C','D'])
     assert [(e['unit_id'],e['concept_id']) for e in entries]==[('A','C-A')]
     assert entries[0]['steps'][1]['markdown']=='完整第二步。'
@@ -202,7 +202,7 @@ def test_author_support_only_uses_completed_verified_earlier_units(tmp_path):
 
 def test_stale_audit_and_unknown_reading_order_do_not_claim_completed_support(tmp_path):
     save(tmp_path,row(),audit_hash='old-revision')
-    with review_mode('balanced'):
+    with review_override(True):
         assert available_theorem_explanations(tmp_path,'B',unit_order=['A','B'])==[]
         assert available_theorem_explanations(tmp_path,'B')==[]
 
@@ -214,7 +214,7 @@ def test_chapter_snapshot_packages_earlier_theorem_without_adding_earlier_page(t
     b['reference_catalog']['entries'].append(deepcopy(a['reference_catalog']['entries'][0]))
     b['content']['body_markdown']='此处引用[[CONCEPT:C-A|实虚部分别收敛判据]]，留在本节阅读。'
     b['content']['explainables']=[]
-    with review_mode('balanced'):
+    with review_override(True):
         b['reader_document']=project_reader(b['content'],b['reference_catalog']).as_dict()
         save(run,a);save(run,b)
         (run/'state.json').write_text(json.dumps({'book_id':'demo','run_id':'test-index'}))

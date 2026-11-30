@@ -27,17 +27,17 @@ def catalog():
     return FrozenReferenceCatalog(entries=[{'id':'C','kind':'CONCEPT','label':'冻结概念名','version':'v1','unit_id':'U','markdown':'冻结定义'}])
 
 
-@pytest.mark.parametrize('mode', ['full', 'balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 @pytest.mark.parametrize('kind,label', [('note','说明'),('intuition','直觉'),
     ('pitfall','易错'),('derive','补充推导'),('legacy_kind','说明'),(None,'说明')])
 def test_annotation_category_labels_keep_original_text_identity_and_mapping(mode, kind, label):
     from aiforstudy.blocks.content.reader_document import project_reader
-    from aiforstudy.core.review_mode import review_mode
+    from aiforstudy.core.review_mode import review_override
     c=candidate(); annotation=c['annotations'][0]
     annotation['markdown']='原解释：$x=1$。'
     if kind is not None: annotation['kind']=kind
     before=deepcopy(c)
-    with review_mode(mode):
+    with review_override(mode):
         doc=project_reader(c,catalog())
         changed=deepcopy(c); changed['annotations'][0]['kind']='derive'
         other=project_reader(changed,catalog())

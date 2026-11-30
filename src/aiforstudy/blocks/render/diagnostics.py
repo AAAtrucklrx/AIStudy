@@ -1,7 +1,6 @@
 """Immutable teaching and diagnostic reader snapshots with honest review status."""
 from __future__ import annotations
 from copy import deepcopy
-from html import escape
 import json
 from pathlib import Path
 import re
@@ -9,10 +8,10 @@ import tempfile
 
 from ...core.digest import digest_of, digest_file
 from ...core.jsonio import read_json, write_json_atomic
-from ...core.review_mode import reviews_frozen, frozen_review, substantive_reviews_enabled, current_review_mode
+from ...core.review_mode import unreviewed, review_enabled
 from ...errors import ContractError, ConfigError
 from ..content.reader_document import project_reader
-from ..media.media_requirements import content_hash, resolve_bound_placement
+from ..media.media_requirements import content_hash
 from .layout import layout_from_reader_media
 from ..content.review_outcome import outcome, inherit_outcome, aggregate_outcomes, media_outcome
 
@@ -88,7 +87,8 @@ def _resource(run: Path, row: dict, resource: dict, sources: dict) -> Path:
     # Rejected/missing bytes affect the preview too, even if the manifest is unchanged.
     sources[str(path.relative_to(run))] = digest_file(path) if path.is_file() else 'missing'
     if not path.is_file(): raise ContractError('diagnostic media missing or symlink')
-    if not reviews_frozen() and resource.get('sha256') != sources[str(path.relative_to(run))]: raise ContractError('diagnostic media hash mismatch')
+    if resource.get('sha256') != sources[str(path.relative_to(run))]:
+        raise ContractError('diagnostic media hash mismatch')
     return path
 
 
@@ -125,11 +125,9 @@ def _existing_snapshot(output: Path, identity: str) -> dict:
         report = read_json(output/'diagnostic-preview.json')
         mode=report.get('render_mode')
         expected_preview=mode=='diagnostic'
-        expected_accepted=(mode=='teaching' and report.get('review_mode')!='balanced'
-            and report.get('review_outcome',{}).get('status')=='verified' and not report.get('missing'))
         if (mode not in {'diagnostic','teaching'} or report.get('snapshot_hash') != identity
                 or report.get('preview_only') is not expected_preview
-                or report.get('production_accepted') is not expected_accepted or report.get('output_dir') != str(output)):
+                or report.get('production_accepted') is not False or report.get('output_dir') != str(output)):
             raise ContractError('diagnostic snapshot identity mismatch')
         expected = {'diagnostic-preview.json'}
         for row in report.get('resources') or []:
@@ -203,8 +201,7 @@ def _check_animation_bytes(animation, sources, *, book_id, unit, profile):
 def _animation_resources(output: Path, *, unit: str, book_id: str,
                          animation: dict, sources: dict, profile: str, diagnostic: bool) -> dict:
     """Technical assembly shared by two callers; this never grants approval."""
-    from ...delivery.resources import ANIMATION_REQUIRED, collect_animation_resources
-    from ...errors import CapabilityError
+    from ...delivery.resources import ANIMATION_REQUIRED
     base='assets/animations/'+('diagnostic-' if diagnostic else 'teaching-')+digest_of({'book':book_id,'unit':unit,
         'request':animation.get('request_id'),'spec':animation.get('spec_hash'),
         'resources':animation.get('resources')},check=False)[7:31]+'/'
@@ -214,44 +211,27 @@ def _animation_resources(output: Path, *, unit: str, book_id: str,
         'status':animation.get('status'),'base':base,'resources':{},'resource_manifest':[],
         'missing':list(ANIMATION_REQUIRED),'notes':['诊断资源投影；未授予数学或画面批准。'] if diagnostic else [],
         'steps':deepcopy(animation.get('steps') or []),'transcript_text':''}
-    if reviews_frozen():
-        # Assemble available files without granting technical or quality approval.
-        import shutil
-        from ...delivery.resources import check_relative_path, mime_for
-        for resource in animation.get('resources') or []:
-            relative=check_relative_path(resource['relative_path'])
-            origin=sources.get(relative)
-            if origin is None or not Path(origin).is_file(): continue
-            destination=output/base/relative
-            destination.parent.mkdir(parents=True,exist_ok=True)
-            shutil.copyfile(origin,destination)
-            entry={**resource,'relative_path':relative,'sha256':digest_file(destination),
-                   'bytes':destination.stat().st_size,'mime':mime_for(relative)}
-            payload['resource_manifest'].append(entry)
-            payload['resources'].setdefault(entry['kind'],entry)
-            if entry['kind']=='transcript':
-                payload['transcript_text']=destination.read_text(encoding='utf-8',errors='replace')
-            elif entry['kind']=='captions' and destination.stat().st_size<=64*1024:
-                payload['captions_text']=destination.read_text(encoding='utf-8',errors='replace')
-        payload['missing']=[kind for kind in ANIMATION_REQUIRED if kind not in payload['resources']]
-        payload['technical_checks']={'status':'not_run','review_mode':current_review_mode()}
-        payload['review_outcome']=frozen_review()
-        return payload
-    try:
-        captions_text, transcript, video = _check_animation_bytes(
-            animation, sources, book_id=book_id, unit=unit, profile=profile)
-        collected=collect_animation_resources(results=[animation],target_root=output/base,
-            sources=sources,book_id=book_id,unit_id=unit)
-        payload['resource_manifest']=[entry.as_dict() for entry in collected.entries]
-        for entry in collected.entries:
-            payload['resources'].setdefault(entry.kind,entry.as_dict())
-        payload.update(missing=[],transcript_text=transcript,
-            technical_checks={'decode_ok':True,'captions_valid':True,
-                'profile_problems':video.evidence.get('profile_problems') or []})
-        if len(captions_text.encode('utf-8'))<=64*1024:
-            payload['captions_text']=captions_text
-    except (ContractError,CapabilityError,OSError,ValueError,KeyError) as exc:
-        payload['notes'].append(str(exc))
+    # Assemble available files without granting technical or quality approval.
+    import shutil
+    from ...delivery.resources import check_relative_path, mime_for
+    for resource in animation.get('resources') or []:
+        relative=check_relative_path(resource['relative_path'])
+        origin=sources.get(relative)
+        if origin is None or not Path(origin).is_file(): continue
+        destination=output/base/relative
+        destination.parent.mkdir(parents=True,exist_ok=True)
+        shutil.copyfile(origin,destination)
+        entry={**resource,'relative_path':relative,'sha256':digest_file(destination),
+               'bytes':destination.stat().st_size,'mime':mime_for(relative)}
+        payload['resource_manifest'].append(entry)
+        payload['resources'].setdefault(entry['kind'],entry)
+        if entry['kind']=='transcript':
+            payload['transcript_text']=destination.read_text(encoding='utf-8',errors='replace')
+        elif entry['kind']=='captions' and destination.stat().st_size<=64*1024:
+            payload['captions_text']=destination.read_text(encoding='utf-8',errors='replace')
+    payload['missing']=[kind for kind in ANIMATION_REQUIRED if kind not in payload['resources']]
+    payload['technical_checks']={'status':'not_run','review_enabled':review_enabled()}
+    payload['review_outcome']=unreviewed()
     return payload
 
 
@@ -270,36 +250,17 @@ def _attach_production_animation(output: Path, *, unit: str, book_id: str,
     and missing media never enter this assembler. A verified label alone cannot
     grant acceptance: the request-bound validation receipt is checked again here.
     """
-    if reviews_frozen():
-        payload=_animation_resources(output,unit=unit,book_id=book_id,animation=animation,
-            sources=sources,profile=profile,diagnostic=False)
-        if substantive_reviews_enabled():
-            payload['review_outcome']=deepcopy(review)
-        return payload
-    if profile!='final' or row.get('request_hash')!=digest_of(request):
-        raise ContractError('生产动画需要当前请求的 final 资源')
-    if review.get('status') in {'known_error','missing'}:
-        raise ContractError('确定错误或缺失动画不能进入生产装配')
-    accepted=False
-    if review.get('status')=='verified':
-        from ..media.validation import validate_media_report
-        validate_media_report(request,row,row.get('validation'))
-        accepted=row.get('state')=='fulfilled' and animation.get('status')=='fulfilled'
     payload=_animation_resources(output,unit=unit,book_id=book_id,animation=animation,
         sources=sources,profile=profile,diagnostic=False)
-    payload['review_outcome']=deepcopy(review)
-    # Approval evidence includes physical video duration/sample timestamps;
-    # preserve these exact values instead of treating them as runtime clocks.
-    payload['validation_hash']=digest_of(row.get('validation') or {},check=False)
-    payload['production_accepted']=bool(accepted and not payload['missing'])
+    if review_enabled():
+        payload['review_outcome']=deepcopy(review)
     return payload
 
 
 def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, parse_root: Path | None = None,
                           require_complete_units: bool = False) -> dict:
     """The single production/preview projection, preserving verification uncertainty."""
-    frozen=reviews_frozen()
-    substantive=substantive_reviews_enabled()
+    review=review_enabled()
     run = Path(run_dir).resolve(); destination = Path(out_dir).resolve()
     if destination == run or (destination.is_relative_to(run) and not any(
             destination.is_relative_to(p) for p in (run/'diagnostics', run/'work/reader-snapshots'))):
@@ -336,31 +297,18 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
         try:
             lesson=product('lesson'); content=lesson.get('content') or {}
             ch=content_hash(content)
-            if not frozen and (content.get('unit_id')!=unit or lesson.get('content_hash')!=ch):
-                raise ContractError('reader content is not the recorded current snapshot')
-            if lesson.get('content_ref') and not frozen:
-                from ...contracts.artifact import ArtifactRef
-                ref=ArtifactRef.from_dict(lesson['content_ref'])
-                if not Path(ref.path).resolve().is_relative_to(run):
-                    raise ContractError('reader content revision outside current run')
-                ref.verify()
-                if _input(run,str(Path(ref.path).relative_to(run)),sources)!=content:
-                    raise ContractError('reader lesson differs from immutable content revision')
-            from ..content.review_outcome import validate_content_identity
+            if content.get('unit_id') != unit or lesson.get('content_hash', ch) != ch:
+                raise ContractError('lesson content identity mismatch')
+            from ..content.json_only import normalize_content
+            content = normalize_content(content)
             current_identity=lesson.get('content_identity')
-            if current_identity is not None and not frozen:
-                validate_content_identity(content,current_identity)
             # Review evidence can be absent, stale or damaged independently of
             # an intact current lesson. Never reuse its approval or source catalog.
             try:
                 audit=product('text_audit',True)
                 if not isinstance(audit,dict): raise ContractError('正文审核产物必须是对象')
-                if substantive and audit.get('content_hash')!=ch:
+                if review and audit.get('content_hash')!=ch:
                     raise ContractError('正文审核记录对应旧版或未记录版本；当前正文尚未核实')
-                if not frozen and audit.get('content_hash') not in (None,ch):
-                    raise ContractError('reader audit content binding mismatch')
-                if audit.get('content_identity') and not frozen:
-                    validate_content_identity(content,audit['content_identity'])
                 reviewed=audit.get('review_document') or {}
                 if not isinstance(reviewed,dict): raise ContractError('正文审核文档必须是对象')
                 content_state=deepcopy(audit.get('review_outcome') or outcome('unverified', ['尚无完整正文审核证据']))
@@ -371,30 +319,12 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
                 problems.append({'unit_id':unit,'kind':'text_audit','reason':reason})
                 content_state=outcome('unverified',[reason])
                 audit={};reviewed={}
-            if substantive and audit.get('content_hash') not in (None,ch):
-                # 修改计划 B5：审核针对旧版本正文时，不把它当作当前结论；旧结论作为历史保留。
-                stale=content_state
-                content_state=outcome('unverified',['当前版本正文尚未审核（已有审核针对旧版本）'])
-                content_state['history']=[stale]
-            body=content.get('body_markdown')
-            if substantive and (not isinstance(body,str) or not body.strip()):
-                content_state=outcome('missing',['正文为空'])
+            body = content.get('body_markdown')
+            if not isinstance(body, str) or not body.strip():
+                raise ContractError('正文为空')
             current_identity=current_identity or audit.get('content_identity') or {}
-            if frozen and not substantive: content_state=frozen_review()
-            local_failures=[] if frozen else (lesson.get('checks') or {}).get('blocking_issues') or []
-            if local_failures and content_state['status']!='verified':
-                content_state=outcome('known_error',[str(row.get('problem') or row.get('message') or row) for row in local_failures])
+            if not review: content_state=unreviewed()
             manifest=media_product('figures')
-            media_audit=media_product('audit')
-            from ..audit.contracts import validate_ticket
-            for raw in ([] if frozen else [*(manifest.get('tickets') or []),*(media_audit.get('tickets') or [])]):
-                try:
-                    ticket=validate_ticket(raw)
-                except ContractError:
-                    continue
-                if (ticket.is_blocking and ticket.target.get('rule')=='POST_MEDIA_CONTENT'
-                        and ticket.target.get('artifact_hash')==ch):
-                    content_state=outcome('known_error',[ticket.problem],upstream=[content_state])
             catalog=current_identity.get('reference_catalog') or reviewed.get('reference_catalog') or {}
             from ..content.concept_corrections import project_current_catalog, catalog_review_outcome
             current_catalog = project_current_catalog(run/'work/products', catalog,
@@ -403,18 +333,7 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
                 content_state = catalog_review_outcome(content,current_catalog,audit,content_state)
             catalog = current_catalog
             reader=project_reader(content,catalog).as_dict()
-            if content_state.get('status')=='verified' and not substantive:
-                from ..content.review_outcome import verify_content_audit
-                try:
-                    verify_content_audit(content,audit)
-                except (ContractError,TypeError,KeyError) as exc:
-                    content_state=outcome('unverified', ['批准证据无效：'+str(exc)])
             reqs=media_product('media_plan')
-            if require_complete_units:
-                if lesson.get('content_ref') and not frozen:
-                    head=_input(run,f'work/products/content/{unit}/current.json',sources)
-                    if head.get('content_ref')!=lesson['content_ref'] or head.get('content_hash')!=ch:
-                        raise ContractError('正文产物不是当前内容版本')
         except (ContractError,ConfigError,OSError,ValueError,TypeError,KeyError,AttributeError) as exc:
             problem={'unit_id':unit,'kind':'content','reason':str(exc)};problems.append(problem)
             missing.append(deepcopy(problem))
@@ -427,43 +346,8 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
         theorem_rows.append({'content':content,'reader_document':reader,
                              'reference_catalog':catalog,'review_outcome':content_state})
         media=[]; unit_outcomes=[content_state,*media_input_outcomes]
-        media_review_state=media_audit.get('review_outcome') or outcome('unverified',['尚无完整媒体验收证据'])
-        if require_complete_units and not frozen:
-            # Media admission is independent of text availability. Stale or
-            # missing media is hidden while the current reader document remains.
-            try:
-                from .readiness import validate_media_bindings
-                validate_media_bindings(content, reqs, manifest)
-                if lesson.get('content_ref') and not frozen:
-                    author_ref=ArtifactRef.from_dict(head.get('author_media_ref') or {})
-                    author_path=Path(author_ref.path)
-                    if not author_path.resolve().is_relative_to(run):
-                        raise ContractError('作者媒体需求版本不在当前运行')
-                    author=_input(run,str(author_path.relative_to(run)),sources)
-                    author_ref.verify()
-                    if head.get('author_media_hash')!=digest_of(author) or reqs.get('author_media_hash')!=digest_of(author):
-                        raise ContractError('媒体计划不是当前作者媒体需求版本')
-                unit_outcomes.append(reqs['intent_review']['review_outcome'])
-                if media_review_state.get('status')=='verified':
-                    from ..media.media_manifest import approve_media
-                    expected,_=approve_media(reqs,manifest,current_identity)
-                    if media_audit.get('approval')!=expected or expected.get('schema_version')!='MediaApprovalV3':
-                        raise ContractError('媒体验收缺当前 MediaApprovalV3 或与实际证据不一致')
-                unit_outcomes.append(media_review_state)
-            except (ContractError,ConfigError,OSError,ValueError,KeyError) as exc:
-                # R1/R9：正文第一道审核没过时**本来就不做媒体**。此时"没有媒体计划"
-                # 是正常状态，不是缺产物 —— 记成缺产物会把整章 `partial` 拉成 True、
-                # 生产验收被否，而读者拿到的是"正文照常展示 + 明确未核实"（R9 要的）。
-                if content_state.get('status')=='verified':
-                    problem={'unit_id':unit,'kind':'media_plan','reason':str(exc)}
-                    problems.append(problem); missing.append(deepcopy(problem))
-                else:
-                    problems.append({'unit_id':unit,'kind':'media_plan',
-                        'reason':'正文未通过第一道审核，按 R1 不做媒体（正文照常展示）'})
-                media_review_state=outcome('unverified',[str(exc)])
-                unit_outcomes.append(media_review_state)
-                reqs={}; manifest={}
-        if not reqs or (not frozen and reqs.get('content_hash')!=ch) or not isinstance(reqs.get('requests'),list):
+        if (not reqs or reqs.get('content_hash', ch) != ch
+                or not isinstance(reqs.get('requests'), list)):
             # R1/R9：正文第一道审核没过时**本来就不做媒体** —— 这是正常状态，
             # 不该记成"缺产物"，否则整章 partial=True、生产验收被否，
             # 而读者其实拿到的是"已渲染的正文 + 明确未核实"（正是 R9 要的）。
@@ -473,50 +357,31 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
                 reason='媒体计划缺失或未绑定当前正文；相关媒体和交互不可用'
                 problem={'unit_id':unit,'kind':'media_plan','reason':reason}
                 problems.append(problem);missing.append(deepcopy(problem));unit_outcomes.append(outcome('missing',[reason]))
-            elif not frozen:
-                problems.append({'unit_id':unit,'kind':'media_plan',
-                    'reason':'正文未通过第一道审核，按 R1 不做媒体（正文照常展示）'})
             reqs={};manifest={}
-        elif not frozen and manifest and (manifest.get('content_hash')!=ch or manifest.get('requirements_hash')!=digest_of(reqs)):
-            problems.append({'unit_id':unit,'kind':'media','reason':'媒体清单与当前请求不匹配，资源暂不展示'})
-            manifest={}
         rows={r['request_id']:r for r in manifest.get('requests') or [] if isinstance(r,dict) and r.get('request_id')}
-        if not frozen and content_state.get('status')!='verified':
-            problems.append({'unit_id':unit,'kind':'content','reason':'；'.join(content_state.get('reasons',[]))})
         for request in reqs.get('requests') or []:
             rid=request.get('request_id','unknown'); row=rows.get(rid) or {}
             try:
-                if frozen:
-                    from ..audit.evidence import resolve_json_pointer
-                    from .layout import usable_location_span
-                    p=deepcopy(request.get('placement') or {})
-                    pointer=p.get('target_pointer','/body_markdown')
-                    found,text=resolve_json_pointer(content,pointer)
-                    if not found or not isinstance(text,str) or not text:
-                        pointer='/body_markdown';text=content.get('body_markdown','')
-                    old_span=p.get('span') if pointer==p.get('target_pointer','/body_markdown') else None
-                    span=usable_location_span(text,old_span,p.get('anchor_text'))
-                    p.update(target_pointer=pointer,owner_id=p.get('owner_id') or unit,
-                        anchor_text=text[span[0]:span[1]],span=span,field_hash=digest_of(text),
-                        position='before' if p.get('position')=='before' else 'after')
-                else:
-                    p=resolve_bound_placement(content,request['placement'])
+                from ..audit.evidence import resolve_json_pointer
+                from .layout import usable_location_span
+                p=deepcopy(request.get('placement') or {})
+                pointer=p.get('target_pointer','/body_markdown')
+                found,text=resolve_json_pointer(content,pointer)
+                if not found or not isinstance(text,str) or not text:
+                    pointer='/body_markdown';text=content.get('body_markdown','')
+                old_span=p.get('span') if pointer==p.get('target_pointer','/body_markdown') else None
+                span=usable_location_span(text,old_span,p.get('anchor_text'))
+                p.update(target_pointer=pointer,owner_id=p.get('owner_id') or unit,
+                    anchor_text=text[span[0]:span[1]],span=span,field_hash=digest_of(text),
+                    position='before' if p.get('position')=='before' else 'after')
             except (ContractError,KeyError,TypeError) as exc:
                 problem={'unit_id':unit,'request_id':rid,'kind':'placement','reason':str(exc)}
                 problems.append(problem);missing.append(deepcopy(problem));unit_outcomes.append(outcome('missing',[str(exc)]))
                 continue
-            own_media_review=(row.get('review_outcome') or media_outcome(row)) if substantive else media_outcome(row)
-            media_state=frozen_review() if frozen and not substantive else inherit_outcome(own_media_review,content_state)
-            if require_complete_units and not frozen:
-                media_state=inherit_outcome(media_state,media_review_state)
-            if media_state['status']=='verified' and not substantive:
-                from ..media.validation import validate_media_report
-                try:
-                    validate_media_report(request,row,row.get('validation'))
-                except (ContractError,KeyError,ValueError) as exc:
-                    media_state=inherit_outcome(outcome('unverified',['媒体审核证据无效：'+str(exc)]),content_state)
+            own_media_review=(row.get('review_outcome') or media_outcome(row)) if review else media_outcome(row)
+            media_state=unreviewed() if not review else inherit_outcome(own_media_review,content_state)
             p['anchor_id']='media-'+digest_of({'request_id':rid,'placement':request['placement']})[7:27]
-            if substantive and media_state.get('status')=='verified':
+            if review and media_state.get('status')=='verified':
                 from .readiness import MEDIA_VERIFIED_SCOPE
                 media_state={**media_state,'warnings':list(dict.fromkeys([*media_state.get('warnings',[]),MEDIA_VERIFIED_SCOPE]))}
             entry={'request_id':rid,'kind':request['kind'],'figure_id':None,'caption':request.get('caption',''),
@@ -525,7 +390,7 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
                    'review_outcome':media_state,
                    'diagnostic_status':media_state['status'],'diagnostic_reason':'；'.join(media_state.get('reasons',[]))}
             resource_paths={}; invalid=[]
-            display_resources = [] if not substantive and media_state['status'] in {'known_error','missing'} else row.get('resources') or []
+            display_resources = [] if not review and media_state['status'] in {'known_error','missing'} else row.get('resources') or []
             for resource in display_resources:
                 try:
                     path=_resource(run,row,resource,sources)
@@ -536,22 +401,9 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
                 except (ContractError,OSError) as exc: invalid.append(str(exc))
             if request['kind']=='animation' and resource_paths and not invalid:
                 animation=deepcopy(row.get('animation') or {})
-                # A diagnostic projection consumes the exact frozen row. Neither
-                # copied execution status nor host-made pass reports grant review.
-                if not frozen and (animation.get('request_id')!=rid or animation.get('spec_hash')!=row.get('spec_hash')
-                        or animation.get('resources')!=row.get('resources')):
-                    invalid.append('diagnostic animation/resource binding mismatch')
-                else:
-                    profile=row.get('render_profile') or 'final'
-                    if require_complete_units and not frozen:
-                        from ...errors import CapabilityError
-                        try:
-                            _check_animation_bytes(animation,resource_paths,book_id=state.get('book_id',''),
-                                unit=unit,profile=profile)
-                        except (ContractError,CapabilityError,OSError,ValueError,KeyError) as exc:
-                            invalid.append('动画资源不可用：'+str(exc))
-                    if not invalid:
-                        animations.append((unit,animation,resource_paths,p,profile,request,row,media_state))
+                profile=row.get('render_profile') or 'final'
+                if not invalid:
+                    animations.append((unit,animation,resource_paths,p,profile,request,row,media_state))
             elif request['kind']!='animation' and resource_paths and not invalid:
                 kind_paths={r['kind']:resource_paths[r['relative_path']] for r in row.get('resources') or []}
                 svg=kind_paths.get('svg'); raster=kind_paths.get('image') or kind_paths.get('png')
@@ -585,7 +437,7 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
                 entry['diagnostic_status']='missing'
             if invalid:
                 entry['diagnostic_reason'] += '；'+'; '.join(invalid)
-            if (substantive and media_state['status']!='verified') or (not frozen and row.get('state')!='fulfilled') or invalid:
+            if (review and media_state['status']!='verified') or invalid:
                 from .readiness import media_dimensions, media_doubt_tier
                 problems.append({'unit_id':unit,'request_id':rid,'state':entry['diagnostic_status'],'reason':entry['diagnostic_reason'],'resource_errors':invalid,
                                  'tier':media_doubt_tier(row),'dimensions':media_dimensions(row)})
@@ -599,11 +451,11 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
         if any(d.get('handled_by')=='interaction' for d in reqs.get('decisions') or []):
             try:
                 interaction=product('interaction',True)
-                interaction_state=frozen_review() if frozen else inherit_outcome(interaction.get('review_outcome') or outcome('unverified',['交互尚未核实']),content_state)
+                interaction_state=unreviewed()
                 if interaction_state['status'] in {'missing','known_error'}:
                     raise ContractError('；'.join(interaction_state.get('reasons') or ['交互不可用']))
                 from ..interaction.placements import bind_interaction_placements
-                interaction_mounts=bind_interaction_placements(content,reqs,interaction,structural=frozen)
+                interaction_mounts=bind_interaction_placements(content,reqs,interaction,structural=True)
                 unit_outcomes.append(interaction_state)
                 for model in interaction.get('models') or []:
                     identity=unit+'.'+model['id']; data['models'][identity]={**model,'id':identity,'unit_id':unit}
@@ -619,22 +471,21 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
         # Authored presentation is independent of the legacy review gates.
         # Limited-mode legacy drafts need no invented teaching plan; current
         # declarations must either bind to this Reader or report their error.
-        if not frozen or explicit_roles:
+        if explicit_roles:
             from ..content.teaching_projection import compile_teaching_presentation
             try:
                 presentation = compile_teaching_presentation(content, reader)
             except (ContractError,KeyError,TypeError,ValueError,AttributeError) as exc:
-                if not frozen:
-                    raise
                 reason='教学展示声明无效：'+str(exc)
                 problems.append({'unit_id':unit,'kind':'teaching_presentation','reason':reason})
                 unit_outcomes.append(outcome('known_error',[reason]))
-        data['units'][unit]={'unit_id':unit,'title':content['title'],'reader_document':reader,'reader_layout':layout,
+        title = content.get('title') or unit
+        data['units'][unit]={'unit_id':unit,'title':title,'reader_document':reader,'reader_layout':layout,
                             'reader_media':media,'teaching_presentation':presentation,'concepts':[],'figures':[],'crumb':'教学正文' if require_complete_units else '诊断预览',
                             'review_outcome':aggregate_outcomes(unit_outcomes),
                             'diagnostic_problems':[p for p in problems if p.get('unit_id')==unit]}
         outcomes.extend(unit_outcomes)
-        data['tree'].append({'id':unit,'title':content['title'],'unit':True,'children':[]})
+        data['tree'].append({'id':unit,'title':title,'unit':True,'children':[]})
     for unit in unit_ids:
         data['units'][unit]['automatic_processing']=processing_record(state,unit)
     # Preparation can be reused from another run. Follow its recorded source
@@ -707,9 +558,8 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
         sources[key]=digest_file(path) if path.is_file() else 'missing'
     render_mode='teaching' if require_complete_units else 'diagnostic'
     from .display_policy import reader_display_policy
-    overall=frozen_review() if frozen and not substantive else aggregate_outcomes(outcomes)
+    overall=unreviewed() if not review else aggregate_outcomes(outcomes)
     data['review_outcome']=overall
-    data['production_accepted']=bool(not substantive and require_complete_units and overall['status']=='verified' and not missing)
     dependencies = {'reader_inputs':{name:digest_file(path) if path.is_file() else 'missing'
                         for name,path in sorted(site_inputs.items())},
                     'implementation':_implementation_inputs(renderer)}
@@ -738,13 +588,10 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
             payload['placement']=placement
             data['animations'].setdefault(unit,[]).append(payload)
             if payload.get('missing'):
-                if require_complete_units and not frozen:
-                    raise ContractError('动画组合期间资源变化：'+str(payload['notes']))
                 missing.append({'unit_id':unit,'request_id':payload['request_id'],'reason':'; '.join(payload['notes'])})
         notes=[]
         renderer.write_reader_site(data,pending,book=data['book'],notes=notes)
         html=pending/'index.html'; text=html.read_text(encoding='utf-8')
-        banner='<div class="diagnostic-banner" role="status">诊断预览，尚非验收交付。媒体状态及问题见位置清单；本页不改变原运行的批准状态。</div>'
         # R7（用户："不要放了"）：读者页**不再输出问题清单**与运行状态横幅。
         # 原因：原先把 `review_outcome.reasons` 原样拼进页面，含原始协议 JSON、
         # 上百条 `reader:sha256:…` 与整段 LaTeX，首屏全被占满、正文被推到很下面。
@@ -753,8 +600,8 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
         html.write_text(text,encoding='utf-8')
         report={'schema_version':'DiagnosticPreviewV1','preview_only':not require_complete_units,
                 'production_accepted':data['production_accepted'],
-                'review_mode':current_review_mode(),
-                'review_status':('passed' if overall['status']=='verified' else 'needs_review') if substantive else 'not_run' if frozen else 'full',
+                'review_enabled':review_enabled(),
+                'review_status':('passed' if overall['status']=='verified' else 'needs_review') if review else 'not_run',
                 'render_mode':render_mode,'rendered_units':rendered_units,
                 'source_run_id':state.get('run_id') or run.name,'source_hashes':sources,'units':list(unit_ids),
                 'snapshot_hash':identity,'dependencies':dependencies,'missing':missing,'problems':problems,

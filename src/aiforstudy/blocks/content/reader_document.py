@@ -1,12 +1,11 @@
 """One explicit reader-field registry projects both render and review inputs."""
 from __future__ import annotations
 import re
-from .content_contracts import JsonRecord, LessonContentV4, as_dict, parse_content, content_digest, REFERENCE_KINDS
+from .content_contracts import JsonRecord, LessonContentV4, as_dict, content_digest, REFERENCE_KINDS
 from .source_context import FrozenReferenceCatalog
 from ...errors import ContractError
-from ...core.review_mode import reviews_frozen
 
-from .reader_fields import READER_FIELD_REGISTRY, _registry_tree, _leaves
+from .reader_fields import _registry_tree, _leaves
 
 # Display compatibility only: authored ANNOTATION markers name an existing
 # annotation just as NOTE does. Keep the author contract and review gates intact.
@@ -70,9 +69,7 @@ def _project_text(raw, references):
     for match in REFERENCE_PATTERN.finditer(raw):
         key=(match.group(1),match.group(2).strip())
         if key not in references:
-            if reviews_frozen() or key[0] == 'ANNOTATION':
-                continue  # Preserve the literal marker and all surrounding prose.
-            raise ContractError('unknown reader reference '+':'.join(key))
+            continue  # Preserve the literal marker and all surrounding prose.
         ref=references[key]; label=match.group(3) if match.group(3) is not None else ref['label']
         before=raw[cursor:match.start()]; indices=list(range(cursor,match.start()))
         # A linked variable is an actual factor/term inside mathematics. The
@@ -96,15 +93,12 @@ def _anchor(group, identity):
 
 
 def project_reader(content: LessonContentV4, reference_catalog: FrozenReferenceCatalog) -> ReaderDocumentV1:
-    frozen=reviews_frozen()
-    parsed=as_dict(content) if frozen else parse_content(as_dict(content))
-    if not frozen and not isinstance(parsed,LessonContentV4): raise ContractError('project_reader requires LessonContentV4')
+    parsed=as_dict(content)
     catalog=FrozenReferenceCatalog.model_validate(as_dict(reference_catalog))
     c=as_dict(parsed); refs={}; blocks=[]
-    if frozen:
-        c={**c}
-        for group in ('concepts','annotations','explainables','examples','exercise_regions','learning_checks'):
-            if c.get(group) is None: c[group]=[]
+    c={**c}
+    for group in ('concepts','annotations','explainables','examples','exercise_regions','learning_checks'):
+        if c.get(group) is None: c[group]=[]
     used_concepts={x['id'] for x in c['concepts']}
     for entry in catalog.entries:
         refs[(entry.kind,entry.id)]={'label':entry.label,'anchor':_anchor('references',entry.id)}
@@ -119,30 +113,26 @@ def project_reader(content: LessonContentV4, reference_catalog: FrozenReferenceC
             refs[(kind,row['id'])]={'label':label,'anchor':_anchor(group,row['id'])}
             if kind == 'NOTE' and sum(other['id'] == row['id'] for other in c[group]) == 1:
                 refs[('ANNOTATION',row['id'])] = refs[(kind,row['id'])]
-    for ident in used_concepts:
-        if ('CONCEPT',ident) not in refs and not frozen: raise ContractError('missing frozen CONCEPT '+ident)
 
     # The finite frozen catalog bounds this closure. A visited set also makes
     # cross-chapter cycles harmless while retaining every reachable target.
     concept_entries = {entry.id: entry for entry in catalog.entries if entry.kind == 'CONCEPT'}
-    if frozen:
-        # An authored link already identifies its target; an optional concepts
-        # list must not hide that target. Unknown IDs remain readable text.
-        for pointer, _, _, raw, _ in _leaves(c, _registry_tree()):
-            if pointer.startswith('/exercise_regions/'): continue
-            used_concepts.update(match.group(2).strip() for match in REFERENCE_PATTERN.finditer(raw)
-                if match.group(1)=='CONCEPT' and match.group(2).strip() in concept_entries)
+    # An authored link already identifies its target; an optional concepts
+    # list must not hide that target. Unknown IDs remain readable text.
+    for pointer, _, _, raw, _ in _leaves(c, _registry_tree()):
+        if pointer.startswith('/exercise_regions/'): continue
+        used_concepts.update(match.group(2).strip() for match in REFERENCE_PATTERN.finditer(raw)
+            if match.group(1)=='CONCEPT' and match.group(2).strip() in concept_entries)
     pending = list(used_concepts)
     while pending:
         entry = concept_entries.get(pending.pop())
-        if entry is None and frozen:
+        if entry is None:
             continue
         for raw in (entry.label, entry.markdown):
             for match in REFERENCE_PATTERN.finditer(raw):
                 kind, ident = match.group(1), match.group(2).strip()
                 if (kind, ident) not in refs:
-                    if frozen or kind == 'ANNOTATION': continue
-                    raise ContractError('unknown reader reference ' + kind + ':' + ident)
+                    continue
                 if kind == 'CONCEPT' and ident not in used_concepts:
                     used_concepts.add(ident)
                     pending.append(ident)
@@ -179,12 +169,8 @@ def project_reader(content: LessonContentV4, reference_catalog: FrozenReferenceC
                     and '/steps/' not in pointer else 'proof'))
         if is_source:
             region = c['exercise_regions'][int(pointer.split('/')[2])]
-            if frozen:
-                blocks[-1].update(source_lines=region.get('source_lines',[]),
-                    source_sha256=region.get('source_sha256',''),source_kind=region.get('kind',''),raw_source=True)
-            else:
-                blocks[-1].update(source_lines=region['source_lines'], source_sha256=region['source_sha256'],
-                                  source_kind=region['kind'], raw_source=True)
+            blocks[-1].update(source_lines=region.get('source_lines',[]),
+                source_sha256=region.get('source_sha256',''),source_kind=region.get('kind',''),raw_source=True)
     for pointer,identity,owner,raw,label in _leaves(c, _registry_tree()):
         add(pointer,identity,owner,raw,pointer.split('/')[1],label)
     for i,entry in enumerate(catalog.entries):
@@ -192,16 +178,13 @@ def project_reader(content: LessonContentV4, reference_catalog: FrozenReferenceC
         for key,label in [('label','概念'),('markdown','定义')]:
             raw=getattr(entry,key)
             if raw: add('/reference_catalog/entries/'+str(i)+'/'+key,'references/'+entry.id+'/'+key,entry.id,raw,'references',label)
-    missing_targets = referenced_anchors - {block['anchor'] for block in blocks}
-    if missing_targets and not frozen:
-        raise ContractError('reader reference has no display target: ' + ', '.join(sorted(missing_targets)))
     from .learning_checks import project_learning_check_runtime
     runtime=[]
     for row in c['learning_checks']:
         try:
             runtime.append(project_learning_check_runtime(row))
         except (ContractError,ValueError,KeyError,TypeError):
-            if not frozen: raise
+            pass
             # The question/answer text remains in blocks; unavailable scoring
             # must not remove the lesson or invent a successful check.
     return ReaderDocumentV1(schema_version='ReaderDocumentV1',unit_id=c['unit_id'],content_hash=content_digest(c),

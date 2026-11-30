@@ -2,7 +2,7 @@
 from copy import deepcopy
 import json
 
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from aiforstudy.blocks.media.code_generation import media_code_prompt
 
 
@@ -11,7 +11,7 @@ def test_drawing_without_internal_models_gets_a_still_scene_not_animation_steps(
                'learning_goal': '共轭复数关于实轴对称。'}
     content = {'body_markdown': 'z=a+bi，共轭为a-bi；两个点实部相同、虚部互为相反数。'}
     original = deepcopy((request, content))
-    with review_mode('balanced'):
+    with review_override(True):
         messages = media_code_prompt(request, content=content, approval={})
     payload = json.loads(messages[-1]['content'])
     assert payload['backend'] == 'manim'
@@ -49,7 +49,7 @@ def test_new_generation_does_not_silently_run_the_retired_static_backend():
             calls.append(kwargs)
             return {'data': deepcopy(candidate)}
 
-    with review_mode('balanced'), pytest.raises(MediaCodeGenerationError) as caught:
+    with review_override(True), pytest.raises(MediaCodeGenerationError) as caught:
         generate_media_code({'request_id': 'R', 'kind': 'drawing'},
                             content={'body_markdown': '示意图'}, approval={}, client=Client())
     assert caught.value.candidate == candidate

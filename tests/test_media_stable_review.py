@@ -9,7 +9,7 @@ from PIL import Image
 
 from aiforstudy.blocks.media import validation, code_runtime
 from aiforstudy.core.digest import digest_file
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from aiforstudy.providers.transport import RealTransport
 
 
@@ -71,7 +71,7 @@ def test_real_decoded_images_remain_inside_their_teaching_step(tmp_path, monkeyp
             {'step_id': 'S1', 'start': 0, 'end': .3},
             {'step_id': 'S2', 'start': .3, 'end': .6},
             {'step_id': 'S3', 'start': .6, 'end': .90000000000001}]}}
-    with review_mode('balanced'):
+    with review_override(True):
         targets, checks = validation._substantive_targets({'kind': 'animation'}, row, tmp_path, tmp_path)
     assert [r['timestamp'] for r, p in targets] == [.266, .566, .866]
     for (_, path), expected in zip(targets, colors):
@@ -113,7 +113,7 @@ def test_static_review_has_labelled_image_and_syntax_repair_is_text_only(tmp_pat
     row = {'source_dir': str(tmp_path), 'resources': [
         {'kind': 'image', 'relative_path': path.name, 'sha256': digest_file(path)}]}
     reviewer = wire_reviewer(tmp_path)
-    with review_mode('balanced'):
+    with review_override(True):
         report = validation.validate_media({'request_id': 'R', 'kind': 'drawing', 'caption': '复平面'},
             row, client=reviewer, content={}, workspace_root=tmp_path)
     assert report['ok'], report
@@ -129,7 +129,7 @@ def test_static_review_has_labelled_image_and_syntax_repair_is_text_only(tmp_pat
 def test_review_and_repair_keep_image_time_step_and_meaning_adjacent(video, tmp_path, desktop_capture):
     from aiforstudy.blocks.media.code_execution import _feedback
     reviewer = wire_reviewer(tmp_path)
-    with review_mode('balanced'):
+    with review_override(True):
         report = validation.validate_media({'request_id': 'A', 'kind': 'animation'}, video,
             client=reviewer, content={}, workspace_root=tmp_path)
         feedback = _feedback({'request': {}, 'validation': report})
@@ -183,7 +183,7 @@ def test_only_confirmed_errors_revise_with_original_program_and_labelled_image(
             return {'data': {'verdicts': [{'status': status, 'reason':
                 '蓝色端点(1,2)与正文(2,1)相反，请交换坐标。' if status == 'fail' else
                 '未看到连续运动，无法确定全程同步。' if status == 'needs_review' else '所见端点正确。'}]}}
-    with review_mode('balanced'):
+    with review_override(True):
         kwargs = dict(content={'body_markdown': '端点(2,1)'}, approval={}, out_dir=tmp_path,
                       client=Maker(), reviewer=Reviewer(), workspace_root=tmp_path)
         row = execute_code({'request_id': 'R', 'kind': 'drawing', 'caption': '坐标'}, **kwargs)

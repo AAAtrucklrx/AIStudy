@@ -2,7 +2,6 @@
 import json
 import re
 from ...core.digest import digest_of
-from ...core.review_mode import reviews_frozen
 
 # Every entry is reader-facing; plan/provenance fields are intentionally absent.
 # '*' traverses arrays, using stable row IDs for evidence identity.
@@ -52,8 +51,7 @@ def _registry_tree():
     fields = []
     for item in READER_FIELD_REGISTRY:
         fields.append(item)
-        if reviews_frozen():
-            fields.extend(_FROZEN_ALIASES.get(item[0], ()))
+        fields.extend(_FROZEN_ALIASES.get(item[0], ()))
     for path, label in fields:
         node = tree
         for part in path.split('/'):
@@ -66,9 +64,9 @@ def _leaves(value, tree, pointer='', identity='', owner=''):
     if '$label' in tree:
         if isinstance(value, str) and value.strip():
             yield pointer, identity, owner, value, tree['$label']
-        elif reviews_frozen() and type(value) in (int, float, bool):
+        elif type(value) in (int, float, bool):
             yield pointer, identity, owner, json.dumps(value, ensure_ascii=False), tree['$label']
-        if not reviews_frozen() or not isinstance(value, (dict, list)):
+        if not isinstance(value, (dict, list)):
             return
     for key, child_tree in tree.items():
         if key == '*':

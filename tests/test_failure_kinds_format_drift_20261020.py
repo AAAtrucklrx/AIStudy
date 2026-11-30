@@ -5,7 +5,7 @@ import pytest
 
 from aiforstudy.blocks.content.generation_corrections import run_local_generation
 from aiforstudy.blocks.content.review import review_content
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from aiforstudy.pipeline.gateway_client import ModelCallFailed
 from support.content_case import teaching_case
 
@@ -52,7 +52,7 @@ FAIL_NEW = {'status': 'fail', 'reason': '新增要求：算术根须加括号。
 def _run(replies, tmp_path):
     content, source = teaching_case()
     client = Replies(replies)
-    with review_mode('balanced'):
+    with review_override(True):
         report = review_content(content, {}, source, (), None, client,
                                 correction_journal=tmp_path / 'review.json').as_dict()
     return report, client

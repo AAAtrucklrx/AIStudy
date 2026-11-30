@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 
 from .content_contracts import content_digest
-from .content_policy import MAX_REQUEST_BYTES
 from ...core.jsonio import read_json, write_json_atomic
 from ...core.json_syntax import loads_json_syntax
 from ...errors import ContractError
@@ -87,7 +86,6 @@ def _protocol_or_data(result):
     会拿到 `{UNPARSED_PROTOCOL: (原文, 错误)}`。测试替身也可以直接返回裸 JSON 文本。
     """
     from ...providers.gateway import EMPTY_PROTOCOL, UNPARSED_PROTOCOL
-    from ...core.review_mode import reviews_frozen
     if isinstance(result, dict) and EMPTY_PROTOCOL in result:
         return '', None, result[EMPTY_PROTOCOL]
     if isinstance(result, dict) and UNPARSED_PROTOCOL in result:
@@ -96,7 +94,7 @@ def _protocol_or_data(result):
     if isinstance(result, str):
         return result, None, None
     if isinstance(result, dict):
-        return result.get('data'), reviews_frozen(), None
+        return result.get('data'), True, None
     return result, None, None
 
 
@@ -107,11 +105,10 @@ def _decode_protocol(raw, already_decoded, gateway_detail, *, formatting_only=Fa
     `json.loads` 在**校验器看到之前**就炸；不在这里接住，整节就会被判死
     （实测 run-20261011-192312-e78388：SS02 三份答复都少一个逗号，两次重发后整节 blocked）。
     """
-    from ...core.review_mode import reviews_frozen
-    if reviews_frozen() and already_decoded:
+    if already_decoded:
         # JSON strings are values too: a decoded "abc" must not be parsed again.
         return raw
-    if reviews_frozen() and isinstance(raw, (int, float, bool)):
+    if isinstance(raw, (int, float, bool)):
         return raw
     if isinstance(raw, (dict, list)):
         return raw
@@ -123,7 +120,7 @@ def _decode_protocol(raw, already_decoded, gateway_detail, *, formatting_only=Fa
     if not raw.strip():
         raise EmptyResponse(gateway_detail or '')
     try:
-        return loads_json_syntax(raw) if reviews_frozen() else json.loads(raw)
+        return loads_json_syntax(raw)
     except json.JSONDecodeError as exc:
         detail = gateway_detail or str(exc)
         snippet = _syntax_snippet(raw, exc.pos)
@@ -136,8 +133,7 @@ def _decode_protocol(raw, already_decoded, gateway_detail, *, formatting_only=Fa
                      'fix': _syntax_fix(raw, exc),
                      'passing_criterion': ('整份答复可被严格 JSON 解析；仅整理资料格式，保留原文内容与语义。'
                                            if formatting_only else
-                                           '整份答复可被严格 JSON 解析；其他审核已冻结，不因本次格式纠正扩写正文。'
-                                           if reviews_frozen() else '整份答复可被严格 JSON 解析，满足当前交付契约；教学内容仍须审核。')}],
+                                           '整份答复可被严格 JSON 解析；本次只修复格式。')}],
             allowed_paths=['/'], kind='syntax') from exc
 
 
@@ -272,7 +268,6 @@ def run_local_generation(messages, client, validator, *, tag, correction_tag,
         作者媒体返修）用这一档：它们的合法性由自己的校验器逐条判，套补丁规则会把
         正当的整体重写判死。
     """
-    from ...core.review_mode import reviews_frozen
     if type(max_corrections) is not int or not 0 <= max_corrections <= 2:
         raise ContractError('max_corrections must be an integer from 0 to 2')
     path = Path(correction_journal) if correction_journal is not None else None
@@ -320,8 +315,7 @@ def run_local_generation(messages, client, validator, *, tag, correction_tag,
             'original_response':deepcopy(raw),'message':str(error),'instruction':action,
             'allowed_paths':['/'],'errors':[{'path':'/','code':kind,'detail':str(error),
                 'fix':action,'passing_criterion':('获得资料格式整理的完整可解析 JSON 答复，保留原文内容与语义。'
-                    if formatting_only else '获得本任务可解析的完整 JSON 答复；其他审核已冻结。'
-                    if reviews_frozen() else '获得本任务的完整有效答复；质量仍须重新审核。')}]}
+                    if formatting_only else '获得本任务可解析的完整 JSON 答复。')}]}
         save()
 
     prior_raw, prior_error = None, None
@@ -369,9 +363,6 @@ def run_local_generation(messages, client, validator, *, tag, correction_tag,
                 position = next((row.get('position') for row in prior_error.errors or [] if row.get('position')), {}) or {}
                 feedback['unchanged_notice'] = (f"上次返回与原文逐字相同，错误仍在第{position.get('line', '?')}行"
                                                 f"第{position.get('column', '?')}列；请真正修改该处后返回完整 JSON。")
-            if not syntax_only and tag.startswith('content-source-inventory:'):
-                # Source inventory corrections have their own immutable source model.
-                feedback['instruction'] = '仅纠正列出的来源盘点字段，保留原文、义务身份及所有未列出内容。'
             if prior_error.kind == 'schema':
                 feedback['schema_errors'] = deepcopy(prior_error.errors)
             if prior_error.kind == 'preserve':
@@ -390,10 +381,6 @@ def run_local_generation(messages, client, validator, *, tag, correction_tag,
                    if syntax_only else
                    [*messages, *([{'role': 'user', 'content': json.dumps(feedback, ensure_ascii=False)}]
                                   if feedback is not None else [])])
-        if not reviews_frozen() and len(json.dumps(request, ensure_ascii=False).encode('utf-8')) > MAX_REQUEST_BYTES:
-            error=ContractError('local correction request exceeds capacity; original response retained')
-            record_failure('capacity',error,prior_raw)
-            raise error
         # Plan N7: a reservation interrupted by a network pause is known to have
         # received no response, so the same request is resent on resume.
         resend = False
@@ -450,25 +437,6 @@ def run_local_generation(messages, client, validator, *, tag, correction_tag,
             if (feedback is not None and feedback.get('role_task') == 'local_generation_correction'
                     and is_correction_wrapper(value)):
                 raise CorrectionWrapperReturned(prior_error, syntax=syntax_only)
-            if prior_error is not None:
-                # 协议坏掉时没有可比较的 before 结构（它根本不是 JSON），跳过 preserve 比较；
-                # 下一轮一旦成为合法 JSON，护栏照常按全量校验。
-                if reviews_frozen() or prior_error.kind == 'syntax' or correction_guard is False:
-                    pass
-                elif correction_guard is not None:
-                    # 护栏违约要**可纠正**，不能硬判死（D16-1）：
-                    # 硬判死时模型收不到"你改了哪条冻结路径"，只会一遍遍重犯同一个错
-                    # （实测 run-20261011-205614：`repair removed frozen identity/source:
-                    # /content/annotations/0/id` 连杀同单元 3 批返修）。
-                    try:
-                        correction_guard(prior_raw, raw, prior_error)
-                    except ContractError as exc:
-                        raise _guard_correction(exc) from exc
-                else:
-                    try:
-                        assert_only_paths(prior_raw, raw, prior_error.allowed_paths)
-                    except ContractError as exc:
-                        raise _guard_correction(exc) from exc
             value = validator(value)
         except EmptyResponse as exc:
             attempt.update(status='empty_response', errors=exc.errors, error=str(exc))

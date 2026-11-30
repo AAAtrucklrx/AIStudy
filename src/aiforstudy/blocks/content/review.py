@@ -505,7 +505,7 @@ def _review_balanced(content, source_context, client, *, response_sink=None,
     verdicts = valid or [{'status':'unknown', 'reason':'本次未获得可用的实质审核判词。'}]
     failures = [row for row in verdicts if row['status'] == 'fail']
     accepted = not failure and all(row['status'] in ('pass', 'not_applicable') for row in verdicts)
-    return ReviewReport({'schema_version':'ReviewReportV2', 'review_mode':'balanced',
+    return ReviewReport({'schema_version':'ReviewReportV2', 'review_enabled':True,
         'review_items':criteria, 'verdicts':verdicts, 'blocking_issues':failures,
         'warnings':list(dict.fromkeys(warnings)), 'responses':responses, 'exchanges':exchanges,
         'evidence_catalog':{}, 'review_failure':failure, 'format_correction_drift':drift,
@@ -516,92 +516,11 @@ def review_content(content, reader_document, source_context, items, math_report,
                    *, response_sink=None, exchange_sink=None, repair_context=None,
                    correction_journal=None, author_media=None, available_theorem_names=None,
                    available_theorem_explanations=None):
-    """Dispatch bounded criterion batches through the shared production prompt.
-
-    Evidence remains complete within each batch. A capacity error is explicit;
-    neither text nor criteria are truncated to squeeze a request through.
-    """
-    from ...core.review_mode import substantive_reviews_enabled
-    if substantive_reviews_enabled():
-        return _review_balanced(content, source_context, client, response_sink=response_sink,
-            exchange_sink=exchange_sink, repair_context=repair_context,
-            correction_journal=correction_journal, author_media=author_media,
-            available_theorem_names=available_theorem_names,
-            available_theorem_explanations=available_theorem_explanations)
-    from .content_policy import load_content_policy
-    from .prompt import build_content_messages
-    from .math_checks import math_review_items
-    from .review_aliases import (EVIDENCE_ENCODING, EVIDENCE_ID_CONTRACT,
-        build_evidence_aliases, decode_evidence_response, map_protocol_errors,
-        project_repair_context)
-
-    context = _row(source_context)
-    policy = load_content_policy(context["learner_profile"])
-    frozen = [_row(item) for item in items] + list(math_review_items(content, policy, math_report))
-    catalog = build_evidence_catalog(content, reader_document, context, math_report)
-    aliases = build_evidence_aliases(catalog)
-    responses, verdicts, exchanges, protocol_errors = [], [], [], []
-    try:
-        for offset in range(0, len(frozen), 12):
-            batch = frozen[offset:offset + 12]
-            if any(item["policy_digest"] != policy.digest for item in batch):
-                raise ContractError("review items do not match the frozen teaching policy")
-            relevant = catalog
-            batch_aliases = {alias:eid for alias,eid in aliases.items() if eid in relevant}
-            model_catalog = {alias:deepcopy(relevant[eid]) for alias,eid in batch_aliases.items()}
-            request = {"source_context": context, "criteria": batch,
-                       "candidate_content": _row(content),
-                       "evidence_catalog": model_catalog,
-                       "evidence_encoding": EVIDENCE_ENCODING,
-                       "evidence_id_contract": EVIDENCE_ID_CONTRACT,
-                       "criterion_evidence_ids": {item['criterion_id']:[eid for eid,entry in model_catalog.items()
-                           if entry['content_hash']==item['content_hash']]
-                           for item in batch},
-                       "repair_context": project_repair_context(repair_context or {},
-                           {eid:alias for alias,eid in batch_aliases.items()}),
-                       "teaching_plan": _row(content).get("teaching_plan", {}),
-                       "math_models": _row(content).get("math_models", []),
-                       "learning_checks": _row(content).get("learning_checks", []),
-                       "math_report": _row(math_report) if math_report is not None else None}
-            if available_theorem_names is not None:
-                request['available_theorem_names'] = deepcopy(available_theorem_names)
-            if available_theorem_explanations is not None:
-                request['available_theorem_explanations'] = deepcopy(available_theorem_explanations)
-            messages = build_content_messages("reviewer", request, policy)
-            response = client.chat_json(messages, tag=f"content-review:{context['unit_id']}:{offset // 12}").get("data")
-            if response_sink is not None:
-                response_sink(deepcopy(response))
-            exchange = {'schema_version':'ContentReviewExchangeV1',
-                'binding':{'encoding':EVIDENCE_ENCODING, 'content_hash':content_digest(content),
-                    'source_context_hash':context.get('source_context_hash') or content_digest(context),
-                    'policy_digest':policy.digest, 'items_digest':content_digest({'items':batch}),
-                    'catalog_digest':content_digest(relevant), 'batch_index':offset // 12},
-                'criteria':deepcopy(batch), 'evidence_catalog':deepcopy(relevant),
-                'evidence_aliases':deepcopy(batch_aliases), 'response':deepcopy(response)}
-            exchanges.append(exchange)
-            if exchange_sink is not None:
-                exchange_sink(deepcopy(exchange))
-            try:
-                validate_verdicts(batch, response, model_catalog)
-            except ReviewProtocolError as exc:
-                # Durable findings use canonical IDs, never stale aliases from a
-                # different request. The next prompt projects candidates afresh.
-                protocol_errors.extend(map_protocol_errors(exc.errors, batch_aliases))
-                continue
-            canonical = decode_evidence_response(response, batch_aliases)
-            checked = validate_verdicts(batch, canonical, relevant)
-            responses.append(deepcopy(response))
-            verdicts.extend(checked["verdicts"])
-        if protocol_errors:
-            raise ReviewProtocolError(protocol_errors)
-        final = validate_verdicts(frozen, {"verdicts": verdicts}, catalog).as_dict()
-        final.update(review_items=frozen, evidence_catalog=catalog, responses=responses, exchanges=exchanges)
-        return ReviewReport(final)
-    except Exception as exc:
-        from ...pipeline.services import reraise_control_error
-        reraise_control_error(exc)
-        from .review_partial import build_partial_review_report
-        exc.partial_report = build_partial_review_report(
-            content, context, frozen, catalog, exchanges, exc,
-            decode_response=decode_evidence_response)
-        raise
+    from ...core.review_mode import review_enabled, unreviewed
+    if not review_enabled():
+        return ReviewReport(unreviewed())
+    return _review_balanced(content, source_context, client, response_sink=response_sink,
+        exchange_sink=exchange_sink, repair_context=repair_context,
+        correction_journal=correction_journal, author_media=author_media,
+        available_theorem_names=available_theorem_names,
+        available_theorem_explanations=available_theorem_explanations)

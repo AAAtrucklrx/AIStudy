@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from aiforstudy.core.review_mode import current_review_mode, review_mode
+from aiforstudy.core.review_mode import review_enabled, review_override
 from aiforstudy.errors import BudgetExceeded, Cancelled, ContractError
 from aiforstudy.pipeline.services import CancelToken
 from test_media_code_contracts import approved_case
@@ -45,7 +45,7 @@ def manifest(stages, context):
     return json.loads(stages._path(context, 'figures').read_text())['payload']
 
 
-@pytest.mark.parametrize('mode', ['balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 def test_three_resources_start_together_and_emit_once_in_plan_order(tmp_path, monkeypatch, mode):
     from aiforstudy.blocks.media import code_execution
     stages, context, emits = stage_case(tmp_path, monkeypatch, ['A', 'B', 'C'])
@@ -56,7 +56,7 @@ def test_three_resources_start_together_and_emit_once_in_plan_order(tmp_path, mo
 
     def execute(request, *, client, reviewer, out_dir, **kwargs):
         rid = request['request_id']
-        observations[rid] = (current_review_mode(), client, reviewer, out_dir, kwargs['cancel'])
+        observations[rid] = (review_enabled(), client, reviewer, out_dir, kwargs['cancel'])
         barrier.wait()
         if rid == 'A':
             assert b_finished.wait(2)
@@ -69,7 +69,7 @@ def test_three_resources_start_together_and_emit_once_in_plan_order(tmp_path, mo
 
     monkeypatch.setattr(code_execution, 'execute_code', execute)
     main_thread = get_ident()
-    with review_mode(mode):
+    with review_override(mode):
         result = stages.figures_stage(context)
     assert result.execution_state.value == 'succeeded', result.error
     assert finished == ['C', 'B', 'A']
@@ -79,10 +79,10 @@ def test_three_resources_start_together_and_emit_once_in_plan_order(tmp_path, mo
     for rid, (observed_mode, client, reviewer, out_dir, cancel) in observations.items():
         assert observed_mode == mode
         assert client.resource_id == rid
-        assert (reviewer.resource_id == rid) if mode == 'balanced' else reviewer is None
+        assert (reviewer.resource_id == rid) if mode == True else reviewer is None
         assert out_dir == tmp_path / 'media' / 'U' / rid
         assert cancel is context.services.cancel
-    if mode == 'balanced':
+    if mode == True:
         assert len({id(item[2]) for item in observations.values()}) == 3
 
 
@@ -99,7 +99,7 @@ def test_duplicate_resource_identity_executes_once(tmp_path, monkeypatch):
         return resource_row(request, out_dir)
 
     monkeypatch.setattr(code_execution, 'execute_code', execute)
-    with review_mode('balanced'):
+    with review_override(True):
         result = stages.figures_stage(context)
     assert result.execution_state.value == 'succeeded', result.error
     assert calls == Counter(A=1, B=1, C=1)
@@ -119,7 +119,7 @@ def test_repeated_identity_uses_the_last_plan_specification(tmp_path, monkeypatc
         return resource_row(request, out_dir)
 
     monkeypatch.setattr(code_execution, 'execute_code', execute)
-    with review_mode('balanced'):
+    with review_override(True):
         result = stages.figures_stage(context)
     assert result.execution_state.value == 'succeeded', result.error
     assert [row['caption'] for row in executed if row['request_id'] == 'A'] == ['latest specification']
@@ -150,7 +150,7 @@ def test_finished_resource_fills_a_slot_before_earlier_resource_finishes(tmp_pat
             with lock: active -= 1
 
     monkeypatch.setattr(code_execution, 'execute_code', execute)
-    with review_mode('balanced'):
+    with review_override(True):
         result = stages.figures_stage(context)
     assert result.execution_state.value == 'succeeded', result.error
     assert peak == 2
@@ -171,7 +171,7 @@ def test_control_error_stops_pending_resources_without_emitting_manifest(tmp_pat
         raise error_type('stop media work')
 
     monkeypatch.setattr(code_execution, 'execute_code', execute)
-    with review_mode('balanced'), pytest.raises(error_type, match='stop media work'):
+    with review_override(True), pytest.raises(error_type, match='stop media work'):
         stages.figures_stage(context)
     assert started == {'A', 'B', 'C'}
     assert emits == []
@@ -189,7 +189,7 @@ def test_resource_error_keeps_other_resources_and_original_plan_order(tmp_path, 
         return resource_row(request, out_dir)
 
     monkeypatch.setattr(code_execution, 'execute_code', execute)
-    with review_mode('balanced'):
+    with review_override(True):
         result = stages.figures_stage(context)
     # 用户 2026-10-20 定放宽：个别媒体失败只记为缺失，媒体阶段不再整体判阻塞。
     assert result.execution_state.value == 'succeeded' and result.quality_state.value == 'needs_review'
@@ -219,7 +219,7 @@ def test_parallel_resources_retain_separate_three_attempt_budgets_on_resume(tmp_
 
     monkeypatch.setattr(code_generation, 'generate_media_code', unusable)
     monkeypatch.setattr(code_runtime, 'preflight_generated_code', lambda *_, **__: {'ok': True})
-    with review_mode('balanced'):
+    with review_override(True):
         initial = stages.figures_stage(context)
         resumed = stages.figures_stage(context)
     assert initial.execution_state.value == resumed.execution_state.value == 'succeeded'  # 放宽：只记缺失
@@ -244,7 +244,7 @@ def test_parallel_prose_findings_use_one_existing_lesson_repair_route(tmp_path, 
         return row
 
     monkeypatch.setattr(code_execution, 'execute_code', execute)
-    with review_mode('balanced'):
+    with review_override(True):
         result = stages.figures_stage(context)
     assert result.execution_state.value == 'succeeded', result.error
     assert len(result.repair_requests) == len(result.repair_routes) == 1

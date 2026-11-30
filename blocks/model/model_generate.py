@@ -338,11 +338,10 @@ def generate_assigned_models(content, *, assignments, client, unit_id, parse_dir
     from aiforstudy.blocks.interaction.spec import interaction_capabilities
     from aiforstudy.blocks.interaction.placements import bind_assignment_placement
     from aiforstudy.errors import ContractError
-    from aiforstudy.core.review_mode import reviews_frozen, frozen_review, current_review_mode
+    from aiforstudy.core.review_mode import unreviewed, review_enabled
     payload = {'schema_version':'InteractionResultV2', 'content_hash':content_hash(content),
                'requirements_hash':requirements_hash, 'models':[], 'results':[]}
-    if reviews_frozen():
-        payload.update(review_outcome=frozen_review(),review_status='not_run',review_mode=current_review_mode())
+    payload.update(review_outcome=unreviewed(),review_status='not_run',review_enabled=review_enabled())
     if not assignments: return payload
     context = curriculum_context(parse_dir, unit_id)
     capabilities = interaction_capabilities(content, transport_available=client is not None, context=context)
@@ -392,7 +391,7 @@ def generate_assigned_models(content, *, assignments, client, unit_id, parse_dir
             payload['results'].append({'target_id':target, 'state':'failed', 'checks':{'ok':False}, 'reason':str(exc)})
             continue
         payload['models'].append(model)
-        payload['results'].append({'target_id':target, 'state':'unverified' if reviews_frozen() else 'verified',
+        payload['results'].append({'target_id':target, 'state':'unverified',
             'structural_status':'usable', 'model_id':model['id'],
             'checks':checks, 'spec':deepcopy(model), 'placement':placement, 'notes':notes})
     for row in assignments:

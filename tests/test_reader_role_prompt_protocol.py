@@ -6,15 +6,15 @@ from aiforstudy.blocks.content.reader_document import ReaderDocumentV1
 from aiforstudy.blocks.content.teaching_projection import compile_teaching_presentation
 from aiforstudy.blocks.content.content_policy import load_content_policy
 from aiforstudy.blocks.content.prompt import build_content_messages
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from support.content_case import teaching_case
 
 
-@pytest.mark.parametrize('mode', ['balanced', 'json_only', 'full'])
+@pytest.mark.parametrize('mode', [True, False])
 @pytest.mark.parametrize('role', ['author', 'repair', 'reviewer'])
 def test_production_messages_deliver_reader_roles_and_valid_example(mode, role):
     _, source = teaching_case()
-    with review_mode(mode):
+    with review_override(mode):
         messages = build_content_messages(role, source, load_content_policy())
     system = messages[0]['content']
     for text in ['teaching_evidence', 'reader_role', 'worked_example', '完整 Markdown 块',
@@ -51,7 +51,7 @@ def test_production_messages_deliver_reader_roles_and_valid_example(mode, role):
 @pytest.mark.parametrize('role', ['author', 'repair', 'reviewer'])
 def test_balanced_optional_proof_keeps_substantive_audit(role):
     _, source = teaching_case()
-    with review_mode('balanced'):
+    with review_override(True):
         system = build_content_messages(role, source, load_content_policy())[0]['content']
     for obsolete in ['不能因标题写“性质”或“概念性性质”就免去推导',
                      '本节用于计算或证明的运算性质则须交代成立依据和实际推导',
@@ -64,12 +64,12 @@ def test_balanced_optional_proof_keeps_substantive_audit(role):
         assert '错误原句或公式' in system
 
 
-@pytest.mark.parametrize('mode', ['balanced', 'json_only', 'full'])
+@pytest.mark.parametrize('mode', [True, False])
 @pytest.mark.parametrize('role', ['author', 'repair', 'reviewer'])
 def test_production_messages_do_not_require_optional_theorem_proofs(mode, role):
     """Role assets must not override the shared optional-proof delivery contract."""
     _, source = teaching_case()
-    with review_mode(mode):
+    with review_override(mode):
         system = build_content_messages(role, source, load_content_policy())[0]['content']
     assert '正式证明和完整例题可选' in system
     for mandatory in ['定理须完整展开证明', '定理必须完整展开每一步证明',
@@ -77,8 +77,8 @@ def test_production_messages_do_not_require_optional_theorem_proofs(mode, role):
         assert mandatory not in system, (mode, role, mandatory)
     for retained in ['必要条件', '可迁移', '主线']:
         assert retained in system, (mode, role, retained)
-    if mode != 'balanced' and role in {'author', 'repair'}:
+    if mode != True and role in {'author', 'repair'}:
         assert '实际提供的定理证明须完整展开每一步推导及依据' in system
-    if mode != 'balanced' and role == 'author':
+    if mode != True and role == 'author':
         assert '保存完整条件、结论、含义与用途' in system
         assert '若提供正式证明，将完整证明保存于同一对象' in system

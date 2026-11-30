@@ -8,7 +8,7 @@ import pytest
 
 from aiforstudy.core.digest import digest_of
 from aiforstudy.core.jsonio import read_json, write_json_atomic
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from aiforstudy.blocks.content.content_contracts import parse_content
 from aiforstudy.blocks.content.review_outcome import content_identity
 from aiforstudy.blocks.render.diagnostics import build_reader_snapshot
@@ -97,12 +97,12 @@ def snapshot(run,tmp_path):
     return report,data
 
 
-@pytest.mark.parametrize('mode',['balanced','json_only','full'])
+@pytest.mark.parametrize('mode',[True,False])
 @pytest.mark.parametrize('damage',['empty','missing','duplicate_target','duplicate_id','invalid_id',
     'invalid_template','dead_state','bad_binding','stale_anchor','wrong_owner','wrong_field','malformed_pointer'])
 def test_assignment_errors_persist_and_route_repair_without_losing_text(tmp_path,monkeypatch,mode,damage):
     stages,ctx,run,content,client=interaction_run(tmp_path,monkeypatch,damage,two=True)
-    with review_mode(mode):
+    with review_override(mode):
         result=stages.interaction_stage(ctx)
         payload=read_json(run/'work/products/interaction/U.json')['payload']
         assert result.execution_state.value=='succeeded',result.error
@@ -117,11 +117,11 @@ def test_assignment_errors_persist_and_route_repair_without_losing_text(tmp_path
     assert any(p['kind']=='interaction' for p in report['problems'])
 
 
-@pytest.mark.parametrize('mode',['balanced','json_only','full'])
+@pytest.mark.parametrize('mode',[True,False])
 @pytest.mark.parametrize('null_id',[False,True])
 def test_usable_assignments_keep_review_separate_and_mount_exact_fields(tmp_path,monkeypatch,mode,null_id):
     stages,ctx,run,content,client=interaction_run(tmp_path,monkeypatch,'null_id' if null_id else None,two=True)
-    with review_mode(mode):
+    with review_override(mode):
         result=stages.interaction_stage(ctx)
         payload=read_json(run/'work/products/interaction/U.json')['payload']
         assert result.execution_state.value=='succeeded',result.error
@@ -141,10 +141,10 @@ def test_usable_assignments_keep_review_separate_and_mount_exact_fields(tmp_path
     assert not any(p['kind']=='interaction' for p in report['problems'])
 
 
-@pytest.mark.parametrize('mode',['balanced','json_only','full'])
+@pytest.mark.parametrize('mode',[True,False])
 def test_no_delegation_has_no_model_call(tmp_path,monkeypatch,mode):
     stages,ctx,run,content,client=interaction_run(tmp_path,monkeypatch,assigned=False)
-    with review_mode(mode): result=stages.interaction_stage(ctx)
+    with review_override(mode): result=stages.interaction_stage(ctx)
     assert result.execution_state.value=='succeeded',result.error
     assert client.calls==0
     payload=read_json(run/'work/products/interaction/U.json')['payload']
@@ -190,8 +190,8 @@ def test_dead_template_sampler_is_not_bypassed_in_limited_modes(tmp_path,monkeyp
     client.chat_json=lambda *a,**k:{'data':{'models':[raw]}}
     assignments=[{'target_id':'G','requirement':'required','handled_by':'interaction'}]
     requirements={'content_hash':digest_of(content),'decisions':assignments}
-    for mode in ['balanced','json_only','full']:
-        with review_mode(mode):
+    for mode in [True,False]:
+        with review_override(mode):
             actual=_legacy('model_generate').generate_assigned_models(content,assignments=assignments,
                 client=client,unit_id='U',parse_dir=tmp_path,requirements_hash=digest_of(requirements))
             assert actual['results'][0]['state']=='failed'
@@ -199,12 +199,12 @@ def test_dead_template_sampler_is_not_bypassed_in_limited_modes(tmp_path,monkeyp
             assert not validate_assignment_coverage(requirements,actual,digest_of(content),structural=True)['ok']
 
 
-@pytest.mark.parametrize('mode',['balanced','json_only','full'])
+@pytest.mark.parametrize('mode',[True,False])
 def test_sandbox_browser_mounts_two_goals_and_exercises_global_models(tmp_path,monkeypatch,mode):
     """Load the actual stage output; the production no-sandbox launcher is never used."""
     import subprocess
     stages,ctx,run,content,client=interaction_run(tmp_path,monkeypatch,two=True)
-    with review_mode(mode):
+    with review_override(mode):
         result=stages.interaction_stage(ctx)
         assert result.execution_state.value=='succeeded',result.error
         report,data=snapshot(run,tmp_path)
@@ -258,7 +258,7 @@ const {chromium}=require(process.argv[2]),fs=require('fs');
         assert float(row['before'])==0 and float(row['after'])==3
 
 
-@pytest.mark.parametrize('mode',['balanced','json_only','full'])
+@pytest.mark.parametrize('mode',[True,False])
 @pytest.mark.parametrize('invalid_id',[0,False,[],{}])
 def test_falsey_non_text_model_ids_are_errors_not_default_id_requests(tmp_path,monkeypatch,mode,invalid_id):
     stages,ctx,run,content,client=interaction_run(tmp_path,monkeypatch)
@@ -268,7 +268,7 @@ def test_falsey_non_text_model_ids_are_errors_not_default_id_requests(tmp_path,m
         answer['data']['models'][0]['id']=deepcopy(invalid_id)
         return answer
     client.chat_json=response
-    with review_mode(mode):
+    with review_override(mode):
         result=stages.interaction_stage(ctx)
         payload=read_json(run/'work/products/interaction/U.json')['payload']
     assert result.execution_state.value=='succeeded',result.error
@@ -277,10 +277,10 @@ def test_falsey_non_text_model_ids_are_errors_not_default_id_requests(tmp_path,m
     assert result.repair_requests and result.repair_routes
 
 
-@pytest.mark.parametrize('mode',['balanced','json_only','full'])
+@pytest.mark.parametrize('mode',[True,False])
 def test_capability_preflight_without_goals_is_unavailable_not_a_structural_failure(mode):
     from aiforstudy.blocks.interaction.spec import interaction_capabilities
-    with review_mode(mode):
+    with review_override(mode):
         actual=interaction_capabilities({'unit_id':'U','body_markdown':'当前没有委派交互目标。'},transport_available=True)
     assert actual['available'] is False
     assert actual['targets']=={}
@@ -288,7 +288,7 @@ def test_capability_preflight_without_goals_is_unavailable_not_a_structural_fail
 
 def test_reader_keeps_prose_when_persisted_interaction_pointer_has_invalid_type(tmp_path,monkeypatch):
     stages,ctx,run,content,_=interaction_run(tmp_path,monkeypatch)
-    with review_mode('balanced'):
+    with review_override(True):
         stages.interaction_stage(ctx)
         path=run/'work/products/interaction/U.json'
         data=read_json(path)
@@ -300,14 +300,14 @@ def test_reader_keeps_prose_when_persisted_interaction_pointer_has_invalid_type(
                 if b['json_pointer']=='/body_markdown')==content['body_markdown']
 
 
-@pytest.mark.parametrize('mode',['balanced','json_only'])
+@pytest.mark.parametrize('mode',[True,False])
 @pytest.mark.parametrize('omitted',['level','observable_task'])
 def test_capability_does_not_require_optional_goal_metadata(mode,omitted):
     from aiforstudy.blocks.content.json_only import normalize_content
     from aiforstudy.blocks.interaction.spec import interaction_capabilities
     goal={'id':'G','level':'core','observable_task':'观察关系'}
     goal.pop(omitted)
-    with review_mode(mode):
+    with review_override(mode):
         content=normalize_content({'unit_id':'U','body_markdown':'正文正常。','teaching_plan':{'goals':[goal]}})
         result=interaction_capabilities(content,transport_available=False,reader_available=False)
     assert not result['available']

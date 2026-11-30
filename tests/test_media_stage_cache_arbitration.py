@@ -3,7 +3,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from aiforstudy.core.jsonio import read_json, write_json_atomic
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from test_media_code_contracts import approved_case
 from test_media_code_execution import configure_stage, mock_runtime
 
@@ -13,7 +13,7 @@ def test_full_stage_checks_pending_disk_even_when_manifest_still_passes(tmp_path
     calls = mock_runtime(monkeypatch, program)
     dependencies = {'generation_dependency_hash': 'generation-v1', 'review_dependency_hash': 'review-v1'}
     stages, ctx = configure_stage(tmp_path, monkeypatch, content, approval, request, dependencies)
-    with review_mode('full'):
+    with review_override(True):
         assert stages.figures_stage(ctx).quality_state.value == 'accepted'
         published = read_json(stages._path(ctx, 'figures'))['payload']['requests'][0]
         disk_path = stages._root(ctx) / 'media' / str(ctx.node.scope_key) / request['request_id'] / 'result.json'
@@ -37,7 +37,7 @@ def test_full_stage_does_not_hide_corrupt_disk_candidate_behind_manifest(tmp_pat
     calls = mock_runtime(monkeypatch, program)
     deps = {'generation_dependency_hash': 'g1', 'review_dependency_hash': 'r1'}
     stages, ctx = configure_stage(tmp_path, monkeypatch, content, approval, request, deps)
-    with review_mode('full'):
+    with review_override(True):
         assert stages.figures_stage(ctx).quality_state.value == 'accepted'
         row = read_json(stages._path(ctx, 'figures'))['payload']['requests'][0]
         resource = Path(row['source_dir']) / row['resources'][0]['relative_path']
@@ -64,7 +64,7 @@ def test_balanced_stage_exception_withdraws_old_pass(tmp_path, monkeypatch):
     monkeypatch.setattr(validation, 'validate_media', review)
     stages, ctx = configure_stage(tmp_path, monkeypatch, content, approval, request,
                                   {'generation_dependency_hash':'g', 'review_dependency_hash':'r'})
-    with review_mode('balanced'):
+    with review_override(True):
         stages.figures_stage(ctx)
         first = read_json(stages._path(ctx, 'figures'))['payload']['requests'][0]
         assert first['review_outcome']['status'] == 'verified'

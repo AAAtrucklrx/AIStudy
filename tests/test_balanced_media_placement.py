@@ -7,7 +7,7 @@ import pytest
 from aiforstudy.blocks.media.author_requirements import bind_author_requirements
 from aiforstudy.blocks.media.media_planning import plan_media_requirements
 from aiforstudy.blocks.render.layout import build_reader_layout
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 
 ROOT = Path(__file__).resolve().parents[1]
 BODY = '先定义共轭复数。\n\n两个点关于实轴对称。\n\n再讲四则运算。'
@@ -25,11 +25,11 @@ def compile_request(placement):
     return plan['requests'][0]
 
 
-@pytest.mark.parametrize('mode', ['balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 @pytest.mark.parametrize('instruction', [
     '在共轭复数和模的定义之后、四则运算规则之前。', 'after_properties'])
 def test_natural_language_placement_survives_compilation_with_honest_fallback(mode, instruction):
-    with review_mode(mode):
+    with review_override(mode):
         request = compile_request(instruction)
     placement = request['placement']
     assert placement['author_intent'] == instruction
@@ -38,11 +38,11 @@ def test_natural_language_placement_survives_compilation_with_honest_fallback(mo
     assert placement['position'] == 'after'
 
 
-@pytest.mark.parametrize('mode', ['balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 def test_structured_author_anchor_still_mounts_between_actual_paragraphs(mode):
     authored = {'target_pointer': '/body_markdown', 'anchor_text': '两个点关于实轴对称。',
                 'position': 'after'}
-    with review_mode(mode):
+    with review_override(mode):
         request = compile_request(authored)
         placement = request['placement']
         document = {'schema_version': 'ReaderDocumentV1', 'unit_id': 'U', 'blocks': [

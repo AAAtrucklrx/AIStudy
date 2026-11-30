@@ -2,10 +2,10 @@
 from copy import deepcopy
 import json
 from ...core.digest import digest_of
-from ...core.review_mode import reviews_frozen, frozen_review
-from ...errors import CapabilityError, ContractError
+from ...core.review_mode import unreviewed
+from ...errors import ContractError
 from ..content.content_contracts import as_dict
-from .media_requirements import candidates, content_hash, require_content_binding, validate_requirements, visible_fields, semantic_dependencies, POLICY_VERSION
+from .media_requirements import content_hash, validate_requirements, visible_fields, POLICY_VERSION
 
 REQUEST_SCHEMA={
     'request_id':'host-assigned-from-stable-request_key','request_key':'stable semantic identity',
@@ -50,37 +50,17 @@ def planning_prompt(content,approval,capabilities,author_requirements=None):
 
 def _freeze_repair_criteria(raw,repair_context):
     """Same semantic request retains exact standards through repair rounds."""
-    if reviews_frozen(): return
-    if not isinstance(repair_context,dict): return
-    previous=repair_context.get('previous_requirements')
-    if not previous: return
-    old={r.get('request_key') or r['request_id']:r for r in previous.get('requests',[])}
-    if set(old)!={r['request_key'] for r in raw.get('requests',[])}:
-        raise ContractError('返修必须保持请求身份；结构性重规划需要宿主另行发起并保留原轮次与原因')
-    for request in raw.get('requests',[]):
-        before=old.get(request['request_key'])
-        if before and request.get('acceptance_criteria')!=before.get('acceptance_criteria'):
-            raise ContractError('返修不得替换或削弱冻结 acceptance_criteria；新目标须重新批准内容')
+    return
 
 
 def plan_media_requirements(content,approval,*,author_requirements=None,capabilities,client=None,
                             repair_context=None,book_id=None,revision=1):
     from .author_requirements import validate_author_artifact, project_author_requests
     content=as_dict(content); approval=as_dict(approval)
-    require_content_binding(content,approval)
-    if not reviews_frozen() and book_id is not None and book_id!=content['book_id']: raise ContractError('媒体 book_id 与批准内容不一致')
     record=validate_author_artifact(author_requirements,content)
     requirements,requests=project_author_requests(record['requirements'],content)
-    source_images=(capabilities.get('source_assets') or {}).get('source_images') or []
-    has_source_image=('source_image' in capabilities.get('kinds',[]) and any(
-        isinstance(asset,dict) and asset.get('asset_id') and asset.get('hash') for asset in source_images))
-    unavailable=[request['request_key'] for request in requests if request['kind']=='image'
-        and not (request['math_model_refs'] and request['object_refs']) and not has_source_image]
-    if unavailable and not capabilities.get('code_generation') and not reviews_frozen():
-        raise CapabilityError('作者图片请求 '+', '.join(unavailable)+' 缺少批准数学模型/对象，且没有当前后端可引用的登记教材源图；'
-            '请回正文/作者补齐合法数学绑定，或提供可引用教材源图。技术编译器不能猜补、删除请求或降为 none。')
     mapping={r['request_key']:r['request_id'] for r in requests}
-    decisions=[{**d,'request_ids':[mapping.get(key,key) if reviews_frozen() else mapping[key]
+    decisions=[{**d,'request_ids':[mapping.get(key,key)
                for key in d.get('request_ids',[])]} for d in requirements['decisions']]
     plan={'schema_version':'MediaRequirementsV2','book_id':content['book_id'],'unit_id':content['unit_id'],
           'content_hash':content_hash(content),'approval_ref':digest_of(approval),'policy_digest':approval.get('policy_digest'),
@@ -91,44 +71,12 @@ def plan_media_requirements(content,approval,*,author_requirements=None,capabili
         plan['schema_version']='MediaRequirementsV3'
         plan['content_identity_hash']=plan.pop('approval_ref')
     try:
-        if reviews_frozen() or capabilities.get('code_generation') == 'GeneratedMediaCodeV1':
-            # Production has one code producer per author media kind. No second
-            # model may rewrite intent or sneak in an underspecified inline spec.
-            for request in requests:
-                request['kind']='animation' if request['kind']=='animation' else 'drawing'
-        elif requests:
-            # Explicit historical capability profiles remain replayable. The
-            # current engine never advertises these template/DSL producers.
-            if client is None: raise CapabilityError('作者媒体请求缺技术编译传输；不得撤销请求')
-            messages=planning_prompt(content,approval,capabilities,record)
-            if repair_context:
-                messages.append({'role':'user','content':json.dumps({'repair_context':repair_context,
-                    'instruction':'只修授权技术问题；所有作者请求身份、语义和原标准必须保留'},ensure_ascii=False)})
-            raw=client.chat_json(messages,tag='media-plan:'+str(content['unit_id']))['data']
-            if not isinstance(raw,dict) or set(raw)!={'requests'} or not isinstance(raw['requests'],list):
-                raise ContractError('技术编译器只能返回 requests，不得重做作者 decisions')
-            technical={}
-            for row in raw['requests']:
-                if (not isinstance(row,dict) or not {'request_key','kind'}<=set(row)
-                        or set(row)-{'request_key','kind','source_image_id','source_refs','spec','library_id'}):
-                    raise ContractError('技术编译器不得返回或改写作者语义字段')
-                key=row['request_key']
-                if not isinstance(key,str) or key in technical: raise ContractError('技术编译请求身份缺失或重复')
-                technical[key]=row
-            if set(technical)!=set(mapping): raise ContractError('技术编译不得丢失或新增作者请求')
-            for request in requests:
-                row=technical[request['request_key']]
-                allowed={'animation'} if request['kind']=='animation' else {'source_image','plot','geometry','diagram'}
-                if row['kind'] not in allowed: raise ContractError('技术编译改变作者媒体类型')
-                request['kind']=row['kind']
-                for key in ('source_image_id','spec','library_id'):
-                    if key in row: request[key]=deepcopy(row[key])
-                for source in row.get('source_refs',[]):
-                    if source.get('kind')=='approved_content':
-                        if source not in request['source_refs']: raise ContractError('技术编译不得替换作者正文来源绑定')
-                    elif source not in request['source_refs']: request['source_refs'].append(deepcopy(source))
+        # Production has one code producer per author media kind. No second
+        # model may rewrite intent or sneak in an underspecified inline spec.
+        for request in requests:
+            request['kind']='animation' if request['kind']=='animation' else 'drawing'
         _freeze_repair_criteria({'requests':requests},repair_context)
         validate_requirements(plan,content,approval,capabilities=capabilities)
     except ContractError as exc: raise MediaPlanningError(str(exc),plan) from exc
-    if reviews_frozen(): plan['review_outcome']=frozen_review()
+    plan['review_outcome']=unreviewed()
     return plan

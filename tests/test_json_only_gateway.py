@@ -5,7 +5,7 @@ import pytest
 
 from aiforstudy.blocks.content.content_policy import load_content_policy
 from aiforstudy.blocks.content.generation import generate_content
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from aiforstudy.errors import ContractError
 from aiforstudy.pipeline.execution_control import ExecutionControl
 from aiforstudy.pipeline.gateway_client import GatewayClient
@@ -33,7 +33,7 @@ def wire_client(root, text):
 def test_json_values_survive_gateway_cache_and_generation_replay(tmp_path, wire, expected):
     gateway, client, sent = wire_client(tmp_path, wire)
     journal = tmp_path/'generation.json'
-    with review_mode('json_only'):
+    with review_override(False):
         first = generate_content(teaching_case()[1], load_content_policy(), client,
                                  correction_journal=journal)
         replayed = generate_content(teaching_case()[1], load_content_policy(), client,
@@ -51,7 +51,7 @@ def test_json_values_without_body_are_shape_errors_and_replay_identically(tmp_pa
     """修改计划 A4（2026-10-20）：合法 JSON 但规范化后正文为空 → 字段形状错误，协议纠正 2 次后不接收。"""
     _, client, sent = wire_client(tmp_path, wire)
     journal = tmp_path/'generation.json'
-    with review_mode('json_only'):
+    with review_override(False):
         with pytest.raises(ContractError, match='empty_body'):
             generate_content(teaching_case()[1], load_content_policy(), client, correction_journal=journal)
         with pytest.raises(ContractError, match='empty_body'):
@@ -69,7 +69,7 @@ def test_json_values_without_body_are_shape_errors_and_replay_identically(tmp_pa
 def test_invalid_json_keeps_wire_and_exact_error_location(tmp_path, wire, position):
     _, client, sent = wire_client(tmp_path, wire)
     journal = tmp_path/'generation.json'
-    with review_mode('json_only'), pytest.raises(ContractError, match='json_syntax'):
+    with review_override(False), pytest.raises(ContractError, match='json_syntax'):
         generate_content(teaching_case()[1], load_content_policy(), client,
                          correction_journal=journal)
     saved = json.loads(journal.read_text())
@@ -85,7 +85,7 @@ def test_invalid_json_keeps_wire_and_exact_error_location(tmp_path, wire, positi
 
 def test_full_mode_keeps_the_gateway_object_contract(tmp_path):
     gateway, _, sent = wire_client(tmp_path, '[1]')
-    with review_mode('full'):
+    with review_override(True):
         result = gateway.call(CallRequest(role='author', messages=[], protocol_errors=True))
     assert not result.ok and result.failure_kind == 'unparsed'
     assert 'JSON 对象' in result.error

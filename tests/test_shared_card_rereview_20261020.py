@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from aiforstudy.blocks.content.content_contracts import content_digest
 from aiforstudy.blocks.content.source_context import reference_catalog_from_context
 from aiforstudy.core.jsonio import write_json_atomic
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from aiforstudy.pipeline.concept_repairs import collect_review_refreshes
 from support.content_case import teaching_case
 
@@ -38,7 +38,7 @@ def _publish(products):
 def test_only_verified_units_referencing_the_changed_card_are_rereviewed_once(tmp_path):
     products = tmp_path
     body = '一般幂函数见 [[CONCEPT:C-0522|一般幂函数]]，这里使用它的多值定义并讨论主值分支的选择。'
-    with review_mode('balanced'):
+    with review_override(True):
         _unit(products, 'CH03-S01', body)
         _unit(products, 'CH03-S02', '本节不引用一般幂函数，只讨论积分路径的选取与估值。')
         _unit(products, 'CH03-S03', body, status='known_error')

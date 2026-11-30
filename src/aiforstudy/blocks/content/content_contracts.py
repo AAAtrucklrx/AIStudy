@@ -176,7 +176,7 @@ REFERENCE_PATTERN = re.compile(
 
 # Version 4 is deliberately separate from the permissive historical V3 reader.
 from typing import Literal, Any
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator, field_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator, field_validator
 
 
 class StrictContentModel(BaseModel):
@@ -632,20 +632,11 @@ class ContentAuthoringV1(StrictContentModel):
 _parse_content_v3 = parse_content
 
 
-def parse_content(data: dict) -> LessonContentV3 | LessonContentV4:
-    """Explicit version boundary; historical v3 remains readable during graph 4 transition."""
-    from ...core.review_mode import reviews_frozen
-    if reviews_frozen():
-        from .json_only import content_record
-        return content_record(data)
-    if not isinstance(data, dict): raise ContractError('content must be an object')
-    version = (data.get('_meta') or {}).get('schema_version')
-    if version == '3.0': return _parse_content_v3(data)
-    if version != '4.0': raise ContractError('unsupported content schema version '+str(version))
-    try:
-        return LessonContentV4.model_validate(data)
-    except (ValidationError, ValueError) as exc:
-        raise ContractError('LessonContentV4: '+str(exc)) from exc
+def parse_content(data: dict) -> LessonContentV4:
+    from .json_only import content_record
+    if not isinstance(data, dict) or not isinstance(data.get('body_markdown'), str) or not data['body_markdown'].strip():
+        raise ContractError('body_markdown 必须为非空字符串')
+    return content_record(data)
 
 
 def import_candidate_v4(data: dict, *, v4_fields: dict) -> dict:

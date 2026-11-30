@@ -58,13 +58,12 @@ class BalancedTransport(TeachingTransport):
                         if failed else '当前知识和适用条件正确，已有过程、自测无问题。'})
             return json.dumps({'verdicts': rows}, ensure_ascii=False)
         if task == 'media_code_generation':
-            return json.dumps({'code': 'from matplotlib.figure import Figure\n'
-                'def build_figure(context):\n'
-                '    figure = Figure()\n'
-                '    axes = figure.add_subplot()\n'
-                '    axes.plot([0, 1], [0, 0], "o-")\n'
-                '    axes.set_xticks([0, 1])\n'
-                '    return figure\n'})
+            return json.dumps({'backend': 'manim',
+                'code': 'from manim import Dot, LEFT, Line, RIGHT, Scene\n'
+                'class GeneratedScene(Scene):\n'
+                '    def construct(self):\n'
+                '        self.add(Line(2*LEFT, 2*RIGHT), Dot(LEFT), Dot(RIGHT))\n',
+                'object_bindings': [], 'steps': []})
         if task == 'media_substantive_review':
             return json.dumps({'verdicts': [{'status': 'pass',
                 'reason': '实际成品标出了数轴上的零和一，刻度清楚，与图示用途对应。'}]}, ensure_ascii=False)
@@ -81,13 +80,13 @@ def test_balanced_review_repairs_then_keeps_real_media_and_html(tmp_path, monkey
     caps = read_json(workspace.root/'config/capabilities.json')
     caps['render_environment']['worker_dir'] = str(root/'tools/manim_worker')
     write_json_atomic(workspace.root/'config/capabilities.json', caps)
-    write_json_atomic(workspace.root/'config/review_mode.json', {'mode': 'balanced'})
+    write_json_atomic(workspace.root/'config/review_mode.json', {'review': True})
     transport = BalancedTransport(persist_failure,string_content)
     result, store = execute(build_engine(_request(), workspace, providers=Providers(llm=transport)))
     state = store.load_state()
-    assert result.status == ('needs_review' if persist_failure else 'succeeded'), (result.as_dict(), state)
+    assert result.status == 'succeeded', (result.as_dict(), state)
     assert result.review_status == ('needs_review' if persist_failure else 'passed')
-    assert not result.scope_accepted and not result.release_ready
+    assert result.scope_accepted and not result.release_ready
     assert not result.failed_nodes and not result.blocked_nodes
     assert transport.author_calls == 1
     assert transport.content_repairs == (2 if persist_failure else 0)
@@ -115,7 +114,7 @@ def test_balanced_review_repairs_then_keeps_real_media_and_html(tmp_path, monkey
     assert reader['units'][UNIT]['title']=='非负整数'
     assert transport.body(2 if persist_failure else 0) in data
     assert '数轴上的零和一' in data
-    assert any('<svg' in row.get('svg', '') and '<path' in row['svg'] for row in reader['figures'].values())
+    assert any(row.get('file', '').startswith('data:image/png;base64,') for row in reader['figures'].values())
     browser = read_json(chapter/'browser-report.json')
     assert browser['ok'] is True and browser['status'] == 'accepted', browser
     assert result.preview_available
@@ -178,7 +177,7 @@ def test_teaching_support_repair_reaches_formal_html_without_extra_review(tmp_pa
     caps = read_json(workspace.root/'config/capabilities.json')
     caps['render_environment']['worker_dir'] = str(root/'tools/manim_worker')
     write_json_atomic(workspace.root/'config/capabilities.json', caps)
-    write_json_atomic(workspace.root/'config/review_mode.json', {'mode': 'balanced'})
+    write_json_atomic(workspace.root/'config/review_mode.json', {'review': True})
     monkeypatch.setattr(offline, 'check_browser_execution', lambda *a, **k:
         offline.OfflineCheck('browser-execution', 'blocked', '此离线链路测试不启动浏览器；页面实际运行另由DOM测试覆盖。'))
     transport = TeachingSupportTransport()
@@ -204,6 +203,6 @@ def test_teaching_support_repair_reaches_formal_html_without_extra_review(tmp_pa
         for row in repaired[group]:
             for text in ([row[field]] if isinstance(row[field], str) else row[field]):
                 assert sum(b['raw_text'] == text for b in blocks) == 1
-    assert any('<svg' in row.get('svg', '') for row in reader['figures'].values())
+    assert any(row.get('file', '').startswith('data:image/png;base64,') for row in reader['figures'].values())
     assert read_json(chapter/'browser-report.json')['status'] == 'blocked'
     assert result.review_status != 'passed'  # No invented browser approval.

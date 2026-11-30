@@ -112,17 +112,10 @@ def configure_stage(tmp_path, monkeypatch, content, approval, request, dependenc
     from test_media_plan_stage import ctx
     from aiforstudy.pipeline import media_stages as stages
     from aiforstudy.blocks.media import validation
-    from aiforstudy.blocks.media.media_planning import plan_media_requirements
     from aiforstudy.contracts.artifact import ArtifactRef
-    from support.content_case import author_media, none_decision, reviewed_plan
     context = ctx(tmp_path,'figures')
     capabilities = {'code_generation':'GeneratedMediaCodeV1','kinds':[request['kind']]}
-    decision = {**none_decision(), 'requirement':'recommended',
-                'request_ids':[request['request_key']]}
-    record = author_media(content, {'decisions':[decision], 'requests':[request]})
-    plan = reviewed_plan(content, plan_media_requirements(content, approval,
-        author_requirements=record, capabilities=capabilities))
-    assert plan['requests'] == [request], 'test fixture must preserve the exact supplied code request'
+    plan = {'requests': [request], 'decisions': []}
     monkeypatch.setattr(stages,'_load_content',lambda _: (content,approval))
     monkeypatch.setattr(stages,'_load',lambda _, stage: plan)
     monkeypatch.setattr(stages,'_capabilities',lambda _: capabilities)

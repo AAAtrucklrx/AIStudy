@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 import json
 
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from aiforstudy.pipeline import content_stages as stage, stage_io
 from test_content_generation_v3 import context
 from test_balanced_content_review import Client, IDS, verdicts
@@ -19,9 +19,7 @@ def test_fail_returns_current_body_and_reason_to_one_repair_batch(tmp_path, monk
     failed['verdicts'][0].update(status='fail', reason='正文末句“1+1=3”错误；按加法应为2，请改为1+1=2。')
     client = Client([bad, failed, fixed, verdicts()])
     monkeypatch.setattr(stage_io, '_gateway_client', lambda *a, **k: (client, 'offline'))
-    monkeypatch.setattr(stage, '_prepare_source_context', lambda *a, **k: (_ for _ in ()).throw(AssertionError('old inventory')))
-    monkeypatch.setattr(stage, 'check_content', lambda *a, **k: (_ for _ in ()).throw(AssertionError('old schema gate')))
-    with review_mode('balanced'):
+    with review_override(True):
         assert stage.lesson_stage(context(tmp_path)).execution_state.value == 'succeeded'
         audit = stage.text_audit_stage(context(tmp_path, 'text_audit'))
         assert audit.execution_state.value == 'succeeded', audit.error
@@ -47,7 +45,7 @@ def test_fail_returns_current_body_and_reason_to_one_repair_batch(tmp_path, monk
 def test_missing_verdict_and_format_exhaustion_do_not_dispatch_content_or_evidence(tmp_path, monkeypatch):
     client = Client([{'body_markdown': '可供阅读的正文'}, {'verdicts': []}])
     monkeypatch.setattr(stage_io, '_gateway_client', lambda *a, **k: (client, 'offline'))
-    with review_mode('balanced'):
+    with review_override(True):
         assert stage.lesson_stage(context(tmp_path)).execution_state.value == 'succeeded'
         result = stage.text_audit_stage(context(tmp_path, 'text_audit'))
     assert result.execution_state.value == 'succeeded'
@@ -56,22 +54,22 @@ def test_missing_verdict_and_format_exhaustion_do_not_dispatch_content_or_eviden
     assert len(client.calls) == 2
 
 
-def test_author_json_exhaustion_stops_after_two_corrections_without_outer_repair(tmp_path, monkeypatch):
-    client = Client(['{"body_markdown":'] * 3)
+def test_author_json_exhaustion_stops_after_five_corrections_without_outer_repair(tmp_path, monkeypatch):
+    client = Client(['{"body_markdown":'] * 6)
     monkeypatch.setattr(stage_io, '_gateway_client', lambda *a, **k: (client, 'offline'))
-    with review_mode('balanced'):
+    with review_override(True):
         result = stage.lesson_stage(context(tmp_path))
         replay = stage.lesson_stage(context(tmp_path))
-    assert len(client.calls) == 3
+    assert len(client.calls) == 6
     assert result.execution_state.value == replay.execution_state.value == 'blocked'
     assert not result.repair_requests and not replay.repair_requests
-    assert len(list((tmp_path / 'work/products/content/U/responses').glob('*.json'))) == 3
+    assert len(list((tmp_path / 'work/products/content/U/responses').glob('*.json'))) == 6
 
 
 def test_review_format_exhaustion_preserves_body_and_never_reopens_budget(tmp_path, monkeypatch):
     client = Client([{'body_markdown': '全部正文，应完整保留。'}, {'verdicts': False}, [], '"wrong envelope"'])
     monkeypatch.setattr(stage_io, '_gateway_client', lambda *a, **k: (client, 'offline'))
-    with review_mode('balanced'):
+    with review_override(True):
         stage.lesson_stage(context(tmp_path))
         body = stage.load_content(context(tmp_path))[0]
         result = stage.text_audit_stage(context(tmp_path, 'text_audit'))
@@ -88,7 +86,7 @@ def test_review_format_exhaustion_preserves_body_and_never_reopens_budget(tmp_pa
 def test_review_transport_error_does_not_become_content_defect(tmp_path, monkeypatch):
     client = Client([{'body_markdown': '仍可读取'}, RuntimeError('provider outage 503')])
     monkeypatch.setattr(stage_io, '_gateway_client', lambda *a, **k: (client, 'offline'))
-    with review_mode('balanced'):
+    with review_override(True):
         stage.lesson_stage(context(tmp_path))
         result = stage.text_audit_stage(context(tmp_path, 'text_audit'))
     assert result.execution_state.value == 'blocked'
@@ -97,9 +95,9 @@ def test_review_transport_error_does_not_become_content_defect(tmp_path, monkeyp
 
 
 def test_repair_json_exhaustion_keeps_last_body_without_new_outer_directive(tmp_path, monkeypatch):
-    client = Client([{'body_markdown': '1+1=3。'}, verdicts('fail'), '{', '{', '{'])
+    client = Client([{'body_markdown': '1+1=3。'}, verdicts('fail')] + ['{'] * 6)
     monkeypatch.setattr(stage_io, '_gateway_client', lambda *a, **k: (client, 'offline'))
-    with review_mode('balanced'):
+    with review_override(True):
         stage.lesson_stage(context(tmp_path))
         original = stage.load_content(context(tmp_path))[0]
         audit = stage.text_audit_stage(context(tmp_path, 'text_audit'))
@@ -114,7 +112,7 @@ def test_repair_json_exhaustion_keeps_last_body_without_new_outer_directive(tmp_
         assert stage.load_content(context(tmp_path))[0] == original
     assert result.execution_state.value == 'blocked'
     assert not result.repair_requests
-    assert len(client.calls) == 5
+    assert len(client.calls) == 8
 
 
 def test_media_content_findings_reuse_body_budget_and_pass_original_problem(tmp_path, monkeypatch):
@@ -126,7 +124,7 @@ def test_media_content_findings_reuse_body_budget_and_pass_original_problem(tmp_
     client = Client([{'body_markdown':'例2末式 y=-x。'}, verdicts(),
                      {'body_markdown':'例2末式 y=x。'}, verdicts()])
     monkeypatch.setattr(stage_io, '_gateway_client', lambda *a, **k: (client, 'offline'))
-    with review_mode('balanced'):
+    with review_override(True):
         stage.lesson_stage(context(tmp_path))
         stage.text_audit_stage(context(tmp_path, 'text_audit'))
         content = stage.load_content(context(tmp_path))[0]
@@ -164,7 +162,7 @@ def test_media_content_findings_reuse_body_budget_and_pass_original_problem(tmp_
 
 
 def test_media_unknown_or_non_content_problem_does_not_rewrite_body(tmp_path):
-    with review_mode('balanced'):
+    with review_override(True):
         for problem in ({'target_artifact_kind':'content','status':'unknown','reason':'无法确认'},
                         {'target_artifact_kind':'content','status':'needs_review','reason':'答复未完成'},
                         {'target_artifact_kind':'content','reason':'缺判词'},

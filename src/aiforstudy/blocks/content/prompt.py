@@ -1,11 +1,9 @@
 """Role instructions around one frozen policy and the actual strict V4 schema."""
 from __future__ import annotations
 import json
-from .content_contracts import LessonContentV4, ContentAuthoringV1, LearningCheckV1, as_dict, content_digest
-from .content_policy import (PEDAGOGY, MAX_REQUEST_BYTES, READER_SUPPORT_RULES,
-    THEOREM_INDEX_RULES, CONVENTION_RULES, SHARED_CONCEPT_RULES, REVIEW_STABILITY_RULES, prompt_rules,
-    REPAIR_RESPONSE_RULES)
-from ..math import describe_math_contract, math_schema_example
+from .content_contracts import LessonContentV4, ContentAuthoringV1, LearningCheckV1, as_dict
+from .content_policy import (READER_SUPPORT_RULES,
+    THEOREM_INDEX_RULES, CONVENTION_RULES, SHARED_CONCEPT_RULES, REVIEW_STABILITY_RULES, REPAIR_RESPONSE_RULES)
 from ...errors import ContractError
 from ...core.prompt_assets import load_prompt_asset
 
@@ -311,183 +309,127 @@ def _cache_friendly_order(payload):
 
 
 def build_content_messages(role, content_context, policy, *, tickets=()):
-    from ...core.review_mode import reviews_frozen, substantive_reviews_enabled
     from .prompt_context import CONTEXT_NOTES, compact_content_context
     if role not in ('author','reviewer','repair'): raise ContractError('unknown content role '+str(role))
     context, compacted = compact_content_context(as_dict(content_context))
-    presentation_rules, separator, full_rules = load_prompt_asset('content/common.md').text.partition('\n<!-- mode-specific-content -->\n')
+    presentation_rules, separator, _ = load_prompt_asset('content/common.md').text.partition('\n<!-- mode-specific-content -->\n')
     if not separator:
         raise ContractError('content common prompt missing mode-specific boundary')
     shared_rules = '\n'.join((presentation_rules, READER_SUPPORT_RULES, THEOREM_INDEX_RULES,
                               CONVENTION_RULES, SHARED_CONCEPT_RULES))
     if role == 'reviewer':
         shared_rules += '\n' + REVIEW_STABILITY_RULES
-    if substantive_reviews_enabled():
-        common = ('面向学习者保留完整正文。知识、公式和条件必须正确；定义和概念不要求推导；'
-            '但应把含义、符号和适用条件讲清楚；逐个主要概念、性质、定理和例题考虑读者会在哪里难理解，'
-            '主动补准确直觉、边界对比、具体例子和易混点，“按需”不能理解为默认省略，'
-            '不能把简化审核理解成只列公式、删掉必要讲解。不为定义强加证明或编造无用补充，实际补充按统一阅读组织规则呈现。'
-            '定理以及需要推导的性质、推论应讲清结论含义、适用条件和作用，主线必要的方法及依据讲清，正式证明可选，提供时完整展开每一步；'
-            '正式证明未提供不构成缺步；不能用“不难证明，留给读者”替代主线必要的方法、条件与依据说明。'
-            '按内容的教学作用区分：背景概念说明不额外变成证明任务，例如“复数不能像实数比较大小”作为概念说明不强制证明；'
-            '本节用于计算或证明的运算性质须讲清含义、条件、用法及所用依据；不强制逐条另附正式证明。'
-            '对于实际提供的证明或演算，引用已知法则可以说明某一步为什么成立，但仅报法则名称、说“可验证”不能代替缺失的关键步骤；'
-            '例如若选择提供复数乘法结合律的证明，应分别展开两边、整理并比较实部和虚部，或给出同样完整的其他证明。'
-            '可以合并已说明依据的重复计算，但不能把待证性质自身当作依据。若引用前文完整证明，应明确对应的结论与条件。'
-            '实质性例题按读题与条件、选方法及理由、逐步计算或证明与依据、结论、方法回顾和具体易错提醒来讲。'
-            '回顾提炼可迁移的方法、选择条件与关键转折，不只重复答案；提醒指出具体错误想法或写法、错因、正确区别及条件，必要时给简短反例。'
-            '按实际难点安排这些支持，核心讲解留在主线，补充迁入独立对象并在原位置短链接复用；无真实误区时允许省略，不编造错法凑数。'
-            '正文、批注、解释、例题、自测和图注使用相同数学与条件标准；类比须说明对象对应关系和适用范围，'
-            '公式正确不能抵消文字把运算对象、步骤或比较关系说错，也不能以直觉或动画替代关键证明。'
-            '已在前文解释清楚的概念可简短回顾并链接，不堆砌重复文字或无关拓展。'
-            '对照本节实际教材范围检查主要知识、原例题、完整题设、必要条件、量词和结论是否保留，不能靠少列计划或改题逃避内容。'
-            '按给定读者起点在首次依赖处补足后文真正需要而尚未学过的先修知识；已讲过的简短回顾并链接，'
-            '说明眼前为何需要此概念、公式或方法、帮助解决什么困难；核对正文、解释、例题之间的术语、记号、顺序与结论连贯一致。'
-            '允许等价讲解和正确勘误，不要求逐字复述来源；实际来源片段不足时如实说明，不能编造已核对原书。'
-            '已有自测的题意、答案和反馈须一致且正确；自动评分题的 scoring.accepted_inputs、'
-            '误答反馈与 test_cases 期望须相互一致并能正确评分。开放自评题须给可对照的答案和解释，不宣称能自动判断。不要强制每目标加题或配图。'
-            '原文的 LaTeX 公式代码、格式或错别字可能有误，应结合数学知识识别并改正。'
-            '逐句区分已知事实、假设与待证结论，前后范围和语气须一致；反证中的假设必须明确是假设，'
-            '不能先把假设写成已成立的事实，再在后面证明它不存在。'
-            '缺内部证据 ID、AST、绑定、计划字段或模型不代表教学内容错误，不要求补齐这些内部表示；读者短链接的语义对应仍须核对。'
-            '保留内容原意与全部有效教学内容；不要截断、按同名删题或猜来源。只输出合法 JSON。')
-        if role == 'reviewer':
-            task = ('你是正文实质审核者，一次阅读完整 candidate_content、实际 source_context、读者起点和 author_media。'
-                '只输出现有 verdicts 数组，按实际发现可有多条判词；每条只须 status（pass|fail|unknown|not_applicable|not_run）与 reason。'
-                'criteria 提示应覆盖的质量范围，不是固定输出表；不要求 criterion_id、version、evidence_refs，也不为凑分类逐项盖章。'
-                '完整核对知识、内容遗漏、先修、连贯性、理解所需讲解、定理/性质/例题必要步骤、已有自测答案与评分及具体媒体需求。'
-                '没有发现问题时说明实际检查范围与依据；不能只看机器状态。不能要求未提供的自测。'
-                '不能只看公式是否正确，还要看读者能否理解其含义、条件及推导依据。缺讲解导致含义或用法不清时在知识项指出具体缺口；'
-                '类比把特例说成一般情形、误区提示算错或漏必要条件，应判 fail 并指出实际原句或公式及错误条件。'
-                '方法选择、必要先修或用法说明缺失而实质阻碍本节学习时，定位首次依赖处，解释当前正文为何不足及应补什么。'
-                '关键变化只给结果，导致读者不能复现或区分容易混淆的对象，应指出具体缺步及其影响。'
-                '不要求所有正确推导另列所有可能错法；认为易错支持确有缺口时，必须说明会混淆什么、当前讲解为何不足、补哪一句或哪个反例能解决。'
-                '只有实际提供的证明或演算缺步，才按推导完整性指出；未提供可选正式证明不算缺步。必要方法、条件或依据缺失仍按实际教学缺口指出。单纯风格偏好和可选拓展不构成失败；独立补充、就地入口及其语义对应按统一阅读组织规则核对。'
-                '必要条件、结论与直观解释留在可见主线；所有证明默认折叠、点击展开，包括首次完整内嵌的定理证明；补充易错、直觉应独立组织并就地链接，不能把避免重复解释成取消相应对象或入口。'
-                '只是再加一种类比、换排版或重说已有内容，在 reason 标明建议，不作为实质返修要求。'
-                '先查看实际内容，再判断是否没有适用的推导或自测；没有时可说明不适用，不强制返回对应行。'
-                '逐概念、定理、例题考虑媒体能否明确降低理解难度；若遗漏有明确收益的动画，应指出具体段落或步骤、难跟随的关系、'
-                '需要怎样的可见变化以及比现有讲解更易理解之处，在现有 reason 中提出补申请要求。'
-                '查看 author_media 中是否已有相应请求，不以缺内部绑定、没有图数配额、个人审美或未制作的成品判失败。'
-                '已申请只证明有制作计划，不能宣称成品效果已通过；实际效果由后续现有媒体审核检查。'
-                'repair_context.previous_tickets 包含此前正文或媒体审阅指出的正文问题；对照当前完整正文逐一确认是否已修复，'
-                '当前仍存在的问题分别判 fail，已解决的说明实际依据，无法确认用 unknown；不能把旧版原句当当前错误重复要求改写。'
-                '确认修复实际提供的证明或演算中的缺步时，要找到新增的推导链；只补法则名不算解决。旧工单若只是强迫添加可选正式证明，不继续强求，说明当前必要方法和条件是否已讲清。'
-                '审核严格程度不随剩余返修次数改变；返修耗尽由程序保留问题继续交付，不能据此把 fail/unknown 改为 pass。'
-                '判 fail 时在 reason 写清位置、错误原句或公式、原因、应如何修改；缺步骤时指出应补位置及所缺步骤。'
-                '多个独立问题分别写清，不能用一句笼统判词掩盖；非必要改进标为建议，不作为 fail。'
-                '宿主没有做数学或评分验证，请独立判断；不能因机器未建模或未提供引用而判 fail。'
-                '判断实质问题确需额外原文或画面而当前材料不足时用 unknown，说明具体限制；不能仅因没有来源ID或摘录判无法审核。'
-                '无法判断用 unknown，如实说明原因，不改正文，不把不确定改成 pass。')
-        else:
-            task = ('你是教材内容作者。返回完整 JSON 对象：content 是对象，content.body_markdown 保存连贯的阅读正文，'
-                '其余教学内容也放在 content 内，例如 explainables、annotations、examples、learning_checks、concepts。'
-                '正文先讲清主要内容并在概念首次出现处给出名称与核心含义的小块；细解释放 explainables，易错和直觉分别放 annotations，正文相应位置用短链接打开；复用冻结目录概念时写 CONCEPT 标记。'
-                '按实际难点提供独立补充和就地链接，不为凑数量拆卡，也不把冻结目录的一句定义当成本节必要讲解的替代品。'
-                '用现有字段承载讲解：explainables.what/markdown 说清对象、符号和含义，why 说明眼前用途；'
-                'annotations.kind 用 note（说明）、derive（补充推导）、pitfall（易错）、intuition（直觉），这些是用途而非每节必齐的栏目。'
-                'examples.approach 说明选法理由，steps.markdown/basis 展示变化及合法依据，key_points 写解后可迁移的回顾，pitfalls 用短提示链接 annotations 中对应的独立易错说明，不复制详情。'
-                '首次依赖所必需的先修在正文就地接上；补充回顾可复用 prerequisite_recaps 或解释，主线必要的方法仍在正文中连续可读，所提供的证明和完整例题保留并默认折叠。'
-                '首次生成同时给出 media_requirements.requests 与 decisions，按理解任务决定媒体，'
-                '写作时逐概念、定理和例题检查抽象对象、空间关系、变量变化、变换过程、推导联系及易混情况能否从可视化获益。'
-                '有明确教学收益就提出需求，不必等文字讲不清；“文字足够”“都是公式”“没有必须动画的过程”不能单独作为不配媒体的理由。'
-                '一张图适合并置关系与边界对比；动画适合连续变化、逐步变换或对象如何对应，不限于物理运动或几何移动。'
-                '例题中的分配项来源、换元对应、变号、抵消、合并或前后关系若用动作更容易跟随，就应提出具体动画需求。'
-                '只把整行公式依次淡入不够；应显示项的对应和变化并保留依据，正文仍给完整推导。静态关系适合图片，过程追踪按收益选择动画。'
-                '例如正文涉及共轭时，可观察点与共轭点随虚部变化始终关于实轴对称；涉及复数加减时，可观察向量平移如何对应结果。'
-                '这些只是按实际内容选择的机会，不是指定必做项目；不得引入本节未准备的知识。'
-                '说明展示什么、让读者观察什么、具体帮助理解哪一点；没有明确收益或仅装饰/重复排字时可不配，并给具体理由，不设图数或动画数。'
-                '请求 kind 用 image 或 animation；动画在 animation 内说明 initial_state、steps、key_pauses、final_state。'
-                '位置用 placement 对象：target_pointer 指 content 内实际文字字段（如 /body_markdown），anchor_text 复制该字段中的唯一原句，position 用 after；'
-                '不编造哈希或字符偏移。示例仅说明可用的组织方式，按本节需要取舍；这些字段不构成额外结构审核。'
-                '若提供自测，优先沿示例使用现有 kind、statement、input_spec、scoring 和 answer，选择题用 kind=choice、选项 {id,label}，'
-                'accepted_inputs 填正确选项 ID；不自造无法执行的评分方法。开放解释题用 self_explanation 并由读者对照答案自评。'
-                '输出前在同一次生成内检查：读者能否理解含义、为何选此方法、必要先修是否接上、推导是否连续、'
-                '最易误解处是否解释、解后能带走什么方法、图或动画是否有理解收益；必要内容留正文，补充迁移为独立对象并检查短链接，不复制讲解；只输出已有内容结构，不新增自查报告。')
-            if role == 'repair':
-                task += ('以 frozen_context.content 为底稿，仅修复 repair_tickets 与 previous_rejection 的明确问题及必要关联，'
-                    '保留未涉及的正确直觉、误区、关键点、链接和媒体；补新讲解时自行与上一稿比较。'
-                    '其余内容保持；输出前自行逐项对比上一版，确认问题已改好且没有无关改动，'
-                    '不另交核查报告。返回完整 content。frozen_context.author_media 是上一版媒体需求；'
-                    'animation_requirement_example 只供参考教学写法，不是新工单；不得照搬示例ID、题目或无关媒体，也不能为模仿示例改写无关正确内容。'
-                    '工单明确要求补媒体或修正受正文改动影响的需求时，同次返回 media_requirements，保留原请求的 request_key、顺序和未涉及内容，'
-                    '新请求追加在末尾。未涉及媒体时省略 media_requirements，由宿主沿用；不能删图或改成 none 来消除问题。')
-                task += '\n' + REPAIR_RESPONSE_RULES
-        payload = {'role_task':role, 'reader_presentation_example':reader_presentation_example(), 'frozen_context':context,
-                   'learner_profile':policy.learner_profile}
-        if compacted:
-            payload['input_context_notes'] = CONTEXT_NOTES
-        if role in ('author', 'repair'):
-            payload['reader_reference_contract'] = {'rules':
-                '在正文需要理解支持的位置使用 [[EXPLAIN:解释ID|显示文字]]、[[NOTE:注释ID|显示文字]]、'
-                '[[EXAMPLE:例题ID|显示文字]]，对应 content.explainables/annotations/examples 中已有对象 id。'
-                '引用已有概念用 [[CONCEPT:目录中的真实ID|显示文字]]，ID 从 frozen_context 中 source_context.reference_catalog'
-                '（作者上下文直接为 reference_catalog）选取，concepts 可登记 {id,role}。'
-                '批注统一用 NOTE 标记，一个独立说明对应一个对象；在相关正文词句处给短链接，避免把多项补充混为大卡。引用前文性质、定理或定义时保留适用条件，教学显示使用准确名称，原编号保留在来源资料；'
-                '首次定理用独立 EXPLAIN 段完整内嵌其 theorem 对象，之后用 CONCEPT 原地复用完整讲解，不编造名称或无关目标。'
-                '只链接实际相关且存在的目标；没有合适目录条目时自行写解释并用 EXPLAIN，不编造目录ID。'
-                '路径相对于 content，数组用数字位置，如 /examples/0/steps/0/markdown。'
-                '链接和位置说明帮助阅读，不新增必引ID、精确绑定或覆盖数量的拒收规则。'}
-        if role == 'author':
-            payload['output_schema_example'] = balanced_authoring_example()
-        if role in ('author', 'repair'):
-            payload['animation_requirement_example'] = balanced_animation_example()
-            payload['theorem_index_example'] = theorem_index_example()
+    common = ('面向学习者保留完整正文。知识、公式和条件必须正确；定义和概念不要求推导；'
+        '但应把含义、符号和适用条件讲清楚；逐个主要概念、性质、定理和例题考虑读者会在哪里难理解，'
+        '主动补准确直觉、边界对比、具体例子和易混点，“按需”不能理解为默认省略，'
+        '不能把简化审核理解成只列公式、删掉必要讲解。不为定义强加证明或编造无用补充，实际补充按统一阅读组织规则呈现。'
+        '定理以及需要推导的性质、推论应讲清结论含义、适用条件和作用，主线必要的方法及依据讲清，正式证明可选，提供时完整展开每一步；'
+        '正式证明未提供不构成缺步；不能用“不难证明，留给读者”替代主线必要的方法、条件与依据说明。'
+        '按内容的教学作用区分：背景概念说明不额外变成证明任务，例如“复数不能像实数比较大小”作为概念说明不强制证明；'
+        '本节用于计算或证明的运算性质须讲清含义、条件、用法及所用依据；不强制逐条另附正式证明。'
+        '对于实际提供的证明或演算，引用已知法则可以说明某一步为什么成立，但仅报法则名称、说“可验证”不能代替缺失的关键步骤；'
+        '例如若选择提供复数乘法结合律的证明，应分别展开两边、整理并比较实部和虚部，或给出同样完整的其他证明。'
+        '可以合并已说明依据的重复计算，但不能把待证性质自身当作依据。若引用前文完整证明，应明确对应的结论与条件。'
+        '实质性例题按读题与条件、选方法及理由、逐步计算或证明与依据、结论、方法回顾和具体易错提醒来讲。'
+        '回顾提炼可迁移的方法、选择条件与关键转折，不只重复答案；提醒指出具体错误想法或写法、错因、正确区别及条件，必要时给简短反例。'
+        '按实际难点安排这些支持，核心讲解留在主线，补充迁入独立对象并在原位置短链接复用；无真实误区时允许省略，不编造错法凑数。'
+        '正文、批注、解释、例题、自测和图注使用相同数学与条件标准；类比须说明对象对应关系和适用范围，'
+        '公式正确不能抵消文字把运算对象、步骤或比较关系说错，也不能以直觉或动画替代关键证明。'
+        '已在前文解释清楚的概念可简短回顾并链接，不堆砌重复文字或无关拓展。'
+        '对照本节实际教材范围检查主要知识、原例题、完整题设、必要条件、量词和结论是否保留，不能靠少列计划或改题逃避内容。'
+        '按给定读者起点在首次依赖处补足后文真正需要而尚未学过的先修知识；已讲过的简短回顾并链接，'
+        '说明眼前为何需要此概念、公式或方法、帮助解决什么困难；核对正文、解释、例题之间的术语、记号、顺序与结论连贯一致。'
+        '允许等价讲解和正确勘误，不要求逐字复述来源；实际来源片段不足时如实说明，不能编造已核对原书。'
+        '已有自测的题意、答案和反馈须一致且正确；自动评分题的 scoring.accepted_inputs、'
+        '误答反馈与 test_cases 期望须相互一致并能正确评分。开放自评题须给可对照的答案和解释，不宣称能自动判断。不要强制每目标加题或配图。'
+        '原文的 LaTeX 公式代码、格式或错别字可能有误，应结合数学知识识别并改正。'
+        '逐句区分已知事实、假设与待证结论，前后范围和语气须一致；反证中的假设必须明确是假设，'
+        '不能先把假设写成已成立的事实，再在后面证明它不存在。'
+        '缺内部证据 ID、AST、绑定、计划字段或模型不代表教学内容错误，不要求补齐这些内部表示；读者短链接的语义对应仍须核对。'
+        '保留内容原意与全部有效教学内容；不要截断、按同名删题或猜来源。只输出合法 JSON。')
+    if role == 'reviewer':
+        task = ('你是正文实质审核者，一次阅读完整 candidate_content、实际 source_context、读者起点和 author_media。'
+            '只输出现有 verdicts 数组，按实际发现可有多条判词；每条只须 status（pass|fail|unknown|not_applicable|not_run）与 reason。'
+            'criteria 提示应覆盖的质量范围，不是固定输出表；不要求 criterion_id、version、evidence_refs，也不为凑分类逐项盖章。'
+            '完整核对知识、内容遗漏、先修、连贯性、理解所需讲解、定理/性质/例题必要步骤、已有自测答案与评分及具体媒体需求。'
+            '没有发现问题时说明实际检查范围与依据；不能只看机器状态。不能要求未提供的自测。'
+            '不能只看公式是否正确，还要看读者能否理解其含义、条件及推导依据。缺讲解导致含义或用法不清时在知识项指出具体缺口；'
+            '类比把特例说成一般情形、误区提示算错或漏必要条件，应判 fail 并指出实际原句或公式及错误条件。'
+            '方法选择、必要先修或用法说明缺失而实质阻碍本节学习时，定位首次依赖处，解释当前正文为何不足及应补什么。'
+            '关键变化只给结果，导致读者不能复现或区分容易混淆的对象，应指出具体缺步及其影响。'
+            '不要求所有正确推导另列所有可能错法；认为易错支持确有缺口时，必须说明会混淆什么、当前讲解为何不足、补哪一句或哪个反例能解决。'
+            '只有实际提供的证明或演算缺步，才按推导完整性指出；未提供可选正式证明不算缺步。必要方法、条件或依据缺失仍按实际教学缺口指出。单纯风格偏好和可选拓展不构成失败；独立补充、就地入口及其语义对应按统一阅读组织规则核对。'
+            '必要条件、结论与直观解释留在可见主线；所有证明默认折叠、点击展开，包括首次完整内嵌的定理证明；补充易错、直觉应独立组织并就地链接，不能把避免重复解释成取消相应对象或入口。'
+            '只是再加一种类比、换排版或重说已有内容，在 reason 标明建议，不作为实质返修要求。'
+            '先查看实际内容，再判断是否没有适用的推导或自测；没有时可说明不适用，不强制返回对应行。'
+            '逐概念、定理、例题考虑媒体能否明确降低理解难度；若遗漏有明确收益的动画，应指出具体段落或步骤、难跟随的关系、'
+            '需要怎样的可见变化以及比现有讲解更易理解之处，在现有 reason 中提出补申请要求。'
+            '查看 author_media 中是否已有相应请求，不以缺内部绑定、没有图数配额、个人审美或未制作的成品判失败。'
+            '已申请只证明有制作计划，不能宣称成品效果已通过；实际效果由后续现有媒体审核检查。'
+            'repair_context.previous_tickets 包含此前正文或媒体审阅指出的正文问题；对照当前完整正文逐一确认是否已修复，'
+            '当前仍存在的问题分别判 fail，已解决的说明实际依据，无法确认用 unknown；不能把旧版原句当当前错误重复要求改写。'
+            '确认修复实际提供的证明或演算中的缺步时，要找到新增的推导链；只补法则名不算解决。旧工单若只是强迫添加可选正式证明，不继续强求，说明当前必要方法和条件是否已讲清。'
+            '审核严格程度不随剩余返修次数改变；返修耗尽由程序保留问题继续交付，不能据此把 fail/unknown 改为 pass。'
+            '判 fail 时在 reason 写清位置、错误原句或公式、原因、应如何修改；缺步骤时指出应补位置及所缺步骤。'
+            '多个独立问题分别写清，不能用一句笼统判词掩盖；非必要改进标为建议，不作为 fail。'
+            '宿主没有做数学或评分验证，请独立判断；不能因机器未建模或未提供引用而判 fail。'
+            '判断实质问题确需额外原文或画面而当前材料不足时用 unknown，说明具体限制；不能仅因没有来源ID或摘录判无法审核。'
+            '无法判断用 unknown，如实说明原因，不改正文，不把不确定改成 pass。')
+    else:
+        task = ('你是教材内容作者。返回完整 JSON 对象：content 是对象，content.body_markdown 保存连贯的阅读正文，'
+            '其余教学内容也放在 content 内，例如 explainables、annotations、examples、learning_checks、concepts。'
+            '正文先讲清主要内容并在概念首次出现处给出名称与核心含义的小块；细解释放 explainables，易错和直觉分别放 annotations，正文相应位置用短链接打开；复用冻结目录概念时写 CONCEPT 标记。'
+            '按实际难点提供独立补充和就地链接，不为凑数量拆卡，也不把冻结目录的一句定义当成本节必要讲解的替代品。'
+            '用现有字段承载讲解：explainables.what/markdown 说清对象、符号和含义，why 说明眼前用途；'
+            'annotations.kind 用 note（说明）、derive（补充推导）、pitfall（易错）、intuition（直觉），这些是用途而非每节必齐的栏目。'
+            'examples.approach 说明选法理由，steps.markdown/basis 展示变化及合法依据，key_points 写解后可迁移的回顾，pitfalls 用短提示链接 annotations 中对应的独立易错说明，不复制详情。'
+            '首次依赖所必需的先修在正文就地接上；补充回顾可复用 prerequisite_recaps 或解释，主线必要的方法仍在正文中连续可读，所提供的证明和完整例题保留并默认折叠。'
+            '首次生成同时给出 media_requirements.requests 与 decisions，按理解任务决定媒体，'
+            '写作时逐概念、定理和例题检查抽象对象、空间关系、变量变化、变换过程、推导联系及易混情况能否从可视化获益。'
+            '有明确教学收益就提出需求，不必等文字讲不清；“文字足够”“都是公式”“没有必须动画的过程”不能单独作为不配媒体的理由。'
+            '一张图适合并置关系与边界对比；动画适合连续变化、逐步变换或对象如何对应，不限于物理运动或几何移动。'
+            '例题中的分配项来源、换元对应、变号、抵消、合并或前后关系若用动作更容易跟随，就应提出具体动画需求。'
+            '只把整行公式依次淡入不够；应显示项的对应和变化并保留依据，正文仍给完整推导。静态关系适合图片，过程追踪按收益选择动画。'
+            '例如正文涉及共轭时，可观察点与共轭点随虚部变化始终关于实轴对称；涉及复数加减时，可观察向量平移如何对应结果。'
+            '这些只是按实际内容选择的机会，不是指定必做项目；不得引入本节未准备的知识。'
+            '说明展示什么、让读者观察什么、具体帮助理解哪一点；没有明确收益或仅装饰/重复排字时可不配，并给具体理由，不设图数或动画数。'
+            '请求 kind 用 image 或 animation；动画在 animation 内说明 initial_state、steps、key_pauses、final_state。'
+            '位置用 placement 对象：target_pointer 指 content 内实际文字字段（如 /body_markdown），anchor_text 复制该字段中的唯一原句，position 用 after；'
+            '不编造哈希或字符偏移。示例仅说明可用的组织方式，按本节需要取舍；这些字段不构成额外结构审核。'
+            '若提供自测，优先沿示例使用现有 kind、statement、input_spec、scoring 和 answer，选择题用 kind=choice、选项 {id,label}，'
+            'accepted_inputs 填正确选项 ID；不自造无法执行的评分方法。开放解释题用 self_explanation 并由读者对照答案自评。'
+            '输出前在同一次生成内检查：读者能否理解含义、为何选此方法、必要先修是否接上、推导是否连续、'
+            '最易误解处是否解释、解后能带走什么方法、图或动画是否有理解收益；必要内容留正文，补充迁移为独立对象并检查短链接，不复制讲解；只输出已有内容结构，不新增自查报告。')
         if role == 'repair':
-            payload['tickets'] = [as_dict(t) for t in tickets]
-        return [{'role':'system','content':task+'\n'+common+'\n'+shared_rules},
-                {'role':'user','content':json.dumps(_cache_friendly_order(payload),ensure_ascii=False)}]
-    # Review/repair may carry SourceContext inside a richer request envelope.
-    source=context.get('source_context',context)
-    if (not reviews_frozen() and source.get('learner_profile')
-            and content_digest(source['learner_profile'])!=policy.learner_profile_digest):
-        raise ContractError('prompt learner profile differs from frozen policy')
-    task = REVIEW_TASK if role == 'reviewer' else load_prompt_asset('content/'+role+'.md').text
-    if role == 'repair':
-        task += '\n' + REPAIR_RESPONSE_RULES
-    system=task+'\n'+full_rules+'\n'+shared_rules+'\n'+prompt_rules(policy,role)
-    payload={'role_task':role,'reader_presentation_example':reader_presentation_example(),'frozen_context':context,'policy_digest':policy.digest,
-        'learner_profile':policy.learner_profile,
-        'learning_check_examples':learning_check_examples(),
-        'math_contract':describe_math_contract(),
-        'math_schema_example':math_schema_example(),
-        'math_representation_examples':math_representation_examples(),
-        'teaching_examples':[dict(kind=kind,requirement=req,bad=bad,good=good) for kind,(req,bad,good) in PEDAGOGY.items()]}
-    from .reader_references import reader_reference_contract, teaching_text_fields
-    payload['reader_reference_contract'] = reader_reference_contract()
-    system += '\n' + payload['reader_reference_contract']['rules']
-    if isinstance(context.get('content'), dict):
-        payload['reader_text_fields'] = teaching_text_fields(context['content'])
-    if 'source_text' in source:
-        from .exercise_regions import numbered_source_lines
-        payload['source_lines'] = numbered_source_lines(source['source_text'])
-        source['source_text'] = {'$source_lines': '/source_lines', 'join': ''}
+            task += ('以 frozen_context.content 为底稿，仅修复 repair_tickets 与 previous_rejection 的明确问题及必要关联，'
+                '保留未涉及的正确直觉、误区、关键点、链接和媒体；补新讲解时自行与上一稿比较。'
+                '其余内容保持；输出前自行逐项对比上一版，确认问题已改好且没有无关改动，'
+                '不另交核查报告。返回完整 content。frozen_context.author_media 是上一版媒体需求；'
+                'animation_requirement_example 只供参考教学写法，不是新工单；不得照搬示例ID、题目或无关媒体，也不能为模仿示例改写无关正确内容。'
+                '工单明确要求补媒体或修正受正文改动影响的需求时，同次返回 media_requirements，保留原请求的 request_key、顺序和未涉及内容，'
+                '新请求追加在末尾。未涉及媒体时省略 media_requirements，由宿主沿用；不能删图或改成 none 来消除问题。')
+            task += '\n' + REPAIR_RESPONSE_RULES
+    payload = {'role_task':role, 'reader_presentation_example':reader_presentation_example(), 'frozen_context':context,
+               'learner_profile':policy.learner_profile}
+    if compacted:
         payload['input_context_notes'] = CONTEXT_NOTES
-    elif compacted:
-        payload['input_context_notes'] = CONTEXT_NOTES
+    if role in ('author', 'repair'):
+        payload['reader_reference_contract'] = {'rules':
+            '在正文需要理解支持的位置使用 [[EXPLAIN:解释ID|显示文字]]、[[NOTE:注释ID|显示文字]]、'
+            '[[EXAMPLE:例题ID|显示文字]]，对应 content.explainables/annotations/examples 中已有对象 id。'
+            '引用已有概念用 [[CONCEPT:目录中的真实ID|显示文字]]，ID 从 frozen_context 中 source_context.reference_catalog'
+            '（作者上下文直接为 reference_catalog）选取，concepts 可登记 {id,role}。'
+            '批注统一用 NOTE 标记，一个独立说明对应一个对象；在相关正文词句处给短链接，避免把多项补充混为大卡。引用前文性质、定理或定义时保留适用条件，教学显示使用准确名称，原编号保留在来源资料；'
+            '首次定理用独立 EXPLAIN 段完整内嵌其 theorem 对象，之后用 CONCEPT 原地复用完整讲解，不编造名称或无关目标。'
+            '只链接实际相关且存在的目标；没有合适目录条目时自行写解释并用 EXPLAIN，不编造目录ID。'
+            '路径相对于 content，数组用数字位置，如 /examples/0/steps/0/markdown。'
+            '链接和位置说明帮助阅读，不新增必引ID、精确绑定或覆盖数量的拒收规则。'}
     if role == 'author':
-        payload['output_json_schema'] = ContentAuthoringV1.model_json_schema(by_alias=True)
-        payload['output_schema_example'] = authoring_schema_example()
-    else:
-        payload['content_json_schema'] = LessonContentV4.model_json_schema(by_alias=True)
-        payload['content_schema_example'] = content_schema_example()
-        if role == 'repair':
-            payload['tickets'] = [as_dict(t) for t in tickets]
-            payload['output_contract'] = (context.get('output_contract')
-                or {'schema_version':'ContentAuthoringV1', 'instruction':'返回完整正文 content（LessonContentV4）；媒体由宿主沿用。'})
-    if role in ('author','repair'):
+        payload['output_schema_example'] = balanced_authoring_example()
+    if role in ('author', 'repair'):
+        payload['animation_requirement_example'] = balanced_animation_example()
         payload['theorem_index_example'] = theorem_index_example()
-        # Show layered math examples without expanding the full source and schema.
-        fields = [json.dumps(key)+': '+json.dumps(value,ensure_ascii=False,
-            indent=2 if key in ('math_schema_example','math_representation_examples') else None)
-            for key,value in payload.items()]
-        payload_json = '{\n'+',\n'.join(fields)+'\n}'
-    else:
-        payload_json = json.dumps(payload,ensure_ascii=False)
-    messages=[{'role':'system','content':system},{'role':'user','content':payload_json}]
-    # Generation checks the same bound inside its durable journal so an oversized
-    # author/repair request receives outer-loop feedback before any API call.
-    if (not reviews_frozen() and role == 'reviewer'
-            and len(json.dumps(messages,ensure_ascii=False).encode())>MAX_REQUEST_BYTES):
-        raise ContractError(f'{role} request exceeds {MAX_REQUEST_BYTES} bytes; batch context without truncating evidence')
-    return messages
+    if role == 'repair':
+        payload['tickets'] = [as_dict(t) for t in tickets]
+    return [{'role':'system','content':task+'\n'+common+'\n'+shared_rules},
+            {'role':'user','content':json.dumps(_cache_friendly_order(payload),ensure_ascii=False)}]

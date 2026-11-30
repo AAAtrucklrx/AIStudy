@@ -4,7 +4,7 @@ import subprocess
 from pathlib import Path
 import pytest
 from aiforstudy.blocks.content.content_contracts import parse_content
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from aiforstudy.blocks.content.reader_document import project_reader
 from aiforstudy.blocks.content.teaching_projection import compile_teaching_presentation
 from aiforstudy.blocks.render.layout import layout_from_reader_media
@@ -17,7 +17,7 @@ def test_generated_structured_examples_have_one_disclosure(explicit):
     if not explicit:
         for row in content['teaching_evidence']:
             row.pop('reader_role', None)
-    with review_mode("balanced"):
+    with review_override(True):
         content = parse_content(content).as_dict()
         reader = project_reader(content, {'entries': []}).as_dict()
     presentation = compile_teaching_presentation(content, reader)

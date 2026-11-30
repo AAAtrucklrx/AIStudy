@@ -132,8 +132,8 @@ def load_policy(workspace, profile, goal='deliver'):
     if profile not in profiles: raise ConfigError(f'执行配置缺档位 {profile!r}')
     values={key:value for key,value in cfg.items() if key in ExecutionPolicy.__dataclass_fields__}
     values.update(profiles[profile])
-    from ..core.review_mode import configured_review_mode
-    if configured_review_mode(workspace) == 'balanced':
+    from ..core.review_mode import review_enabled
+    if review_enabled(workspace):
         values['content_repair_rounds_per_object'] = 2
     return ExecutionPolicy(**values,policy_source=str(workspace.config/'execution.json'))
 

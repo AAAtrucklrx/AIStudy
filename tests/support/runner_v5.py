@@ -21,36 +21,20 @@ class TeachingTransport(ScriptedTransport):
         self.fail_protocol=fail_protocol; self.repaired=False
         self.author_calls=0; self.review_calls=0; self.patch_calls=0; self.content_repairs=0
         self.repair_bodies=[]
-        self.intent_review_calls=0; self.intent_reviewer=IntentReviewer()
 
     def _answer(self, system, user):
         raw=json.loads(user)
         data=expand_prompt_material(raw,raw)
-        if data.get('role_task') == 'source_inventory':
-            text=data['source_text']
-            obligations=[{k:v for k,v in row.items() if k in ('id','kind','level','concept_id','conditions','conclusion','source_excerpt')} for row in data['structural_obligations']]
-            if not obligations:
-                obligations=[{'id':'NEW-convention','kind':'convention','level':'core','concept_id':'',
-                    'conditions':['n 是非负整数'],'conclusion':'n 可以取零','source_excerpt':text}]
-            return json.dumps({'schema_version':'SourceInventoryV1',**data['source_identity'],
-                'obligations':obligations,'coverage':[{'block_id':b['id'],
-                    'obligation_ids':[o['id'] for o in obligations],
-                    'reason':'本节只规定 n 为含零的非负整数，本段完整给出该约定。'} for b in data['source_blocks']],
-                'unresolved':[]},ensure_ascii=False)
         task=data.get('role_task'); frozen=data.get('frozen_context',{})
-        if task == 'author_media_intent_review':
-            response=self.intent_reviewer.chat_json([{'role':'user','content':user}],
-                tag='author-media-intent:offline')
-            self.intent_review_calls+=1
-            return json.dumps(response['data'],ensure_ascii=False)
         if task == 'author':
             self.author_calls+=1
             c,_=teaching_case();c.update(book_id=frozen['book_id'],unit_id=frozen['unit_id'])
             c['body_markdown']=frozen['source_text']
-            obligation=frozen['source_obligations'][0]
-            c['teaching_plan']['claims'][0].update(kind=obligation['kind'],
-                conditions=obligation['conditions'],conclusion=obligation['conclusion'],
-                source_refs=[{'kind':'textbook','obligation_id':obligation['id'],'quote':obligation['source_excerpt']}])
+            if frozen['source_obligations']:
+                obligation=frozen['source_obligations'][0]
+                c['teaching_plan']['claims'][0].update(kind=obligation['kind'],
+                    conditions=obligation['conditions'],conclusion=obligation['conclusion'],
+                    source_refs=[{'kind':'textbook','obligation_id':obligation['id'],'quote':obligation['source_excerpt']}])
             if self.reject_first: c['body_markdown']='n 表示正整数，不含零。'
             return json.dumps(authoring(c),ensure_ascii=False)
         if task == 'repair':
@@ -67,19 +51,10 @@ class TeachingTransport(ScriptedTransport):
             if self.fail_protocol:
                 self.fail_protocol=False
                 return json.dumps({'accepted':True})
-            rows=[]
-            for item in frozen['criteria']:
-                refs=[]
-                for kind in item['required_evidence_kinds']:
-                    eid,ev=next((eid,ev) for eid,ev in frozen['evidence_catalog'].items()
-                        if ev['kind']==kind and item['subject_id'] in ev['subject_ids'])
-                    refs.append({'evidence_id':eid,'quote':ev['text']})
-                bad=self.reject_first and (not self.repaired or self.refuse_repair) and item['rule_id']=='SOURCE-FIDELITY'
-                rows.append({'criterion_id':item['criterion_id'],'version':item['version'],
-                    'status':'fail' if bad else 'pass',
-                    'reason':'正文将非负改为正，需恢复含零条件。' if bad else '固定约定的条件、零的边界和对应读者证据一致。',
-                    'evidence_refs':refs})
-            return json.dumps({'verdicts':rows},ensure_ascii=False)
+            bad = self.reject_first and (not self.repaired or self.refuse_repair)
+            return json.dumps({'verdicts': [{'status': 'fail' if bad else 'pass',
+                'reason': '正文将非负改为正，需恢复含零条件。' if bad else '约定保留了零的边界。'}]},
+                ensure_ascii=False)
         if 'candidates' in data:
             decisions=[]
             for target in data['candidates']:

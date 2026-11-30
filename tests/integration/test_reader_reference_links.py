@@ -12,7 +12,7 @@ from aiforstudy.blocks.content.reader_document import project_reader
 from aiforstudy.blocks.render.diagnostics import build_reader_snapshot
 from aiforstudy.core.digest import digest_of
 from aiforstudy.core.jsonio import write_json_atomic
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from support.reader_site import write_reader_fixture
 from test_content_v4_reader_contract import candidate, catalog
 from contracts.test_diagnostic_preview_boundary import run_fixture
@@ -30,14 +30,14 @@ def linked_content():
     return content
 
 
-@pytest.mark.parametrize('mode', ['full', 'balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 @pytest.mark.parametrize('title,label', [('交叉项','直觉·交叉项'),('','直觉'),(None,'直觉')])
 def test_note_default_category_label_and_explicit_label_keep_the_same_target(mode, title, label):
     content=linked_content()
     content['annotations'][0].update(kind='intuition',title=title)
     if title is None: content['annotations'][0].pop('title')
     content['body_markdown']='前[[NOTE:N]]后[[NOTE:N|作者入口]]末'
-    with review_mode(mode):
+    with review_override(mode):
         doc=project_reader(content,catalog()).as_dict()
     body=next(b for b in doc['blocks'] if b['json_pointer']=='/body_markdown')
     target=next(b for b in doc['blocks'] if b['json_pointer']=='/annotations/0/markdown')
@@ -50,7 +50,7 @@ def test_note_default_category_label_and_explicit_label_keep_the_same_target(mod
     assert target['raw_text']=='作者提醒：不要同时改变实部符号。'
 
 
-@pytest.mark.parametrize('mode', ['balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 @pytest.mark.parametrize('location', ['body', 'explanation'])
 def test_explicit_concept_link_supplies_its_target_without_concepts_list(mode, location):
     content=linked_content(); content['concepts']=[]
@@ -58,7 +58,7 @@ def test_explicit_concept_link_supplies_its_target_without_concepts_list(mode, l
         content['body_markdown']='[[EXPLAIN:F|看解释]]'
         content['explainables'][0]['markdown'] += '这里使用[[CONCEPT:C|共轭复数]]。'
     before=deepcopy(content)
-    with review_mode(mode):
+    with review_override(mode):
         document=project_reader(content,catalog()).as_dict()
     links={target for block in document['blocks'] for target in re.findall(r'\]\(#(reader-[a-f0-9]{20})\)', block['markdown'])}
     anchors={block['anchor'] for block in document['blocks']}
@@ -69,11 +69,11 @@ def test_explicit_concept_link_supplies_its_target_without_concepts_list(mode, l
     assert any('作者解释：' in b['raw_text'] for b in document['blocks'])
 
 
-@pytest.mark.parametrize('mode', ['balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 def test_unknown_concept_or_plain_term_does_not_create_requirement(mode):
     content=linked_content();content['concepts']=[]
     content['body_markdown']='共轭复数是普通正文。保留[[CONCEPT:unknown|尚无资料的概念]]。'
-    with review_mode(mode):
+    with review_override(mode):
         document=project_reader(content,catalog()).as_dict()
     assert not [b for b in document['blocks'] if b['group']=='references']
     body=next(b for b in document['blocks'] if b['json_pointer']=='/body_markdown')
@@ -81,11 +81,11 @@ def test_unknown_concept_or_plain_term_does_not_create_requirement(mode):
     assert '尚无资料的概念' in body['visible_text']
 
 
-@pytest.mark.parametrize('mode', ['full', 'balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 def test_offline_page_expands_explicit_concept_note_explanation_and_example(tmp_path, mode):
     content=linked_content()
     if mode == 'full':
-        with review_mode(mode):
+        with review_override(mode):
             write_reader_fixture([content],catalog(),tmp_path/'reader')
         output=tmp_path/'reader'
     else:
@@ -97,7 +97,7 @@ def test_offline_page_expands_explicit_concept_note_explanation_and_example(tmp_
         write_json_atomic(run/'work/products/text_audit/U.json',{'payload':{
             'content_hash':digest_of(content),
             'review_outcome':{'status':'unverified','reasons':[]}}})
-        with review_mode(mode):
+        with review_override(mode):
             report=build_reader_snapshot(run,unit_ids=['U'],out_dir=tmp_path/'reader')
         output=Path(report['output_dir'])
     script=Path(__file__).resolve().parents[1]/'ui/reader_reference_links.cjs'
@@ -107,12 +107,12 @@ def test_offline_page_expands_explicit_concept_note_explanation_and_example(tmp_
     assert checks['links']==4 and checks['opened']==3 and checks['author_explanation']
 
 
-@pytest.mark.parametrize('mode', ['balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 def test_offline_unscored_question_keeps_answer_and_explains_manual_check(tmp_path, mode):
     content=linked_content()
     content['learning_checks']=[{'id':'Q','statement':'$2+3i$ 的共轭是什么？',
         'answer':'$2-3i$：实部不变，虚部变号。'}]
-    with review_mode(mode):
+    with review_override(mode):
         write_reader_fixture([content],catalog(),tmp_path/'reader')
     script=Path(__file__).resolve().parents[1]/'ui/reader_reference_links.cjs'
     result=subprocess.run([shutil.which('node'),str(script),str(tmp_path/'reader'),'unscored'],
@@ -121,7 +121,7 @@ def test_offline_unscored_question_keeps_answer_and_explains_manual_check(tmp_pa
     assert json.loads(result.stdout)['unscored_answer_visible']
 
 
-@pytest.mark.parametrize('mode', ['balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 def test_offline_supported_question_still_grades_without_manual_only_notice(tmp_path, mode):
     from test_learning_checks import check_fixture
     first=check_fixture('boolean');second=deepcopy(first)
@@ -132,7 +132,7 @@ def test_offline_supported_question_still_grades_without_manual_only_notice(tmp_
     for case in second['test_cases']:
         if type(case['input']) is bool: case['input']=not case['input']
     content=linked_content();content['learning_checks']=[first,second]
-    with review_mode(mode):
+    with review_override(mode):
         write_reader_fixture([content],catalog(),tmp_path/'reader')
     script=Path(__file__).resolve().parents[1]/'ui/reader_reference_links.cjs'
     result=subprocess.run([shutil.which('node'),str(script),str(tmp_path/'reader'),'scored'],
@@ -141,7 +141,7 @@ def test_offline_supported_question_still_grades_without_manual_only_notice(tmp_
     assert json.loads(result.stdout)=={'automatic_scoring':'correct','questions':2}
 
 
-@pytest.mark.parametrize('mode', ['balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 @pytest.mark.parametrize('variant', ['feedback', 'no_feedback', 'one_runtime'])
 def test_duplicate_question_ids_keep_separate_manual_answers(tmp_path, mode, variant):
     from test_learning_checks import check_fixture
@@ -157,7 +157,7 @@ def test_duplicate_question_ids_keep_separate_manual_answers(tmp_path, mode, var
         second['kind']='not_an_automatic_question'
     content=linked_content();content['learning_checks']=[first]
     raw={'content':content,'learning_checks':[second]};before=deepcopy(raw)
-    with review_mode(mode):
+    with review_override(mode):
         normalized=normalize_author_output(raw)['content']
         data=write_reader_fixture([normalized],catalog(),tmp_path/'reader')
     assert raw==before
@@ -171,13 +171,13 @@ def test_duplicate_question_ids_keep_separate_manual_answers(tmp_path, mode, var
     assert json.loads(result.stdout)['separate_manual_questions']==2
 
 
-@pytest.mark.parametrize('mode', ['balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 def test_duplicate_example_ids_do_not_remove_either_explanation(tmp_path, mode):
     content=linked_content();second=deepcopy(content['examples'][0])
     content['examples'][0].update(statement='第一例题题目。',conclusion='第一例题结论。')
     second.update(statement='第二例题题目。',conclusion='第二例题结论。')
     content['examples'].append(second)
-    with review_mode(mode):
+    with review_override(mode):
         write_reader_fixture([content],catalog(),tmp_path/'reader')
     script=Path(__file__).resolve().parents[1]/'ui/reader_reference_links.cjs'
     result=subprocess.run([shutil.which('node'),str(script),str(tmp_path/'reader'),'duplicate_examples'],

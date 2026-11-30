@@ -10,18 +10,18 @@ from aiforstudy.blocks.content.content_policy import load_content_policy
 from aiforstudy.blocks.content.json_only import normalize_author_output
 from aiforstudy.blocks.content.prompt import build_content_messages
 from aiforstudy.blocks.content.reader_document import project_reader
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from aiforstudy.pipeline import content_stages as stage, stage_io
 from support.content_case import teaching_case
 from test_balanced_content_review import Client
 from test_content_generation_v3 import context
 
 
-@pytest.mark.parametrize('mode', ['balanced', 'full', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 @pytest.mark.parametrize('role', ['author', 'repair', 'reviewer'])
 def test_all_actual_role_messages_share_reader_support_and_no_obsolete_exemption(mode, role):
     content, source = teaching_case()
-    with review_mode(mode):
+    with review_override(mode):
         messages = build_content_messages(role, {'source_context': source, 'content': content}, load_content_policy())
     system = messages[0]['content']
     for instruction in ('> **概念·', '独立可拖动浮窗', 'explainables', 'annotations',
@@ -39,7 +39,7 @@ def test_all_actual_role_messages_share_reader_support_and_no_obsolete_exemption
 
 def test_production_examples_keep_core_blocks_and_distinct_linked_support_objects():
     _, source = teaching_case()
-    with review_mode('balanced'):
+    with review_override(True):
         payload = json.loads(build_content_messages('author', source, load_content_policy())[1]['content'])
         for example in (payload['output_schema_example'], payload['animation_requirement_example']):
             content = normalize_author_output(example, source)['content']
@@ -70,7 +70,7 @@ def test_semantic_support_findings_use_the_existing_author_review_repair_review_
     client = Client([draft, {'verdicts': [{'status': 'fail', 'reason': reason}]}, fixed,
                      {'verdicts': [{'status': 'pass', 'reason': '离线替身：定义与条件保留，易错和直觉的内容及就地链接分别对应。'}]}])
     monkeypatch.setattr(stage_io, '_gateway_client', lambda *a, **k: (client, 'offline'))
-    with review_mode('balanced'):
+    with review_override(True):
         first = stage.lesson_stage(context(tmp_path))
         assert first.execution_state.value == 'succeeded'
         original = stage.load_content(context(tmp_path))[0]

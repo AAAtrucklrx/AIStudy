@@ -4,11 +4,11 @@ from copy import deepcopy
 import pytest
 
 from aiforstudy.blocks.content.reader_document import project_reader
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from test_content_v4_reader_contract import candidate, catalog
 
 
-@pytest.mark.parametrize('mode', ['full', 'balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 @pytest.mark.parametrize('marker,label', [
     ('[[ANNOTATION:N|展开 $\\bar z_2$]]', r'展开 $\bar z_2$'),
     ('[[ANNOTATION:N]]', '说明·批注'),
@@ -17,7 +17,7 @@ def test_annotation_alias_links_exact_existing_note_without_changing_content(mod
     content = candidate()
     content['body_markdown'] = '😀说明：' + marker + '。'
     before = deepcopy(content)
-    with review_mode(mode):
+    with review_override(mode):
         doc = project_reader(content, catalog())
     body = next(b for b in doc.blocks if b['json_pointer'] == '/body_markdown')
     note = next(b for b in doc.blocks if b['json_pointer'] == '/annotations/0/markdown')
@@ -29,11 +29,11 @@ def test_annotation_alias_links_exact_existing_note_without_changing_content(mod
     assert content == before
 
 
-@pytest.mark.parametrize('mode', ['full', 'balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 def test_unknown_annotation_alias_stays_literal_without_guessing_target(mode):
     content = candidate()
     content['body_markdown'] = '[[ANNOTATION:missing|不能猜目标]]'
-    with review_mode(mode):
+    with review_override(mode):
         doc = project_reader(content, catalog())
     body = next(b for b in doc.blocks if b['json_pointer'] == '/body_markdown')
     assert body['markdown'] == content['body_markdown']
@@ -43,7 +43,7 @@ def test_unknown_annotation_alias_stays_literal_without_guessing_target(mode):
 def test_unknown_annotation_alias_inside_catalog_stays_literal_in_full_mode():
     refs = catalog().as_dict()
     refs['entries'][0]['markdown'] = '说明[[ANNOTATION:missing|不能猜目标]]'
-    with review_mode('full'):
+    with review_override(True):
         doc = project_reader(candidate(), refs)
     block = next(b for b in doc.blocks if b['json_pointer'].endswith('/0/markdown') and b['group'] == 'references')
     assert block['markdown'] == refs['entries'][0]['markdown']

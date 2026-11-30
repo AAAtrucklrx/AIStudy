@@ -467,10 +467,10 @@ def check_browser_execution(root: Path, *, node: str | None,
                 return OfflineCheck("browser-execution", "failed", "交付目录含符号链接，无法限定只读资源范围")
             shutil.copytree(root, isolated)
             from ..blocks.render.display_policy import reader_display_policy
-            from ..core.review_mode import substantive_reviews_enabled
+            from ..core.review_mode import review_enabled
             display_policy=reader_display_policy()
-            if substantive_reviews_enabled():
-                display_policy={**display_policy,'review_mode':'balanced'}
+            if review_enabled():
+                display_policy={**display_policy,'review_enabled':True}
             process = subprocess.Popen([node, str(Path(__file__).with_name("browser_acceptance.cjs")),
                 str(browser), str(isolated), json.dumps(display_policy)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, start_new_session=True)

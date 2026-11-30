@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from aiforstudy.blocks.content.review import review_content
 from aiforstudy.blocks.media.media_planning import plan_media_requirements
 from aiforstudy.pipeline import content_stages as stage, stage_io
@@ -22,7 +22,7 @@ def test_quality_review_keeps_multiple_findings_without_ids_or_category_quotas()
         {'status': 'unknown', 'reason': '提供的教材片段在例4中断，无法确认原题范围。'},
     ]
     client = Client([{'verdicts': rows}])
-    with review_mode('balanced'):
+    with review_override(True):
         report = review_content(content, {}, source, (), None, client).as_dict()
     assert report['verdicts'] == rows
     assert report['blocking_issues'] == rows[:2]
@@ -34,7 +34,7 @@ def test_quality_review_keeps_multiple_findings_without_ids_or_category_quotas()
 def test_single_complete_quality_pass_needs_no_fixed_ids():
     content, source = teaching_case()
     answer = {'verdicts': [{'status': 'pass', 'reason': '已核对教材范围、条件和讲解，本节约定准确且没有遗漏；没有适用推导或自测。'}]}
-    with review_mode('balanced'):
+    with review_override(True):
         report = review_content(content, {}, source, (), None, Client([answer])).as_dict()
     assert report['decision'] == 'accepted'
     assert report['verdicts'] == answer['verdicts']
@@ -54,7 +54,7 @@ def test_complete_main_text_with_empty_support_arrays_accepts_model_pass():
         'annotations': [], 'explainables': [], 'examples': [], 'learning_checks': []}
     client = Client([{'verdicts': [{'status': 'pass',
         'reason': '离线替身：正文已有方法选择、逐步依据、具体反例与方法回顾，无需重复拆卡。'}]}])
-    with review_mode('balanced'):
+    with review_override(True):
         content = normalize_author_output(raw, source)['content']
         report = review_content(content, {}, source, (), None, client).as_dict()
     candidate = json.loads(client.calls[0][0][1]['content'])['frozen_context']['candidate_content']
@@ -103,7 +103,7 @@ def test_same_content_repair_can_add_animation_and_omission_preserves_old_reques
     client = Client([draft, {'verdicts': [{'status': 'fail', 'reason': reason}]}, fixed,
                      {'verdicts': [{'status': 'pass', 'reason': '已重读正文及媒体需求，当前问题已解决。'}]}])
     monkeypatch.setattr(stage_io, '_gateway_client', lambda *a, **k: (client, 'offline'))
-    with review_mode('balanced'):
+    with review_override(True):
         first = stage.lesson_stage(context(tmp_path))
         assert first.execution_state.value == 'succeeded', first.error
         first_content = stage.load_content(context(tmp_path))[0]
@@ -149,7 +149,7 @@ def test_partial_repair_replaces_current_findings_under_same_ticket(tmp_path, mo
                      {'body_markdown': '例1已补条件'}, {'verdicts': [second]},
                      {'body_markdown': '两例均补好'}, {'verdicts': [{'status': 'pass', 'reason': '两项原问题均已解决，全文质量符合要求。'}]}])
     monkeypatch.setattr(stage_io, '_gateway_client', lambda *a, **k: (client, 'offline'))
-    with review_mode('balanced'):
+    with review_override(True):
         stage.lesson_stage(context(tmp_path))
         audit = stage.text_audit_stage(context(tmp_path, 'text_audit'))
         assert len(audit.repair_requests) == 1
@@ -187,7 +187,7 @@ def test_replayed_media_repair_keeps_response_identity_without_another_call(tmp_
         {'verdicts': [{'status': 'fail', 'reason': '例题需要对应交叉项的动画，请补申请。'}]}, repaired])
     monkeypatch.setattr(stage_io, '_gateway_client', lambda *a, **k: (client, 'offline'))
     original_publish = stage._publish_revision
-    with review_mode('balanced'):
+    with review_override(True):
         stage.lesson_stage(context(tmp_path))
         audit = stage.text_audit_stage(context(tmp_path, 'text_audit'))
         ctx = context(tmp_path)

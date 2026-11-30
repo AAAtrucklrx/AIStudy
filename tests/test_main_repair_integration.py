@@ -6,7 +6,7 @@ import pytest
 
 from aiforstudy.core.jsonio import read_json, write_json_atomic
 from aiforstudy.core.digest import digest_file
-from aiforstudy.core.review_mode import current_review_mode, review_mode
+from aiforstudy.core.review_mode import review_enabled, review_override
 
 
 def test_default_balanced_runner_writes_current_media_and_reader(tmp_path, monkeypatch):
@@ -19,7 +19,7 @@ def test_default_balanced_runner_writes_current_media_and_reader(tmp_path, monke
     from support.runner_v5 import setup_book, _request, UNIT
     workspace = setup_book(tmp_path)
     configured = read_json(Path(__file__).resolve().parents[1]/'config/review_mode.json')
-    assert configured['mode'] == 'balanced'
+    assert configured['mode'] == True
     write_json_atomic(workspace.root/'config/review_mode.json', configured)
     calls = {'render':0, 'capture':0, 'modes':[]}
     monkeypatch.setattr(code_runtime, 'preflight_generated_code', lambda *a, **k: {'ok':True})
@@ -27,8 +27,8 @@ def test_default_balanced_runner_writes_current_media_and_reader(tmp_path, monke
     monkeypatch.setattr(media,'_animation_runtime_identity',lambda *a: {'environment':'offline-environment'})
     def render(program, *, context, out_dir, profile, **kwargs):
         calls['render'] += 1
-        calls['modes'].append(current_review_mode())
-        assert set(context) == {'schema_version','review_mode','request','approved_content','approved_models'}
+        calls['modes'].append(review_enabled())
+        assert set(context) == {'schema_version','review_enabled','request','approved_content','approved_models'}
         path = Path(out_dir)/'figure.png'; path.parent.mkdir(parents=True, exist_ok=True)
         Image.new('RGB',(640,360),'white').save(path)
         return {'status':'ok','source_dir':str(path.parent),'resources':[
@@ -46,7 +46,7 @@ def test_default_balanced_runner_writes_current_media_and_reader(tmp_path, monke
     transport = BalancedTransport(False)
     result, store = execute(build_engine(_request(),workspace,providers=Providers(llm=transport)))
     assert not result.failed_nodes and not result.blocked_nodes, result.as_dict()
-    assert calls == {'render':1,'capture':1,'modes':['balanced']}
+    assert calls == {'render':1,'capture':1,'modes':[True]}
     assert transport.roles.count('media_code_generation') == 1
     assert transport.roles.count('media_substantive_review') == 1
     media = read_json(store.work/'products/figures'/f'{UNIT}.json')['payload']
@@ -66,13 +66,13 @@ def test_default_balanced_runner_writes_current_media_and_reader(tmp_path, monke
     assert result.review_status != 'passed'
 
 
-@pytest.mark.parametrize('mode',['balanced','json_only','full'])
+@pytest.mark.parametrize('mode',[True,False])
 def test_interaction_failure_reaches_existing_coordinator_and_repair_prompt(tmp_path, monkeypatch, mode):
     from test_balanced_interaction_integrity import interaction_run
     from aiforstudy.pipeline.repair import RepairCoordinator, RepairBatch, RepairRouteV1, UnitRepairState
     from aiforstudy.pipeline.execution_control import ExecutionPolicy
     stages, ctx, run, content, client = interaction_run(tmp_path,monkeypatch,'empty')
-    with review_mode(mode):
+    with review_override(mode):
         failed = stages.interaction_stage(ctx)
         coordinator = RepairCoordinator(ExecutionPolicy())
         state = UnitRepairState('U')

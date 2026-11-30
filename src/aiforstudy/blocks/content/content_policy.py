@@ -9,7 +9,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from .content_contracts import ContentPolicy, ContentCheckReport, LessonContentV4, as_dict, content_digest, parse_content
+from .content_contracts import ContentPolicy, ContentCheckReport, LessonContentV4, as_dict, content_digest
 from .source_context import LearnerProfileV1, SourceContext, FrozenReferenceCatalog
 from .reader_document import project_reader
 from ...errors import ContractError
@@ -186,8 +186,7 @@ def _walk(value,path=''):
 
 def _prepare(c,s,p):
     if p.schema_version!='ContentPolicyV2': raise ContractError('production requires ContentPolicyV2')
-    parsed=parse_content(c)
-    if not isinstance(parsed,LessonContentV4): raise ContractError('production check requires LessonContentV4')
+    parsed = LessonContentV4.model_validate(c)
     source=SourceContext.model_validate(s)
     doc=project_reader(parsed,source.reference_catalog)
     return dict(c=parsed.as_dict(),s=source.as_dict(),p=p,doc=doc,
@@ -497,8 +496,7 @@ CHECKERS = {
 def _schema(st):
     # Keep an executable schema checker in the registry as well as preparatory
     # parsing: removing or replacing this executor cannot manufacture a receipt.
-    parsed=parse_content(st['c'])
-    if not isinstance(parsed,LessonContentV4): raise ContractError('production requires LessonContentV4')
+    parsed = LessonContentV4.model_validate(st['c'])
     project_reader(parsed,FrozenReferenceCatalog.model_validate(st['s']['reference_catalog']))
     return []
 

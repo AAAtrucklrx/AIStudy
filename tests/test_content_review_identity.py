@@ -4,7 +4,7 @@ import json
 import pytest
 
 from aiforstudy.core.jsonio import read_json, write_json_atomic
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from aiforstudy.pipeline import content_stages as stages, stage_io
 from aiforstudy.blocks.content import prompt
 from test_balanced_content_review import Client
@@ -22,7 +22,7 @@ def test_changed_review_identity_rechecks_without_reauthoring(tmp_path, monkeypa
     config = {'roles': {'text_judge': {'provider': 'offline', 'model': 'judge-A',
                                      'effort': 'low', 'base_url': 'http://127.0.0.1:1/a'}}}
     write_json_atomic(tmp_path / 'config/models.json', config)
-    with review_mode('balanced'):
+    with review_override(True):
         assert stages.lesson_stage(context(tmp_path)).execution_state.value == 'succeeded'
         assert stages.text_audit_stage(context(tmp_path, 'text_audit')).quality_state.value == 'accepted'
         history = {str(p): p.read_bytes() for p in
@@ -62,7 +62,7 @@ def test_review_unknown_replaces_old_pass_without_issuing_content_repair(tmp_pat
                         (author if role == 'lesson' else reviewer, 'offline'))
     config = {'roles': {'text_judge': {'model': 'A'}}}
     write_json_atomic(tmp_path / 'config/models.json', config)
-    with review_mode('balanced'):
+    with review_override(True):
         stages.lesson_stage(context(tmp_path))
         stages.text_audit_stage(context(tmp_path, 'text_audit'))
         config['roles']['text_judge']['model'] = 'B'

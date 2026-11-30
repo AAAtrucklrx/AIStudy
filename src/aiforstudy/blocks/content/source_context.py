@@ -2,8 +2,8 @@
 from __future__ import annotations
 import re
 from typing import Any, Literal
-from pydantic import Field, ConfigDict, model_validator
-from .content_contracts import StrictContentModel, SourceRefV1, content_digest, as_dict
+from pydantic import Field, model_validator
+from .content_contracts import StrictContentModel, SourceRefV1, content_digest
 from ...errors import ContractError
 from ...core.source_boundaries import MATERIAL_HEADING, TEACHING_BOUNDARY, source_material_spans
 
@@ -83,11 +83,8 @@ class SourceContext(StrictContentModel):
 
     @classmethod
     def model_validate(cls, obj, *args, **kwargs):
-        from ...core.review_mode import reviews_frozen
-        if reviews_frozen():
-            from .json_only import source_context_record
-            return source_context_record(obj)
-        return super().model_validate(obj, *args, **kwargs)
+        from .json_only import source_context_record
+        return source_context_record(obj)
 
     @property
     def digest(self):

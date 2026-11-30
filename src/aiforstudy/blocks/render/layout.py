@@ -8,7 +8,6 @@ import shutil
 import subprocess
 from ...core.digest import digest_file, digest_of
 from ...errors import ContractError
-from ...core.review_mode import reviews_frozen
 
 
 def _assets(workspace_root=None):
@@ -60,39 +59,24 @@ def usable_location_span(raw, span=None, anchor=None):
 
 
 def _resolve(reader_document, mounts, blocks):
-    fields={b['json_pointer']:b for b in reader_document['blocks']}; result=[]; seen=set(); counts=defaultdict(int)
+    fields={b['json_pointer']:b for b in reader_document['blocks']}; result=[]; counts=defaultdict(int)
     # Stable partition implements the approved media-then-goal ordering.
     for row in sorted(mounts,key=lambda m: m.get('source_kind')=='interaction'):
         field=fields.get(row.get('target_pointer'))
-        if reviews_frozen():
-            field=field or fields.get('/body_markdown') or next(iter(fields.values()),None)
-            if field is None: continue
-            pointer=field['json_pointer'];raw=field['raw_text']
-            available=[b for b in blocks if b['target_pointer']==pointer]
-            if not available: continue
-            old_span=row.get('requested_span_cp') if pointer==row.get('target_pointer') else None
-            span=usable_location_span(raw,old_span,row.get('anchor_text'))
-            if not any(b['source_start_cp']<span[1] and b['source_end_cp']>span[0] for b in available):
-                span=[0,len(raw)]
-            row={**row,'target_pointer':pointer,'unit_id':reader_document['unit_id'],
-                 'owner_id':field['owner_id'],'field_hash':digest_of(raw),
-                 'requested_span_cp':span,'anchor_text':raw[span[0]:span[1]],
-                 'edge':'before' if row.get('edge')=='before' else 'after'}
-        if field is None: _fail(row,'target is not a registered reader field')
-        raw=field['raw_text'];field_hash=digest_of(raw);span=row.get('requested_span_cp')
-        if not reviews_frozen():
-            if field.get('raw_source') or field.get('group') == 'exercise_regions':
-                _fail(row,'read-only source material cannot host media or interaction mounts')
-            raw=field['raw_text']; field_hash=digest_of(raw)
-            if row.get('unit_id')!=reader_document['unit_id'] or row.get('owner_id')!=field['owner_id']: _fail(row,'unit/owner mismatch')
-            if row.get('source_kind') not in ('media','interaction') or not row.get('source_id') or not row.get('source_hash'): _fail(row,'source identity missing')
-            if row['source_id'] in seen: _fail(row,'source_id is claimed more than once')
-            seen.add(row['source_id'])
-            if row.get('field_hash')!=field_hash: _fail(row,'field_hash is stale')
-            span=row.get('requested_span_cp')
-            if not isinstance(span,list) or len(span)!=2 or any(type(n)!=int for n in span) or not 0<=span[0]<span[1]<=len(raw): _fail(row,'requested_span_cp required; ambiguous anchor needs exact occurrence/span')
-            if row.get('anchor_text')!=raw[span[0]:span[1]]: _fail(row,'anchor_text/span mismatch')
-            if row.get('edge') not in ('before','after'): _fail(row,'edge must be before/after')
+        field=field or fields.get('/body_markdown') or next(iter(fields.values()),None)
+        if field is None: continue
+        pointer=field['json_pointer'];raw=field['raw_text']
+        available=[b for b in blocks if b['target_pointer']==pointer]
+        if not available: continue
+        old_span=row.get('requested_span_cp') if pointer==row.get('target_pointer') else None
+        span=usable_location_span(raw,old_span,row.get('anchor_text'))
+        if not any(b['source_start_cp']<span[1] and b['source_end_cp']>span[0] for b in available):
+            span=[0,len(raw)]
+        row={**row,'target_pointer':pointer,'unit_id':reader_document['unit_id'],
+             'owner_id':field['owner_id'],'field_hash':digest_of(raw),
+             'requested_span_cp':span,'anchor_text':raw[span[0]:span[1]],
+             'edge':'before' if row.get('edge')=='before' else 'after'}
+        span=row['requested_span_cp']
         candidates=[b for b in blocks if b['target_pointer']==row['target_pointer'] and b['source_start_cp']<span[1] and b['source_end_cp']>span[0]]
         if not candidates: _fail(row,'anchor has no visible syntax block')
         block=candidates[0] if row['edge']=='before' else candidates[-1]
@@ -102,8 +86,6 @@ def _resolve(reader_document, mounts, blocks):
         result.append({'schema_version':'ReaderMountV1',**identity,'mount_id':ident,'anchor_id':row.get('anchor_id') or ident,
             'resolved_block_id':block['block_id'],'order_at_anchor':order,
             'resolution_reason':'complete_top_level_block' if len(candidates)==1 else 'span_crosses_complete_blocks'})
-    ids=[m['mount_id'] for m in result]; anchors=[m['anchor_id'] for m in result]
-    if not reviews_frozen() and (len(ids)!=len(set(ids)) or len(anchors)!=len(set(anchors))): _fail(result[-1],'duplicate mount/anchor identity')
     return result
 
 

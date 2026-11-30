@@ -7,7 +7,7 @@ import pytest
 
 from aiforstudy.core.digest import digest_file, digest_of
 from aiforstudy.core.jsonio import read_json, write_json_atomic
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from aiforstudy.errors import Cancelled, ContractError
 from aiforstudy.pipeline.graph import Node
 from aiforstudy.pipeline.media_stages import render_stage
@@ -61,7 +61,7 @@ def _context(tmp_path, monkeypatch, *, units=('U', 'V'), status='known_error'):
         checked.append(Path(path))
         return offline.OfflineCheck('browser-execution','blocked','offline fixture: '+Path(path).name,{})
     monkeypatch.setattr(offline, 'check_browser_execution', check)
-    with review_mode('balanced'):
+    with review_override(True):
         for chapter in dict.fromkeys('CH01' if unit=='U' else 'CH02' for unit in units):
             ctx.node=Node('render:'+chapter,'render',chapter)
             result=render_stage(ctx)
@@ -78,7 +78,7 @@ def _data(out):
 def test_cross_chapter_delivery_preserves_animation_theorems_and_single_formatted_material(tmp_path, monkeypatch):
     ctx,run,video_root,checked=_context(tmp_path,monkeypatch)
     chapters={str(p):digest_file(p) for c in ('CH01','CH02') for p in (run/'work/legacy/render'/c).rglob('*') if p.is_file()}
-    with review_mode('balanced'):
+    with review_override(True):
         result=delivery_stage(ctx)
     payload=read_json(result.outputs[0].path)['payload']
     book=run/'work/legacy/render/book'
@@ -115,7 +115,7 @@ def test_cross_chapter_delivery_preserves_animation_theorems_and_single_formatte
 
 def test_selected_plan_order_is_the_book_scope_order(tmp_path, monkeypatch):
     ctx,run,_,_=_context(tmp_path,monkeypatch,units=('V','U'))
-    with review_mode('balanced'):
+    with review_override(True):
         result=delivery_stage(ctx)
     assert result.execution_state.value=='succeeded'
     assert _data(run/'work/legacy/render/book')['scope']==['V','U']
@@ -124,7 +124,7 @@ def test_selected_plan_order_is_the_book_scope_order(tmp_path, monkeypatch):
 def test_one_chapter_keeps_its_existing_page_and_has_no_extra_render(tmp_path, monkeypatch):
     ctx,run,_,checked=_context(tmp_path,monkeypatch,units=('U',))
     before=list(checked)
-    with review_mode('balanced'):
+    with review_override(True):
         result=delivery_stage(ctx)
     payload=read_json(result.outputs[0].path)['payload']
     assert payload.get('entrypoint')==str(run/'work/legacy/render/CH01/index.html')
@@ -138,7 +138,7 @@ def test_book_failure_preserves_chapters_and_records_unfinished_entry(tmp_path,m
     def failed(*args,**kwargs):
         raise ContractError('全书输出测试失败')
     monkeypatch.setattr(diagnostics,'build_reader_snapshot',failed)
-    with review_mode('balanced'):
+    with review_override(True):
         result=delivery_stage(ctx)
     payload=read_json(result.outputs[0].path)['payload']
     assert result.execution_state.value=='succeeded'
@@ -156,20 +156,20 @@ def test_book_cancellation_is_not_downgraded_to_optional_failure(tmp_path,monkey
     def cancelled(*args,**kwargs):
         raise Cancelled('用户停止')
     monkeypatch.setattr(diagnostics,'build_reader_snapshot',cancelled)
-    with review_mode('balanced'), pytest.raises(Cancelled,match='用户停止'):
+    with review_override(True), pytest.raises(Cancelled,match='用户停止'):
         delivery_stage(ctx)
 
 
 def test_failed_rebuild_does_not_reuse_old_book_export_or_receipt(tmp_path,monkeypatch):
     ctx,run,_,_=_context(tmp_path,monkeypatch)
-    with review_mode('balanced'):
+    with review_override(True):
         first=delivery_stage(ctx)
     assert read_json(first.outputs[0].path)['payload']['book_reader']
     from aiforstudy.blocks.render import diagnostics
     def fail(*args,**kwargs):
         raise ContractError('当前重建失败')
     monkeypatch.setattr(diagnostics,'build_reader_snapshot',fail)
-    with review_mode('balanced'):
+    with review_override(True):
         result=delivery_stage(ctx)
     payload=read_json(result.outputs[0].path)['payload']
     assert payload['book_reader'] is None
@@ -181,7 +181,7 @@ def test_failed_rebuild_does_not_reuse_old_book_export_or_receipt(tmp_path,monke
 def test_json_only_book_keeps_audits_not_run_and_does_not_call_browser(tmp_path,monkeypatch):
     ctx,run,_,checked=_context(tmp_path,monkeypatch)
     before=list(checked)
-    with review_mode('json_only'):
+    with review_override(False):
         result=delivery_stage(ctx)
     payload=read_json(result.outputs[0].path)['payload']
     assert payload['entrypoint']==str(run/'work/legacy/render/book/index.html')

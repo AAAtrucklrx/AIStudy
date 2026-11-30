@@ -71,17 +71,6 @@ class NodeState:
     input_files: tuple = ()
     #: 那些文件的摘要（登记时算好；复用判断时重新读盘核对）
     input_digests: dict = field(default_factory=dict)
-    #: **证书相关**指纹：实现源码 + 运行请求 + 计划 + 原文快照（**不含上游产物**）。
-    #: 它在阶段跑完时记下，复用判断时**重新算一遍**比对。为什么不直接用
-    #: `inputs_digest`：那个值是"派发那一刻"连同当时的上游集合一起算的，
-    #: 批次失效重排会让上游在之后变化，于是**事后没有任何一种重算能等于登记值** ——
-    #: 证书就会永远失效（实测踩了整整一轮）。把"跟审核逻辑有关的输入"单独记一份，
-    #: 就与调度顺序无关了。
-    logic_digest: str = ""
-    #: 完整来源仍由 inputs_digest 记录；此额外证明只用于政策改变后的宿主重检。
-    candidate_generation_digest: str = ""
-    policy_identity: str = ""
-
     def as_dict(self) -> dict:
         return {"node_id": self.node_id, "stage": self.stage, "scope_key": self.scope_key,
                 "execution_state": self.execution_state.value,
@@ -91,10 +80,7 @@ class NodeState:
                 "usage_ref": self.usage_ref, "started_at": self.started_at,
                 "finished_at": self.finished_at,
                 "input_files": list(self.input_files),
-                "input_digests": dict(self.input_digests),
-                "logic_digest": self.logic_digest,
-                "candidate_generation_digest": self.candidate_generation_digest,
-                "policy_identity": self.policy_identity}
+                "input_digests": dict(self.input_digests)}
 
     @classmethod
     def from_dict(cls, payload: dict) -> "NodeState":
@@ -113,9 +99,6 @@ class NodeState:
                    usage_ref=str(payload.get("usage_ref") or ""),
                 input_files=tuple(str(x) for x in (payload.get("input_files") or ())),
                 input_digests=dict(payload.get("input_digests") or {}),
-                logic_digest=str(payload.get("logic_digest") or ""),
-                candidate_generation_digest=str(payload.get("candidate_generation_digest") or ""),
-                policy_identity=str(payload.get("policy_identity") or ""),
                    started_at=payload.get("started_at"),
                    finished_at=payload.get("finished_at"))
 

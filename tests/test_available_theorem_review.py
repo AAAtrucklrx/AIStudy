@@ -9,7 +9,7 @@ from aiforstudy.blocks.content.content_contracts import content_digest
 from aiforstudy.blocks.content.content_policy import load_content_policy
 from aiforstudy.blocks.content.reader_document import project_reader
 from aiforstudy.blocks.content.review import review_content
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from aiforstudy.pipeline import content_stages as stages
 from support.content_case import authoring, teaching_case
 from test_available_theorem_generation import EXPLANATION, _install_available
@@ -66,7 +66,7 @@ def test_actual_review_stage_reads_completed_material_once_and_replays_correctio
     _install_available(monkeypatch,available)
     client=Client([authoring(teaching_case()[0]), '{"verdicts":', verdicts()])
     monkeypatch.setattr(stages._t(),'_gateway_client',lambda *_a,**_k:(client,'offline'))
-    with review_mode('balanced'):
+    with review_override(True):
         assert stages.lesson_stage(ctx).execution_state.value=='succeeded'
         material[:]=[EXPLANATION,deepcopy(EXPLANATION)]  # Completed after author start; names need no duplicates.
         original=stages._frozen_context(ctx)
@@ -102,7 +102,7 @@ def test_full_review_content_sends_the_same_optional_material_without_mutating_s
     from test_rubric import ScopedReviewer
     content,source,_,criterion,_,_=review_case();before=deepcopy(source)
     client=ScopedReviewer()
-    with review_mode('full'):
+    with review_override(True):
         report=review_content(content,project_reader(content,source['reference_catalog']),
             source,[criterion],None,client,available_theorem_names=NAMES)
     assert report.decision=='accepted'
@@ -135,7 +135,7 @@ def prepare_repair(tmp_path,monkeypatch,material):
 
 @pytest.mark.parametrize('material', [[EXPLANATION], []])
 def test_repair_uses_its_draft_review_snapshot_even_when_empty_and_replays_after_interruption(tmp_path,monkeypatch,material):
-    with review_mode('balanced'):
+    with review_override(True):
         ctx,client,review_input=prepare_repair(tmp_path,monkeypatch,material)
         _install_available(monkeypatch,forbid_scan)
         publish=stages._publish_revision
@@ -164,7 +164,7 @@ def test_repair_uses_its_draft_review_snapshot_even_when_empty_and_replays_after
 
 @pytest.mark.parametrize('old_input', ['missing','another-draft','legacy'])
 def test_repair_without_a_matching_material_snapshot_reads_actual_prior_units_once(tmp_path,monkeypatch,old_input):
-    with review_mode('balanced'):
+    with review_override(True):
         ctx,client,review_input=prepare_repair(tmp_path,monkeypatch,[EXPLANATION])
         if old_input=='missing':
             review_input.unlink()
@@ -188,7 +188,7 @@ def test_old_review_identity_stays_evidence_and_current_review_uses_new_input(tm
     ctx=stage_context(tmp_path)
     client=Client([authoring(teaching_case()[0]),verdicts()])
     monkeypatch.setattr(stages._t(),'_gateway_client',lambda *_a,**_k:(client,'offline'))
-    with review_mode('balanced'):
+    with review_override(True):
         assert stages.lesson_stage(ctx).execution_state.value=='succeeded'
         content=stages.load_content(ctx)[0];h=content_digest(content)
         path=tmp_path/'work/products/content/U/review-journals'/(h.split(':')[-1]+'.input.json')
@@ -224,7 +224,7 @@ def test_old_repair_input_and_journal_replay_without_new_material(tmp_path,monke
     journal.with_suffix('.input.json').write_text(json.dumps(old))
     _install_available(monkeypatch,forbid_scan)
     client=Client([authoring(content)])
-    with review_mode('balanced'):
+    with review_override(True):
         stages._repair_content(ctx,content,source,policy,client,[],None)
         stages._repair_content(ctx,content,source,policy,client,[],None)
     assert len(client.calls)==1
@@ -236,7 +236,7 @@ def test_old_repair_input_and_journal_replay_without_new_material(tmp_path,monke
 
 @pytest.mark.parametrize('legacy_material', [[EXPLANATION], []])
 def test_new_repair_extracts_only_names_from_its_old_review_input(tmp_path,monkeypatch,legacy_material):
-    with review_mode('balanced'):
+    with review_override(True):
         ctx,client,review_input=prepare_repair(tmp_path,monkeypatch,[EXPLANATION])
         old=json.loads(review_input.read_text());old.pop('available_theorem_names',None)
         old['available_theorem_explanations']=legacy_material
@@ -265,7 +265,7 @@ def test_new_no_draft_round_takes_only_names_from_legacy_author_input(tmp_path,m
     _install_available(monkeypatch,forbid_scan)
     client=Client([authoring(teaching_case()[0])])
     monkeypatch.setattr(stages._t(),'_gateway_client',lambda *_a,**_k:(client,'offline'))
-    with review_mode('balanced'):
+    with review_override(True):
         result=stages.lesson_stage(ctx)
         assert result.execution_state.value=='succeeded',result.error
         old.write_text(json.dumps({'previous_rejection':None,'available_theorem_names':['后来的名称']}))

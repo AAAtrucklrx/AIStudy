@@ -1,7 +1,10 @@
 from copy import deepcopy
 import json
 
-from aiforstudy.core.review_mode import review_mode
+import pytest
+from aiforstudy.errors import ContractError
+
+from aiforstudy.core.review_mode import review_override
 from support.content_case import approved_inputs, author_media
 from test_media_plan_stage import ctx
 
@@ -17,9 +20,8 @@ def test_text_audit_does_not_judge_invalid_math_or_create_approval(tmp_path, mon
     content['math_models'] = [{'id': 'invalid', 'relations': 'not a valid model'}]
     monkeypatch.setattr(stage, 'load_content', lambda *_: (content, {}))
     monkeypatch.setattr(stage, '_frozen_context', lambda *_: source)
-    monkeypatch.setattr(stage, 'check_content', forbidden)
-    monkeypatch.setattr(stage, 'approve_content', forbidden)
-    with review_mode('json_only'):
+    monkeypatch.setattr(stage, '_balanced_text_audit', forbidden)
+    with review_override(False):
         result = stage.text_audit_stage(ctx(tmp_path, 'text_audit'))
     assert result.execution_state.value == 'succeeded', result.error
     assert result.quality_state.value == 'not_checked'
@@ -40,7 +42,7 @@ def test_stale_author_binding_and_known_error_do_not_block_media_chain(tmp_path,
     monkeypatch.setattr(stage, '_capabilities', lambda *_: {'kinds': [], 'code_generation':'GeneratedMediaCodeV1'})
     monkeypatch.setattr(stage, '_client', forbidden)
     monkeypatch.setattr(stage, '_content_not_passed', lambda *_: '正文未过审（known_error）')
-    with review_mode('json_only'):
+    with review_override(False):
         for name in ('media_plan', 'figures', 'audit', 'interaction'):
             result = getattr(stage, name + '_stage')(ctx(tmp_path, name))
             assert result.execution_state.value in ('succeeded', 'not_applicable'), (name, result.error)
@@ -64,7 +66,7 @@ def test_interaction_preserves_raw_parameters_without_publishing_invalid_models(
             self.calls+=1
             return {'data':deepcopy(raw)}
     client=Client()
-    with review_mode('json_only'):
+    with review_override(False):
         result=module.generate_assigned_models(content, assignments=[{'target_id':'G'}],
             client=client,unit_id='U',parse_dir=tmp_path,requirements_hash='source')
     assert client.calls==1
@@ -78,12 +80,9 @@ def test_interaction_preserves_raw_parameters_without_publishing_invalid_models(
     assert result['review_status']=='not_run'
 
 
-def test_publish_does_not_reject_legal_non_object_media_metadata(tmp_path):
-    from aiforstudy.pipeline.content_stages import _publish_revision, load_author_media
+def test_publish_rejects_non_object_media_metadata(tmp_path):
+    from aiforstudy.pipeline.content_stages import _publish_revision
     content, source, *_ = approved_inputs()
     context = ctx(tmp_path, 'lesson')
-    with review_mode('json_only'):
-        frozen, _, _ = _publish_revision(context, content, source, author_media=[])
-        record = load_author_media(context, frozen)
-    assert record['status'] == 'unverified'
-    assert record['requirements']['unreviewed_requirements'] == []
+    with review_override(False), pytest.raises(ContractError, match='requests'):
+        _publish_revision(context, content, source, author_media=[])

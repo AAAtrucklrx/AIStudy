@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from aiforstudy.pipeline.gateway_client import ModelCallFailed
 from test_balanced_media_review import CONTENT, PROGRAM, REQUEST, ROOT, Maker, Reviewer, verdict
 
@@ -78,7 +78,7 @@ def _truncated():
 def test_output_limit_gets_one_hinted_retry_inside_three_attempts(tmp_path, responses, calls, state):
     from aiforstudy.blocks.media.code_execution import execute_code
     maker, reviewer = Maker(responses), Reviewer([verdict('pass')])
-    with review_mode('balanced'):
+    with review_override(True):
         row = execute_code(REQUEST, content=CONTENT, approval={}, out_dir=tmp_path, client=maker,
                            reviewer=reviewer, workspace_root=ROOT)
     assert len(maker.calls) == calls
@@ -103,7 +103,7 @@ def doubt(action=''):
 def test_concrete_needs_review_gets_exactly_one_repair(tmp_path, responses, calls, outcome):
     from aiforstudy.blocks.media.code_execution import execute_code
     maker, reviewer = Maker(), Reviewer(responses)
-    with review_mode('balanced'):
+    with review_override(True):
         row = execute_code(REQUEST, content=CONTENT, approval={}, out_dir=tmp_path, client=maker,
                            reviewer=reviewer, workspace_root=ROOT)
     assert len(maker.calls) == calls == len(row['code_attempts'])

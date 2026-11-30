@@ -19,14 +19,17 @@ def test_legal_json_with_invalid_math_reaches_real_html_without_a_judge(tmp_path
         caps=read_json(workspace.root/'config/capabilities.json')
         caps['render_environment']['worker_dir']=str(root/'tools/manim_worker')
         write_json_atomic(workspace.root/'config/capabilities.json',caps)
-    write_json_atomic(workspace.root/'config/review_mode.json',{'mode':'json_only'})
+    write_json_atomic(workspace.root/'config/review_mode.json',{'review':False})
     class Transport(TeachingTransport):
         def _answer(self, system, user):
             data=json.loads(user)
             if data.get('role_task')=='media_code_generation':
-                return json.dumps({'backend':'matplotlib','request_id':data['request']['request_id'],
-                    'code':'import matplotlib.pyplot as plt\ndef build_figure(context):\n    fig, ax = plt.subplots()\n    ax.plot([0,1],[0,1])\n    return fig\n',
-                    'object_bindings':[], 'steps':[]})
+                return json.dumps({'backend': 'manim',
+                    'code': 'from manim import Dot, LEFT, Line, RIGHT, Scene\n'
+                    'class GeneratedScene(Scene):\n'
+                    '    def construct(self):\n'
+                    '        self.add(Line(2*LEFT, 2*RIGHT), Dot(LEFT), Dot(RIGHT))\n',
+                    'object_bindings': [], 'steps': []})
             assert data.get('role_task')=='author', 'no inventory or review model is allowed'
             self.author_calls+=1
             if invalid_first and self.author_calls==1:
@@ -47,8 +50,8 @@ def test_legal_json_with_invalid_math_reaches_real_html_without_a_judge(tmp_path
     assert '这是未经审核的正文' in data and '后文。' in data
     if with_media:
         reader=json.loads(data.split('window.__DATA__ = ',1)[1].rsplit(';',1)[0])
-        assert any('<svg' in row.get('svg','') and '<path' in row['svg']
-                   for row in reader['figures'].values()), 'real worker SVG must be embedded in the reader'
+        assert any(row.get('file', '').startswith('data:image/png;base64,')
+                   for row in reader['figures'].values()), 'real worker PNG must be embedded in the reader'
         assert '实际生成的测试配图' in data
     state=store.load_state()
     if not invalid_first:

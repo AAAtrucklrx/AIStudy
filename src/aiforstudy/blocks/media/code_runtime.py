@@ -11,7 +11,6 @@ from copy import deepcopy
 import json
 import math
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import tempfile
@@ -20,11 +19,10 @@ import uuid
 
 from ...core.digest import digest_file, digest_of, digest_text
 from ...errors import Cancelled, CapabilityError, ConfigError, ContractError
-from ..visual.manim_adapter import default_services, limits_for_profile, faststart_ok
+from ..visual.manim_adapter import default_services, limits_for_profile
 from ..visual.worker import environment_hash, file_resource, load_asset, probe_isolation, run_worker_job
-from .presentation_policy import MAX_ANIMATION_SECONDS
 from ...core.resource_files import local_resource_file
-from ...core.review_mode import reviews_frozen, current_review_mode
+from ...core.review_mode import review_enabled
 
 
 def _write_json(path, value):
@@ -39,8 +37,8 @@ def _validate_program(program, context):
     if 'schema_version' in context:
         from .media_context import GENERATION_INPUT_VERSION
         if (context['schema_version'] != GENERATION_INPUT_VERSION
-                or set(context) != {'schema_version','request','approved_content','approved_models','review_mode'}
-                or context.get('review_mode') != current_review_mode()
+                or set(context) != {'schema_version','request','approved_content','approved_models','review_enabled'}
+                or context.get('review_enabled') != review_enabled()
                 or not isinstance(context.get('approved_models'), list)
                 or not isinstance(context.get('approved_content'), dict)
                 or set(context['approved_content']) != {'section_outline','related_excerpts','referenced_entries'}):
@@ -48,16 +46,11 @@ def _validate_program(program, context):
     # The full approval receipt is checked by the caller. This boundary checks
     # the program against the frozen request without executing/importing source.
     program = validate_media_code(program, context.get("request"))
-    if reviews_frozen():
-        # Missing executable inputs are handled as ordinary worker errors.
-        if isinstance(program,dict):
-            program.setdefault('steps',[])
-            program.setdefault('object_bindings',[])
-            program.setdefault('backend','manim')
-        return program
-    for step in program["steps"]:
-        if any(token in step["step_id"] for token in ("\n", "\r", "-->")) or step["step_id"].startswith("NOTE"):
-            raise ContractError("step_id cannot contain a WebVTT control sequence")
+    # Missing executable inputs are handled as ordinary worker errors.
+    if isinstance(program,dict):
+        program.setdefault('steps',[])
+        program.setdefault('object_bindings',[])
+        program.setdefault('backend','manim')
     return program
 
 
@@ -83,11 +76,9 @@ def _image(path, *, allow_blank=False):
     with Image.open(path) as im:
         im.load()
         width, height = im.size
-        if width * height > 40_000_000 or (not reviews_frozen() and min(width, height) < 16):
+        if width * height > 40_000_000:
             raise ValueError("image dimensions are outside the display resource limits")
         variation = max(ImageStat.Stat(im.convert("RGB")).stddev)
-        if variation < .2 and not allow_blank and not reviews_frozen():
-            raise ValueError("rendered image is empty or uniformly blank")
         return {"width": width, "height": height, "variation": round(variation, 3)}
 
 
@@ -130,70 +121,29 @@ def _video(path, *, services, quality, narration=None, steps=None):
     if len(videos) != 1:
         raise ValueError('animation must contain exactly one video stream')
     stream = videos[0]
-    numerator, denominator = str(stream.get("r_frame_rate", "0/1")).split("/")
-    fps = float(numerator) / float(denominator)
-    if not reviews_frozen() and (stream.get("codec_name") != "h264" or stream.get("pix_fmt") != "yuv420p"
-            or stream.get("width") != quality["pixel_width"] or stream.get("height") != quality["pixel_height"]
-            or abs(fps - quality["frame_rate"]) > .001):
-        raise ValueError("encoded animation does not match the requested render profile")
     seconds = float(stream.get("duration") or info.get("format", {}).get("duration") or 0)
     count = int(stream.get("nb_read_frames") or 0)
     if not math.isfinite(seconds) or seconds <= 0 or count <= 0:
         raise ValueError("animation has no decodable frames")
-    from .narration import audio_stream_problems, MAX_NARRATED_SECONDS
+    from .narration import audio_stream_problems
     audio_errors = audio_stream_problems(audio_streams,video_seconds=seconds,narration=narration,steps=steps)
     if audio_errors:
         raise ValueError('; '.join(audio_errors))
     if narration and not audio_streams:
         raise ValueError('host narration was requested but encoded video has no voice track')
-    maximum = MAX_NARRATED_SECONDS if narration else MAX_ANIMATION_SECONDS
-    if not reviews_frozen() and seconds > maximum:
-        raise ValueError('animation exceeds its duration resource limit')
-    if not reviews_frozen() and abs(count / fps - seconds) > .002:
-        raise ValueError("encoded duration does not match decoded frame count")
     _run([services.ffmpeg, "-nostdin", "-v", "error", "-threads", "1", "-filter_threads", "1",
           "-i", str(path), "-map", "0:v:0", "-f", "null", "-"])
     if audio_streams:
         _run([services.ffmpeg,'-nostdin','-v','error','-i',str(path),'-map','0:a:0','-f','null','-'])
-    if not reviews_frozen() and not faststart_ok(path):
-        raise ValueError("animation is missing MP4 faststart metadata")
     return info, seconds, count
 
 
 def _steps(program, recorded, *, seconds, fps):
-    if reviews_frozen():
-        declared={step.get('step_id'):step for step in (program.get('steps') or []) if isinstance(step,dict)}
-        return [{**deepcopy(declared.get(step.get('step_id'),{})),**deepcopy(step),
-                 'caption':declared.get(step.get('step_id'),{}).get('caption',''),
-                 'evidence_moments':[],'checkpoints':[],'keyframes':[]}
-                for step in (recorded or []) if isinstance(step,dict)]
-    if not isinstance(recorded, list) or len(recorded) != len(program["steps"]):
-        raise ValueError("media_step did not record every declared step")
-    steps = []
-    last = 0.0
-    for declared, actual in zip(program["steps"], recorded):
-        if not isinstance(actual, dict) or actual.get("step_id") != declared["step_id"]:
-            raise ValueError("media_step order/identity differs from the declared program")
-        start, end = actual.get("start"), actual.get("end")
-        if (type(start) not in (int, float) or type(end) not in (int, float)
-                or not math.isfinite(start) or not math.isfinite(end) or end <= start
-                or abs(start - last) > .002 or end > seconds + .002):
-            raise ValueError("media_step intervals must cover the decoded video in order")
-        if any(abs(at * fps - round(at * fps)) > .02 for at in (start, end)):
-            raise ValueError("media_step clock does not align with actual encoded frames")
-        # WebVTT and the ffmpeg seek receipts use milliseconds. Keep one common
-        # resolution so a frame at floor(0.733333s) is still inside its step;
-        # the unquantized renderer clock remains in the worker receipt above.
-        start, end = (math.floor((at + 1e-9) * 1000) / 1000 for at in (start, end))
-        middle = round((start + end) / 2, 6)
-        moments = [{"phase": "before", "at": start}, {"phase": "observe", "at": middle},
-                   {"phase": "after", "at": end}]
-        steps.append({**deepcopy(declared), "kind": "change", "start": start, "end": end,
-                      "evidence_moments": moments, "checkpoints": [], "keyframes": []})
-        last = end
-    if not steps or abs(last - seconds) > .002:
-        raise ValueError("media_step total time differs from independently decoded video")
-    return steps
+    declared={step.get('step_id'):step for step in (program.get('steps') or []) if isinstance(step,dict)}
+    return [{**deepcopy(declared.get(step.get('step_id'),{})),**deepcopy(step),
+             'caption':declared.get(step.get('step_id'),{}).get('caption',''),
+             'evidence_moments':[],'checkpoints':[],'keyframes':[]}
+            for step in (recorded or []) if isinstance(step,dict)]
 
 
 def _stamp(value):
@@ -231,8 +181,6 @@ def _animation_resources(program, staging, output, summary, services, quality, t
             resources.append(resource)
             step["keyframes"].append({"relative_path": relative, "sha256": resource["sha256"]})
             frame_reports.append({"relative_path": relative, "at_seconds": at, **dimensions})
-    if not reviews_frozen() and (not frame_reports or max(frame["variation"] for frame in frame_reports) < .2):
-        raise ValueError("all decoded evidence frames are empty or uniformly blank")
     poster_time = max(frame_reports, key=lambda row: row["variation"])["at_seconds"] if frame_reports else 0
     _frame(video, output / "poster.png", poster_time, services.ffmpeg)
     resources.append(file_resource(output / "poster.png", kind="poster"))
@@ -240,9 +188,7 @@ def _animation_resources(program, staging, output, summary, services, quality, t
     transcript = []
     for step in steps:
         caption = str(step.get("display_markdown") or step.get("caption",''))
-        if reviews_frozen(): caption=caption.replace('-->','→').replace('\n\n','\n')
-        if not reviews_frozen() and ("-->" in caption or "\n\n" in caption):
-            raise ValueError("step caption cannot contain a WebVTT separator")
+        caption=caption.replace('-->','→').replace('\n\n','\n')
         from ...checks.offline import webvtt_cue_text
         vtt.extend([step["step_id"], f"{_stamp(step['start'])} --> {_stamp(step['end'])}",
                     webvtt_cue_text(caption), ""])
@@ -262,9 +208,8 @@ def _animation_resources(program, staging, output, summary, services, quality, t
     technical.update(ffmpeg_decode_ok=True, duration_ok=True, size_ok=True, video_info=info,
                      decoded_frames=count, frame_checks={"status": "pass", "frames": frame_reports},
                      timing_source="Manim renderer.time; host verified against decoded frame count")
-    if reviews_frozen():
-        technical.update(duration_ok=None,size_ok=None,frame_checks={'status':'not_run','frames':[]},
-                         timing_source='Manim renderer.time; timeline review frozen',review_status='not_run')
+    technical.update(duration_ok=None,size_ok=None,frame_checks={'status':'not_run','frames':[]},
+                     timing_source='Manim renderer.time; timeline review frozen',review_status='not_run')
     return resources, steps
 
 
@@ -275,10 +220,6 @@ def _verified_isolation(isolation):
 
 def render_generated_code(program, *, context, out_dir, workspace_root=None, profile="draft", cancel=None, narration=None):
     """Run one generated program without ever evaluating generated Python on host."""
-    if reviews_frozen() and 'schema_version' not in context:
-        # Explicit historical renderer calls retain their full-input protocol.
-        # The executor only creates v2 contexts, whose mode is already hashed.
-        context={**deepcopy(context),'review_mode':current_review_mode()}
     output = Path(out_dir).absolute()
     output.mkdir(parents=True, exist_ok=True)
     if output.is_symlink():
@@ -369,7 +310,9 @@ def render_generated_code(program, *, context, out_dir, workspace_root=None, pro
         generated.write_text(program["code"], encoding="utf-8")
         job = {"schema": "manim-worker-job-1.0", "mode": "code", "profile": profile,
                "scratch": str(scratch), "output": str(staging), "source_path": str(generated),
-               "context": deepcopy(context), "program": deepcopy(program), "limits": quality,
+               # The worker uses this fixed wire value for untimed, non-narrated scenes.
+               "context": {**deepcopy(context), "review_mode": "balanced"},
+               "program": deepcopy(program), "limits": quality,
                "font": getattr(services, "font", None) or {"family": policy.FONT_FAMILY, "file": policy.FONT_FILE}, "ffmpeg": services.ffmpeg}
         if narration_receipt:
             job["narration"] = narration_receipt
@@ -402,11 +345,8 @@ def render_generated_code(program, *, context, out_dir, workspace_root=None, pro
         else:
             result["resources"], result["steps"] = _animation_resources(program, staging, output,
                 outcome.get("result") or {}, services, quality, technical)
-        if reviews_frozen():
-            result.update(status='rendered',reason='旧机器审核已冻结；真实制作完成，成品审核由调用方记录。',review_mode=current_review_mode())
-            technical.update(mathematical_status='not_run',review_status='not_run')
-        else:
-            result.update(status="needs_review", reason="technical media checks passed; actual visual and mathematical review required")
+        result.update(status='rendered',reason='制作完成，成品审核由调用方记录。',review_enabled=review_enabled())
+        technical.update(mathematical_status='not_run',review_status='not_run')
         technical["phase"] = "complete"
     except Cancelled as exc:
         result.update(status="cancelled",reason=str(exc))
@@ -497,8 +437,7 @@ def preflight_generated_code(backend, *, kind=None, workspace_root=None, cancel=
         error = CapabilityError(f"{backend} preflight failed（独立解释器、ffmpeg、代码模式 OS 隔离、{dependencies}）: {reason}")
         error.report = report
         raise error
-    from ...core.review_mode import substantive_reviews_enabled
-    if substantive_reviews_enabled():
+    if review_enabled():
         # 修改计划 D5：成品审核要截图；买候选前在本机试拍一次，截图环境不可用就不买。
         from .validation import capture_preflight
         try:

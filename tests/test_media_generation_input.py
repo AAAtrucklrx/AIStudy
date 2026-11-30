@@ -8,7 +8,7 @@ from aiforstudy.blocks.media.math_context import ApprovedMathContext
 from aiforstudy.blocks.media.media_context import focused_media_context
 from aiforstudy.blocks.media.code_generation import media_code_prompt
 from aiforstudy.core.digest import digest_of
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from test_remaining_rules_20261016 import LESSON, APPROVAL, _media_request
 
 
@@ -28,7 +28,7 @@ def case():
 
 
 def context(content, approval, request):
-    with review_mode('balanced'):
+    with review_override(True):
         return ApprovedMathContext.from_content_binding(content, approval, request)
 
 
@@ -46,7 +46,7 @@ def test_generation_input_is_versioned_immutable_copy_and_keeps_full_host_bindin
     bound = context(content, approval, request)
     projected = bound.generation_input
     assert projected['schema_version'] == 'MediaGenerationInputV2'
-    assert set(projected) == {'schema_version','review_mode','request','approved_content','approved_models'}
+    assert set(projected) == {'schema_version','review_enabled','request','approved_content','approved_models'}
     assert bound.generation_digest == digest_of(projected)
     before = deepcopy(projected)
     projected['request']['caption'] = 'mutated by caller'
@@ -69,7 +69,7 @@ def test_pure_provenance_or_unread_values_do_not_change_maker_or_worker_inputs(c
     after = context(content, approval, request)
     assert before.generation_input == after.generation_input
     assert before.generation_digest == after.generation_digest
-    with review_mode('balanced'):
+    with review_override(True):
         messages = media_code_prompt(request, content=content, approval=approval)
     payload = json.loads(messages[-1]['content'])
     for key in ('request','approved_content','approved_models'):
@@ -141,7 +141,7 @@ def test_v2_worker_context_rejects_unhashed_provenance_and_unknown_protocol():
     from aiforstudy.errors import ContractError
     content, approval, request = case()
     projected = context(content, approval, request).generation_input
-    with review_mode('balanced'):
+    with review_override(True):
         for key, value in [('approval',approval), ('full_content',content), ('summary', 'unhashed')]:
             with pytest.raises(ContractError, match='generation input'):
                 _validate_program({}, {**projected, key:value})
@@ -152,16 +152,16 @@ def test_v2_worker_context_rejects_unhashed_provenance_and_unknown_protocol():
 def test_actual_worker_review_mode_is_inside_versioned_prompt_and_generation_identity():
     content, approval, request = case()
     bound = context(content, approval, request)
-    with review_mode('balanced'):
+    with review_override(True):
         balanced = bound.generation_input
         payload = json.loads(media_code_prompt(request, content=content, approval=approval)[-1]['content'])
-        assert balanced['review_mode'] == payload['review_mode'] == 'balanced'
+        assert balanced['review_enabled'] == payload['review_enabled'] == True
         first = bound.generation_digest
-    with review_mode('json_only'):
+    with review_override(False):
         # An existing context remains frozen even after its caller changes mode.
-        assert bound.generation_input['review_mode'] == 'balanced'
+        assert bound.generation_input['review_enabled'] == True
         another = ApprovedMathContext.from_content_binding(content, approval, request)
-        assert another.generation_input['review_mode'] == 'json_only'
+        assert another.generation_input['review_enabled'] == False
         assert another.generation_digest != first
 
 
@@ -174,7 +174,7 @@ def test_missing_dependency_value_preserves_receipt_conservatively(pointer):
     assert context(content, approval, request).generation_digest != before
 
 
-@pytest.mark.parametrize('mode', ['full','balanced','json_only'])
+@pytest.mark.parametrize('mode', [True,False])
 def test_real_executor_rebinds_changed_field_receipts_without_rejecting_cached_program(tmp_path, monkeypatch, mode):
     from aiforstudy.blocks.media.code_execution import execute_code
     from aiforstudy.blocks.media import code_runtime
@@ -189,13 +189,13 @@ def test_real_executor_rebinds_changed_field_receipts_without_rejecting_cached_p
         for row in rows:
             if row.get('pointer') == '/body_markdown': row['hash'] = digest_of(content['body_markdown'])
     calls = mock_runtime(monkeypatch, program)
-    if mode == 'balanced':
+    if mode == True:
         from aiforstudy.blocks.media import validation
         review = validation.validate_media
         def verified_review(*args, **kwargs):
             report = review(*args, **kwargs)
             report['review_outcome'] = {'status':'verified','reasons':[],
-                                        'review_mode':'balanced','review_status':'completed'}
+                                        'review_enabled':True,'review_status':'completed'}
             return report
         monkeypatch.setattr(validation, 'validate_media', verified_review)
     captured = []
@@ -204,12 +204,12 @@ def test_real_executor_rebinds_changed_field_receipts_without_rejecting_cached_p
         captured.append(deepcopy(kwargs['context']))
         return render(*args, **kwargs)
     monkeypatch.setattr(code_runtime, 'render_generated_code', record_worker_input)
-    with review_mode(mode):
+    with review_override(mode):
         before = ApprovedMathContext.from_content_binding(content, approval, request)
         first = execute_code(request, content=content, approval=approval, out_dir=tmp_path,
                              client=object(), reviewer=object())
         assert captured == [before.generation_input]
-        assert set(captured[0]) == {'schema_version','review_mode','request','approved_content','approved_models'}
+        assert set(captured[0]) == {'schema_version','review_enabled','request','approved_content','approved_models'}
         content['body_markdown'] = content['body_markdown'].replace('旧尾部。', '新尾部。')
         content['summary'] += '全文摘要变化。'
         approval = content_identity(content, approval.get('reference_catalog', {'entries':[]}), policy_digest=approval['policy_digest'])
@@ -226,4 +226,4 @@ def test_real_executor_rebinds_changed_field_receipts_without_rejecting_cached_p
     assert second['candidate_spec'] == program
     assert second['math_context_digest'] == after.digest != first['math_context_digest']
     assert calls['generate'] == 1 and calls['render'] == ['final']
-    assert calls['review'] == (0 if mode == 'json_only' else 2)
+    assert calls['review'] == (0 if mode == False else 2)

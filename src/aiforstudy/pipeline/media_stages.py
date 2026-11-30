@@ -15,20 +15,18 @@ from ..contracts.artifact import ArtifactRef
 from ..contracts.enums import QualityState
 from ..contracts.stage import StageResult
 from ..core.digest import digest_file,digest_of
-from ..core.resource_files import relocated_source_dir
 from ..core.jsonio import read_json,read_json_soft,write_json_atomic
-from ..core.review_mode import reviews_frozen, frozen_review, substantive_reviews_enabled, current_review_mode
+from ..core.review_mode import unreviewed, review_enabled
 from ..errors import CapabilityError,ContractError
 from ..blocks.media.media_requirements import content_hash,validate_requirements
 from ..blocks.media.media_planning import plan_media_requirements,MediaPlanningError
-from ..blocks.media.media_manifest import validate_manifest,approve_media
 from ..blocks.media.execution import execute_static
 from ..blocks.media.dependencies import resource_dependencies
 from ..blocks.media.evidence_digest import manifest_digest
 from .services import reraise_control_error
 from .graph import MEDIA_TICKET_STAGES
 from ..blocks.content.content_contracts import CLAIM_REPAIR_FIELDS
-from ..blocks.content.review_outcome import content_identity, outcome, inherit_outcome, aggregate_outcomes, media_outcome
+from ..blocks.content.review_outcome import content_identity, outcome, aggregate_outcomes, media_outcome
 
 
 def _root(ctx):
@@ -42,13 +40,6 @@ def _load(ctx,stage,unit=None):
     path=_path(ctx,stage,unit)
     if not path.is_file(): raise ContractError('缺本次运行产物：'+str(path))
     payload=read_json(path)['payload']
-    if stage=='media_plan' and not reviews_frozen():
-        content,_=_load_content(ctx)
-        current=_load_author_media(ctx,content)
-        if payload.get('author_media_hash')!=digest_of(current):
-            raise ContractError('媒体技术计划未绑定当前作者需求')
-        from ..blocks.media.intent_review import validate_plan_intent
-        validate_plan_intent(payload,content)
     return payload
 
 
@@ -56,20 +47,7 @@ def _load_content(ctx):
     from .content_stages import load_content, _frozen_context
     from ..blocks.content.content_policy import load_content_policy
     content,_=load_content(ctx)
-    state=_content_outcome(ctx,content)
-    # D1：这里**不再**拦截"确定有错误"的正文。原来 `state['status'] in {'known_error','missing'}`
-    # 就整段拒绝媒体生成，那是与审核层重复的设计 —— 正文能不能用，text_audit 已经判过了；
-    # 而"这一节还有未解决的问题"会由上游 outcome 继续传播
-    # （`inherit_outcome(media_outcome(row), upstream)`），并在阅读页的 `problem_summary` 里列出。
-    # 整段拒绝的实际后果是：正文都已经生成、审核意见都很具体了，读者却拿不到任何图 ——
-    # 与 D1（全部保留 + 标明问题）相反。
-    # 仍然保留后面两条真正必要的检查（来源一致、声称 verified 时必须能取到不可变已批准证据）。
     context=_frozen_context(ctx)
-    if not reviews_frozen() and content.get('source_context_hash')!=context['source_context_hash']:
-        raise ContractError('内容来源已变化')
-    if not reviews_frozen() and state['status']=='verified':
-        # Still require real immutable evidence when claiming verified content.
-        load_content(ctx,approved=True)
     return content,content_identity(content,context['reference_catalog'],
         policy_digest=load_content_policy(context['learner_profile']).digest)
 
@@ -82,12 +60,8 @@ def _content_outcome(ctx,content):
 
 
 def _plan_outcome(ctx,content,approval,plan):
-    if substantive_reviews_enabled(): return _content_outcome(ctx,content)
-    if reviews_frozen(): return frozen_review()
-    from ..blocks.media.intent_review import validate_plan_intent
-    receipt=validate_plan_intent(plan,content)
-    upstream=_content_outcome(ctx,content) if approval.get('schema_version')=='ContentIdentityV1' else outcome('verified')
-    return inherit_outcome(receipt['review_outcome'],upstream)
+    if review_enabled(): return _content_outcome(ctx,content)
+    return unreviewed()
 
 
 def _load_author_media(ctx,content,*,allow_stale=False):
@@ -529,17 +503,12 @@ def _freeze_replanned_obligations(plan,repair_context):
             raise ContractError('源图片重规划不得降低 required 或丢失原目标请求映射')
 
 
-def _author_media_binding_tickets(ctx,content,approval,record,*,errors=None,intent_review=None,capabilities=None):
+def _author_media_binding_tickets(ctx,content,approval,record,*,errors=None):
     """Route changed author anchors/semantic bindings to the original author."""
     from .diagnostics import technical_ticket
     from .repair import RepairRouteV1
     from ..blocks.audit.contracts import RepairDirective, make_ticket_id, target_location_key
     old=_persisted_tickets(ctx,('media_plan',)); tickets=[]
-    reader_goals={}
-    if intent_review is not None:
-        from ..blocks.media.intent_review import intent_context,validate_intent_review
-        validate_intent_review(intent_review,content,record,capabilities)
-        reader_goals={g['goal_id']:g for g in intent_context(content,record,capabilities)['goals']}
     requirements=record.get('requirements')
     requests=requirements.get('requests',[]) if isinstance(requirements,dict) else []
     requests=[r for r in requests if isinstance(r,dict)] if isinstance(requests,list) else []
@@ -548,19 +517,9 @@ def _author_media_binding_tickets(ctx,content,approval,record,*,errors=None,inte
         key=error['request_key']
         index=next((i for i,r in enumerate(requests) if r.get('request_key')==key),None)
         new_goals=error['code']=='AUTHOR_MEDIA_NEW_GOALS'
-        decision_error=error['code'] in {'AUTHOR_MEDIA_DECISION_STALE','AUTHOR_MEDIA_INTENT'}
-        reader_error=error['code']=='AUTHOR_READER_CONTENT'
-        whole_requirements=index is None and not (new_goals or decision_error or reader_error)
-        if reader_error:
-            gid=error['goal_ids'][0];goal=reader_goals[gid]
-            verdict=next(v for v in intent_review['verdicts'] if v['goal_id']==gid)
-            if verdict['status']!='fail' or verdict.get('failure_kind')!='reader_content':
-                raise ContractError('正文返修缺当前明确的读者内容失败判词')
-            pointer=verdict['reader_pointer']
-            field=next(r for r in goal['explicit_reader_evidence']+goal['supplementary_reader_context'] if r['pointer']==pointer)
-            paths=[pointer] if pointer in goal['repairable_reader_pointers'] else []
-            key='goal:'+gid
-        elif whole_requirements:
+        decision_error=error['code'] in {'AUTHOR_MEDIA_DECISION_STALE'}
+        whole_requirements=index is None and not (new_goals or decision_error)
+        if whole_requirements:
             paths=['/']; key='requirements'
         elif new_goals:
             paths=['/decisions','/requests']; key='new-goals:'+','.join(error['goal_ids'])
@@ -574,40 +533,22 @@ def _author_media_binding_tickets(ctx,content,approval,record,*,errors=None,inte
                 fields+=['math_model_ids','object_refs','mathematical_objects','conditions']
                 if requests[index]['kind']=='animation': fields.append('animation')
             paths=[f'/requests/{index}/{field}' for field in fields]
-        rule=('POST_MEDIA_CONTENT' if reader_error else
-              'AUTHOR_MEDIA_INTENT' if error['code']=='AUTHOR_MEDIA_INTENT' else 'AUTHOR_MEDIA_BINDING')
-        artifact_id=('lesson:' if reader_error else 'author-media:')+content['unit_id']
+        rule='AUTHOR_MEDIA_BINDING'
+        artifact_id='author-media:'+content['unit_id']
         data=technical_ticket(unit_id=str(ctx.node.scope_key),artifact_id=artifact_id,
-            artifact_hash=content_hash(content) if reader_error else digest_of(record),problem=error['message'],
-            source=(field['text'] if paths else '') if reader_error else content['body_markdown'],
+            artifact_hash=digest_of(record),problem=error['message'],
+            source=content['body_markdown'],
             owner='lesson',kind='text_content',allowed_paths=paths,rule=rule,
-            action=('建议从 '+pointer+' 作者文字字段补足判词指出的论证：'+error['message']+
-                ' 可同时修复关联教学字段；原题、原书解答、来源真切片与既有身份不变，修后执行完整正文检查与独立复核。' if reader_error and paths else
-                '该发现仅定位到不可改写的来源字段，当前无合法作者文字返修范围；保留未决，不改原题，不改媒体理由掩盖。' if reader_error else
-                '以保留的原始媒体需求和已通过正文为依据，补齐或修正完整作者需求；保留已有教学目的和验收标准，不修改正文。' if whole_requirements else
+            action=(                '以保留的原始媒体需求和已通过正文为依据，补齐或修正完整作者需求；保留已有教学目的和验收标准，不修改正文。' if whole_requirements else
                 '只修本工单目标的媒体决定与理由；可由 none 提升为 required 并追加真实需求。既有请求、身份及全部验收标准保持，已有 required 不降级；其他目标不动。' if decision_error else
                 '只为工单新增目标补作者 decisions 和必要 requests；已有决定、请求及标准必须逐项保持。' if new_goals else
                 '只修本请求授权的精确锚句/落点或批准数学对象条件；保持 request_key、类型、目标、教学目的和原验收标准。'),
-            expected=('当前实际读者内容足以完成：'+goal['goal']['observable_task']+'；明确解决：'+error['message']+
-                      '；来源、身份及原教学标准保持，当前正文检查和独立正文复核通过。' if reader_error else
-                      '原作者请求在当前批准正文唯一定位，数学对象/条件一致；全部原请求及验收标准保留。')).as_dict()
-        if reader_error:
-            from ..blocks.audit.evidence import locate_quote
-            # The validated pointer already identifies the frozen evidence.
-            # A reviewer's summary is not a replacement for that original.
-            proof=locate_quote(field['text'],field['text'],artifact_id=artifact_id,
-                artifact_hash=content_hash(content),json_pointer=pointer)
-            data['source_evidence']=[s.as_dict() for s in proof.spans]
-            data['status']='ready' if paths and proof.status=='valid' else 'needs_evidence'
-            # preserve 护栏已删除：工单不再携带冻结路径清单。
+            expected='原作者请求在当前正文唯一定位，原请求及验收标准保留。').as_dict()
         data['target'].update(rule=rule,step_id=key+'|'+error['code'],anchor_kind='step')
         data['target'].pop('json_pointer',None);data['target'].pop('location',None)
         data['ticket_id']=make_ticket_id(rule=rule,unit_id=content['unit_id'],
             artifact_id=data['target']['artifact_id'],location=target_location_key(data['target'])[0])
         data['previous_attempt']={'request_key':key,'binding_error':error}
-        if intent_review is not None:
-            data['previous_attempt'].update(intent_review=deepcopy(intent_review),
-                evidence_hash=digest_of(intent_review),capabilities=deepcopy(capabilities))
         if data['ticket_id'] in old:
             original=old[data['ticket_id']]
             data={**deepcopy(original),'target':data['target'],'allowed_paths':paths,'source_evidence':data['source_evidence'],
@@ -624,7 +565,6 @@ def _author_media_binding_tickets(ctx,content,approval,record,*,errors=None,inte
     payload={'author_media_hash':digest_of(record),'author_media':record,'tickets':tickets,
         'deferred_ticket_ids':[t['ticket_id'] for t in tickets if body_first and t['target']['artifact_id']=='author-media:'+content['unit_id']],
         'requirements_check':{'ok':False,'problems':errors},
-        'intent_review':deepcopy(intent_review),
         'review_outcome':outcome('known_error',[e['message'] for e in errors])}
     ref=_emit(ctx,'media_plan',payload,'media.requirements',{'content_hash':content_hash(content),'author_media_hash':digest_of(record)})
     directives=tuple(RepairDirective(unit_id=content['unit_id'],ticket_ids=(t['ticket_id'],),owner='lesson',
@@ -657,59 +597,16 @@ def media_plan_stage(ctx):
     repair_context=None
     try:
         _checkpoint(ctx)
-        # R1（用户选 A）：**正文第一道审核没过就不做媒体**。
-        # 判定用 `text_audit` 的当前结果：known_error / unverified 都算"没过"。
-        # 正文会继续走返修（最多 6 圈）；轮次用尽仍未过则本单元不做媒体，
-        # 但正文照旧渲染（R9）。原实现刻意不拦（D1），与用户口径相反，已按 R1 改回。
-        blocking='' if reviews_frozen() else _content_not_passed(ctx)
-        if blocking:
-            # 必须是 **blocked**（而不是 ok）：本阶段不产出 `media_plan/<unit>.json`，
-            # 下游（figures 等）会按"缺本次运行产物"处理。若这里报 ok，
-            # 下游就会把"合法跳过"误判成"产物丢失"并各自 blocked ——
-            # 实测 run-20261012-080849：figures 因此报缺 media_plan 产物。
-            # blocked 让失败正确地**归因到上游**（审核没过），而不是怪下游缺文件。
-            return StageResult.blocked(ctx.node.stage, blocking,
-                quality_state=QualityState.NEEDS_REVIEW,
-                findings=({'code':'MEDIA_BLOCKED_BY_CONTENT','why':blocking},))
         content,approval=_load_content(ctx); caps=_capabilities(ctx)
         author_media=_load_author_media(ctx,content,allow_stale=True)
-        if not reviews_frozen() and author_media['status']=='stale': return _author_media_binding_tickets(ctx,content,approval,author_media)
+        if review_enabled() and author_media.get('status') == 'stale':
+            return _author_media_binding_tickets(ctx, content, approval, author_media)
         prior=(read_json_soft(_path(ctx,'media_plan')) or {}).get('payload') or {}
-        repair_context=None if reviews_frozen() else _media_plan_repair_context(ctx,prior)
-        client=None if caps.get('code_generation') else (_client(ctx,'figures','media_plan') if author_media['requirements']['requests'] else None)
-        plan=plan_media_requirements(content,approval,author_requirements=author_media,book_id=ctx.context.book_id,capabilities=caps,client=client,revision=int(prior.get('revision') or 0)+1,repair_context=repair_context)
-        if reviews_frozen():
-            plan.update(review_mode=current_review_mode(), review_status='not_run', review_outcome=frozen_review())
-            ref=_emit(ctx,'media_plan',plan,'media.requirements',{'content_hash':content_hash(content),'review_mode':current_review_mode()})
-            return StageResult.ok(ctx.node.stage,outputs=(ref,),quality_state=QualityState.NOT_CHECKED)
-        try: _freeze_replanned_obligations(plan,repair_context)
-        except ContractError as exc: raise MediaPlanningError(str(exc),plan) from exc
-        report=validate_requirements(plan,content,approval,capabilities=caps)
-        # All deterministic capability checks above run before a paid judge call.
-        from ..blocks.media.intent_review import review_author_intent,retain_intent_findings,intent_review_key
-        review_key=intent_review_key(content,author_media,caps)
-        receipt=review_author_intent(content,author_media,caps,_client(ctx,'judge','media_plan'),
-            journal=_root(ctx)/'products/author_intent'/content['unit_id']/(review_key+'.json'))
-        unresolved=retain_intent_findings(_root(ctx)/'products/author_intent'/content['unit_id']/'history.json',
-                                         content['unit_id'],receipt)
-        failures=[{'request_key':'goal:'+row['goal_id'],
-                   'code':'AUTHOR_READER_CONTENT' if row['failure_kind']=='reader_content' else 'AUTHOR_MEDIA_INTENT',
-                   'goal_ids':[row['goal_id']],'message':row['reason']} for row in receipt['verdicts'] if row['status']=='fail']
-        if failures:
-            return _author_media_binding_tickets(ctx,content,approval,author_media,errors=failures,
-                                                 intent_review=receipt,capabilities=caps)
-        # A fresh unknown cannot close a previously established goal deficiency.
-        if unresolved:
-            ref=_emit(ctx,'media_plan',{'author_media':author_media,'author_media_hash':digest_of(author_media),
-                'intent_review':receipt,'unresolved_intent':unresolved,'tickets':[],'review_outcome':outcome('known_error',
-                    ['原媒体意图缺口尚无当前通过判词；未知不能消除原失败'])},'media.requirements',
-                {'content_hash':content_hash(content),'intent_review_hash':digest_of(receipt)})
-            return StageResult.blocked(ctx.node.stage,'媒体意图原缺口尚未复核通过',outputs=(ref,))
-        plan['intent_review']=receipt
-        state=_content_outcome(ctx,content) if approval.get('schema_version')=='ContentIdentityV1' else outcome('verified')
-        plan['review_outcome']=inherit_outcome(receipt['review_outcome'],state)
-        ref=_emit(ctx,'media_plan',plan,'media.requirements',{'content_hash':content_hash(content),'author_media_hash':digest_of(author_media),'approval_hash':digest_of(approval),'capability_digest':digest_of(caps)})
-        return StageResult.ok(ctx.node.stage,outputs=(ref,),quality_state=QualityState.ACCEPTED if plan['review_outcome']['status']=='verified' else QualityState.NEEDS_REVIEW,input_files=(str(_path(ctx,'text_audit')),))
+        repair_context=None
+        plan=plan_media_requirements(content,approval,author_requirements=author_media,book_id=ctx.context.book_id,capabilities=caps,revision=int(prior.get('revision') or 0)+1,repair_context=repair_context)
+        plan.update(review_enabled=review_enabled(), review_status='not_run', review_outcome=unreviewed())
+        ref=_emit(ctx,'media_plan',plan,'media.requirements',{'content_hash':content_hash(content),'review_enabled':review_enabled()})
+        return StageResult.ok(ctx.node.stage,outputs=(ref,),quality_state=QualityState.NOT_CHECKED)
     except MediaPlanningError as exc:
         from .diagnostics import technical_ticket
         from .repair import RepairRouteV1
@@ -813,7 +710,7 @@ def _limited_media_request(ctx, request, content, approval, capabilities, previo
     _checkpoint(ctx)
     rid=request['request_id']
     client=_client(ctx,'figures','figures')
-    reviewer=_client(ctx,'judge','figures') if substantive_reviews_enabled() else None
+    reviewer=_client(ctx,'judge','figures') if review_enabled() else None
     for bound_client in (client,reviewer):
         if hasattr(bound_client,'resource_id'):
             bound_client.resource_id=rid
@@ -829,16 +726,16 @@ def _limited_media_request(ctx, request, content, approval, capabilities, previo
             source_assets=capabilities['source_assets'],out_dir=resource_dir,
             client=client,reviewer=reviewer,workspace_root=ctx.workspace.root,
             source_image=lambda req,path:_source_image(ctx,req,path))
-    if substantive_reviews_enabled():
+    if review_enabled():
         if row.get('resources') and not row.get('validation'):
             from ..blocks.media.validation import validate_media
             from ..blocks.media.code_execution import _apply_review
             _apply_review(row,validate_media(request,row,client=reviewer,
                 workspace_root=ctx.workspace.root,content=content))
         if not row.get('review_outcome'): row['review_outcome']=media_outcome(row)
-        row.update(review_mode='balanced')
+        row.update(review_enabled=True)
     else:
-        row.update(review_outcome=frozen_review(),review_mode=current_review_mode(),review_status='not_run')
+        row.update(review_outcome=unreviewed(),review_enabled=review_enabled(),review_status='not_run')
     return row
 
 
@@ -874,7 +771,7 @@ def figures_stage(ctx):
     resource_results=None
     try:
         _checkpoint(ctx)
-        if not substantive_reviews_enabled() and _media_plan_was_skipped(ctx):
+        if not review_enabled() and _media_plan_was_skipped(ctx):
             return StageResult.not_applicable(ctx.node.stage, 'content-not-verified',
                 'R1：正文第一道审核未通过，本单元不做媒体')
         content,approval=_load_content(ctx); plan=_load(ctx,'media_plan')
@@ -882,83 +779,23 @@ def figures_stage(ctx):
         validate_requirements(plan,content,approval,capabilities=current_capabilities)
         previous=(read_json_soft(_path(ctx,'figures')) or {}).get('payload') or {}
         prior_rows={r['request_id']:r for r in previous.get('requests',[])}
-        requests=plan['requests']; rows=[]; animations={}; animation_tickets=[]; animation_directives=[]
-        deferred_protocol=set(); evidence_origins={}
-        client=reviewer=None
-        if requests and not reviews_frozen():
-            client=_client(ctx,'figures','figures')
-            reviewer=_client(ctx,'judge','figures')
+        requests=plan['requests']; rows=[]
         batch=getattr(ctx,'repair_batch',None)
-        affected={getattr(j,'artifact_id','') for j in getattr(batch,'jobs',())}
         wanted={tid for j in getattr(batch,'jobs',()) for tid in j.ticket_ids}
         persisted=_persisted_tickets(ctx)
         static_tickets=[t for tid,t in persisted.items() if tid in wanted]
         if wanted-set(t['ticket_id'] for t in static_tickets): raise ContractError('媒体返修引用未持久化的工单')
         # Animation backend consumes the same trusted selected-ticket pool.
         previous={**previous,'tickets':list(persisted.values())}
-        animation_pairs=[]
-        if reviews_frozen():
-            resource_results=_parallel_media_results(ctx,requests,
-                lambda request:_limited_media_request(ctx,request,content,approval,
-                    current_capabilities,prior_rows.get(request['request_id'])))
+        resource_results=_parallel_media_results(ctx,requests,
+            lambda request:_limited_media_request(ctx,request,content,approval,
+                current_capabilities,prior_rows.get(request['request_id'])))
         results=resource_results if resource_results is not None else ((request,None) for request in requests)
         for request,future in results:
             try:
-                _checkpoint(ctx); rid=request['request_id']; old=prior_rows.get(rid)
-                code_backend=current_capabilities.get('code_generation')=='GeneratedMediaCodeV1'
-                if reviews_frozen():
-                    rows.append(future.result())
-                    continue
-                dependencies=resource_dependencies(ctx,request,current_capabilities) if code_backend or request['kind']!='animation' else {}
-                if code_backend and request['kind'] in ('drawing','animation'):
-                    # The executor arbitrates manifest vs result.json, generation,
-                    # review freshness and bytes in every mode. Caller-side cache
-                    # hits would hide a newer interrupted or rejected disk result.
-                    from ..blocks.media.code_execution import execute_code
-                    repair=[t for t in persisted.values() if t.get('target',{}).get('artifact_id') in ('media:'+rid,'visual:'+rid)]
-                    selected=[t for t in static_tickets if t.get('target',{}).get('artifact_id') in ('media:'+rid,'visual:'+rid)]
-                    evidence_requested=bool(selected) and all(t['kind']=='evidence_format' for t in selected)
-                    request_reviewer=reviewer
-                    if evidence_requested and old:
-                        from .media_review_recovery import evidence_reviewer
-                        request_reviewer=evidence_reviewer(ctx,reviewer,request,old)
-                    if old and old.get('render_profile')=='draft' and _intact_media_resources(old):
-                        for ticket in repair:
-                            if (_legacy_protocol_ticket(ticket)
-                                    and ticket['target']['artifact_hash']==old.get('spec_hash')):
-                                evidence_origins[ticket['ticket_id']]=_media_evidence_basis(old)
-                    row=execute_code(request,content=content,approval=approval,
-                        out_dir=_root(ctx)/'media'/str(ctx.node.scope_key)/rid,
-                        client=client,reviewer=request_reviewer,workspace_root=ctx.workspace.root,
-                        cancel=ctx.services.cancel,previous=old,repair_context=repair,
-                        evidence_only=evidence_requested,dependencies=dependencies)
-                    if _pending_protocol_review(row): deferred_protocol.add(rid)
-                    rows.append(row);continue
-                # Non-code adapters retain their own business-specific execution.
-                if old and request['kind']!='animation' and old.get('source_dir'):
-                    old=deepcopy(old)
-                    old['source_dir']=str(relocated_source_dir(old['source_dir'],old.get('resources') or []).resolve())
-                    prior_rows[rid]=old
-                review_only=False
-                if old and request['kind']!='animation' and 'media:'+rid not in affected and 'visual:'+rid not in affected:
-                    single_plan={**plan,'requests':[request]}
-                    single_manifest={**previous,'content_hash':plan['content_hash'],'requirements_hash':digest_of(single_plan),'requests':[old]}
-                    if validate_manifest(single_plan,single_manifest)['ok']:
-                        if old.get('generation_dependency_hash')==dependencies['generation_dependency_hash']:
-                            if old.get('review_dependency_hash')==dependencies['review_dependency_hash']:
-                                rows.append({**old,'cache_hit':True}); continue
-                            review_only=True
-                if request['kind']=='animation':
-                    from ..blocks.figures.animation import route_request
-                    animation_pairs.append(('lesson',route_request(request,unit_id=content['unit_id'],scope='lesson'),request)); continue
-                resource_dir=_root(ctx)/'media'/str(ctx.node.scope_key)/rid
-                repair=[t for t in static_tickets if t.get('target',{}).get('artifact_id')=='media:'+rid]
-                selected_jobs=[job for job in getattr(batch,'jobs',()) if any(t['ticket_id'] in job.ticket_ids for t in repair)]
-                evidence_requested=bool(repair) and all(getattr(job,'kind','evidence_format' if all(t.get('kind')=='evidence_format' for t in repair) else '')=='evidence_format' for job in selected_jobs)
-                same_generation=bool(old) and old.get('generation_dependency_hash')==dependencies['generation_dependency_hash'] and old.get('request_hash')==digest_of(request)
-                row=execute_static(request,content=content,approval=approval,source_assets=current_capabilities['source_assets'],out_dir=resource_dir,client=client,reviewer=reviewer,workspace_root=ctx.workspace.root,source_image=lambda req,path:_source_image(ctx,req,path),repair_context=repair,previous=old,evidence_only=review_only or (evidence_requested and same_generation))
-                row.update(dependencies)
-                rows.append(row)
+                _checkpoint(ctx)
+                rows.append(future.result())
+                continue
             except Exception as exc:
                 reraise_control_error(exc)
                 from ..providers.review_failures import classify_review_failure
@@ -992,75 +829,15 @@ def figures_stage(ctx):
                     row['animation'].update(status='needs_review',math_report=None,frame_report=None,
                         review_outcome=deepcopy(row['review_outcome']))
                 rows.append(row)
-                deferred_protocol.add(rid)
-        if animation_pairs:
-            from .media import fulfill
-            caps=ctx.services.capabilities
-            generated,animations,animation_tickets,animation_directives=fulfill(ctx,animation_pairs,content,previous,caps,content_approval=approval)
-            for row in generated:
-                original=next(r for r in requests if r['request_id']==row['request_id'])
-                row['request_hash']=digest_of(original); row['request']=original
-            rows+=generated
         # Preserve plan order, including reused animation rows.
         by_id={r['request_id']:r for r in rows}; rows=[by_id[r['request_id']] for r in requests]
-        from ..blocks.media.validation import validate_media,validate_media_report
-        from ..blocks.audit.evidence import resolve_json_pointer
-        for row in rows:
-            if reviews_frozen(): continue
-            if row.get('code_generation_identity'):
-                # execute_code already bound and audited this exact candidate.
-                # A second review here would fork its journal and repair budget.
-                continue
-            # Preserve the exact failed receipt until Runner authorizes a bounded
-            # evidence batch; rebinding tickets here would trigger an extra review.
-            if row['request_id'] in deferred_protocol: continue
-            request=next(r for r in requests if r['request_id']==row['request_id'])
-            row['request']=deepcopy(request)
-            row['criteria_digest']=request['criteria_digest']
-            row['approved_reader_document_hash']=approval['reader_document_hash']
-            dependencies=[]
-            for dep in request['dependency_paths']:
-                found,value=resolve_json_pointer(content,dep['pointer'])
-                if not found or digest_of(value)!=dep['hash']:
-                    raise ContractError('media dependency no longer matches approved content')
-                dependencies.append({**dep,'value':deepcopy(value)})
-            row['approved_dependencies']=dependencies
-            row['repair_tickets']=[t for t in persisted.values()
-                if t.get('target',{}).get('artifact_id') in ('media:'+row['request_id'],'visual:'+row['request_id'])]
-            if row.get('resources'):
-                try:
-                    valid=bool(row.get('validation')) and validate_media_report(request,row,row['validation'])
-                except ContractError:
-                    valid=False
-                from ..blocks.media.validation import result_digest
-                from ..blocks.media.validation import media_review_items
-                from ..blocks.media.review_policy import media_review_policy
-                current_code_review=bool(row.get('validation')
-                    and row['validation'].get('result_hash')==result_digest(row)
-                    and row['validation'].get('policy_digest')==digest_of(media_review_policy(request['kind']))
-                    and row['validation'].get('review_items')==media_review_items(request,row,media_review_policy(request['kind'])))
-                if not valid and not current_code_review:
-                    row['validation']=validate_media(request,row,client=reviewer,workspace_root=ctx.workspace.root)
-                report=row['validation']
-                if row.get('code_product') and row['kind']=='animation' and row.get('render_profile')!='final':
-                    row.update(state='needs_review',reason='动画尚未完成 final 渲染和审核；draft 仅作制作反馈。')
-                    continue
-                if row['kind']=='animation' and report['ok']:
-                    row['animation']['status']='fulfilled'
-                    if row.get('code_product'): row['animation']['math_report']=report['math_report']
-                    from ..blocks.media.evidence_digest import validation_digest
-                    row['animation']['frame_report']={'status':'pass','validation_hash':validation_digest(report)}
-                row.update(state='fulfilled' if report['ok'] else report['decision'],
-                    reason='；'.join(i['message'] for i in report['issues']),
-                    review={'ok':report['ok'],'problems':report.get('review_problems',[])})
         upstream=_plan_outcome(ctx,content,approval,plan)
         for row in rows:
-            if not substantive_reviews_enabled(): row.pop('review_outcome',None)
+            if not review_enabled(): row.pop('review_outcome',None)
             row['review_outcome']=(deepcopy(row.get('review_outcome') or media_outcome(row))
-                if substantive_reviews_enabled() else frozen_review() if reviews_frozen()
-                else inherit_outcome(media_outcome(row),upstream))
-        tickets,directives,routes=([],(),()) if reviews_frozen() else _tickets(ctx,content,rows,evidence_origins=evidence_origins)
-        if substantive_reviews_enabled():
+                if review_enabled() else unreviewed())
+        tickets,directives,routes=([],(),())
+        if review_enabled():
             # Confirmed discoveries about the text use the existing lesson
             # repair route and its unit budget, never a second media loop.
             from .content_stages import balanced_media_content_repairs
@@ -1073,12 +850,9 @@ def figures_stage(ctx):
                             and problem.get('status')!='pass'):
                         problems.append({**deepcopy(problem), 'reason':_verdict_reason(problem) or '正文仍有待核实问题。'})
             tickets,directives,routes=balanced_media_content_repairs(ctx,content,problems)
-        from .repair import RepairRouteV1
-        routes+=tuple(RepairRouteV1(t['ticket_id'],ctx.node.stage,'media_evidence' if t['kind']=='evidence_format' else 'visual_spec',t['target']['artifact_id']).as_dict() for t in animation_tickets)
-        tickets+=animation_tickets; directives+=tuple(animation_directives)
-        payload={'schema_version':'MediaManifestV2','unit_id':content['unit_id'],'content_hash':content_hash(content),'requirements_hash':digest_of(plan),'requests':rows,'review_outcome':aggregate_outcomes([r['review_outcome'] for r in rows]) if rows else upstream,'tickets':tickets,'policy':'media-plan-explicit-v1','evidence':{'decision_count':len(plan['decisions']),'why':'所有登记决策已评估；空请求不触发任何资源后端'} if not requests else {},'animation_payload':{content['unit_id']:[{**r['animation'],'source_dir':r['source_dir']} for r in rows if r['kind']=='animation' and (r['state']=='fulfilled' or substantive_reviews_enabled() and r.get('resources') and r.get('animation'))]}}
-        if substantive_reviews_enabled():
-            payload['review_mode']='balanced'
+        payload={'schema_version':'MediaManifestV2','unit_id':content['unit_id'],'content_hash':content_hash(content),'requirements_hash':digest_of(plan),'requests':rows,'review_outcome':aggregate_outcomes([r['review_outcome'] for r in rows]) if rows else upstream,'tickets':tickets,'policy':'media-plan-explicit-v1','evidence':{'decision_count':len(plan['decisions']),'why':'所有登记决策已评估；空请求不触发任何资源后端'} if not requests else {},'animation_payload':{content['unit_id']:[{**r['animation'],'source_dir':r['source_dir']} for r in rows if r['kind']=='animation' and (r['state']=='fulfilled' or review_enabled() and r.get('resources') and r.get('animation'))]}}
+        if review_enabled():
+            payload['review_enabled']=True
             # Keep media and prose conclusions separate at resource level;
             # the lesson still reports the discovered error and its repair.
             overall=[payload['review_outcome'], upstream]
@@ -1088,21 +862,17 @@ def figures_stage(ctx):
             payload['review_outcome']=aggregate_outcomes(overall)
         ref=_emit(ctx,'figures',payload,'figure.svg',{'content_hash':content_hash(content),'requirements_hash':digest_of(plan)})
         files=tuple(str(Path(r['source_dir'])/s['relative_path']) for r in rows if r.get('source_dir') for s in r.get('resources',[]))
-        if reviews_frozen():
-            failures=[r for r in rows if r.get('state')!='fulfilled'
-                      and not (substantive_reviews_enabled() and r.get('resources') and r.get('validation'))]
-            # 用户 2026-10-20 定：技术检查放宽。个别媒体没做成只记为缺失（清单里 review_outcome=missing），
-            # 不再把整个媒体阶段判阻塞——否则本节的审核与交互会被依赖关系一并拦下。
-            quality=(QualityState.ACCEPTED if payload['review_outcome']['status']=='verified' and not failures
-                     else QualityState.NEEDS_REVIEW) if substantive_reviews_enabled() else QualityState.NOT_CHECKED
-            return StageResult.ok(ctx.node.stage,outputs=(ref,),quality_state=quality,
-                repair_requests=directives,repair_routes=routes,
-                findings=[{'code':'MEDIA_MISSING','request_id':r.get('request_id'),'why':str(r.get('reason') or '媒体制作未完成')}
-                          for r in failures],
-                input_files=files+(str(_path(ctx,'media_plan')),))
-        if not requests: return StageResult.not_applicable(ctx.node.stage,policy=payload['policy'],evidence=json.dumps(payload['evidence'],ensure_ascii=False),outputs=(ref,),input_files=(str(_path(ctx,'media_plan')),))
-        failures=[r for r in rows if r['review_outcome']['status']!='verified']
-        return StageResult.ok(ctx.node.stage,outputs=(ref,),quality_state=QualityState.NEEDS_REVIEW if failures else QualityState.ACCEPTED,repair_requests=directives,repair_routes=routes,input_files=files+(str(_path(ctx,'media_plan')),))
+        failures=[r for r in rows if r.get('state')!='fulfilled'
+                  and not (review_enabled() and r.get('resources') and r.get('validation'))]
+        # 用户 2026-10-20 定：技术检查放宽。个别媒体没做成只记为缺失（清单里 review_outcome=missing），
+        # 不再把整个媒体阶段判阻塞——否则本节的审核与交互会被依赖关系一并拦下。
+        quality=(QualityState.ACCEPTED if payload['review_outcome']['status']=='verified' and not failures
+                 else QualityState.NEEDS_REVIEW) if review_enabled() else QualityState.NOT_CHECKED
+        return StageResult.ok(ctx.node.stage,outputs=(ref,),quality_state=quality,
+            repair_requests=directives,repair_routes=routes,
+            findings=[{'code':'MEDIA_MISSING','request_id':r.get('request_id'),'why':str(r.get('reason') or '媒体制作未完成')}
+                      for r in failures],
+            input_files=files+(str(_path(ctx,'media_plan')),))
     except Exception as exc: return _boundary(ctx,exc)
     finally:
         if resource_results is not None: resource_results.close()
@@ -1111,50 +881,13 @@ def figures_stage(ctx):
 def audit_stage(ctx):
     try:
         _checkpoint(ctx); content,content_approval=_load_content(ctx); requirements=_load(ctx,'media_plan'); manifest=_load(ctx,'figures')
-        if reviews_frozen():
-            state=deepcopy(manifest.get('review_outcome') or _content_outcome(ctx,content)) if substantive_reviews_enabled() else frozen_review()
-            ref=_emit(ctx,'audit',{'approval':None,'review_mode':current_review_mode(),'review_status':'reused' if substantive_reviews_enabled() else 'not_run',
-                'review_outcome':state,'content_hash':content_hash(content),'tickets':[],
-                'requirements_hash':digest_of(requirements),'manifest_hash':manifest_digest(manifest)},
-                'audit.unit',{'content':content_hash(content),'review_mode':current_review_mode()})
-            quality=(QualityState.ACCEPTED if state['status']=='verified' else QualityState.NEEDS_REVIEW) if substantive_reviews_enabled() else QualityState.NOT_CHECKED
-            return StageResult.ok(ctx.node.stage,outputs=(ref,),quality_state=quality)
-        validate_requirements(requirements,content,content_approval,capabilities=_capabilities(ctx))
-        report=validate_manifest(requirements,manifest)
-        approval=None
-        if report['ok']: approval,report=approve_media(requirements,manifest,content_approval)
-        failures=[]
-        if not report['ok']:
-            for row in manifest['requests']:
-                request=next((r for r in requirements['requests'] if r['request_id']==row['request_id']),None)
-                if not request: continue
-                if row.get('state')!='fulfilled':
-                    failures.append(row)
-                    continue
-                single_plan={**requirements,'requests':[request]}
-                single_manifest={**manifest,'requirements_hash':digest_of(single_plan),'requests':[row]}
-                check=validate_manifest(single_plan,single_manifest)
-                if not check['ok']:
-                    problems=check['problems']
-                    failure={**row,'state':'needs_review','reason':'；'.join(problems)}
-                    resource_issues=[issue for issue in check['blocking_issues'] if issue['code']=='RESOURCE_INVALID']
-                    evidence_issues=[issue for issue in check['blocking_issues']
-                        if issue['code'] in ('IMAGE_REVIEW_EVIDENCE','MEDIA_VALIDATION_V2')]
-                    if resource_issues:
-                        failure['validation']=deepcopy(row.get('validation') or {})
-                        failure['validation'].setdefault('issues',[]).append({
-                            'code':'RESOURCE_INVALID','message':'；'.join(i['message'] for i in resource_issues)})
-                    elif evidence_issues:
-                        failure['validation']=deepcopy(row.get('validation') or {})
-                        failure['validation'].setdefault('issues',[]).append({
-                            'code':'MEDIA_REVIEW_EVIDENCE','message':'；'.join(i['message'] for i in evidence_issues)})
-                    failures.append(failure)
-        tickets,directives,routes=_tickets(ctx,content,failures)
-        upstream=_plan_outcome(ctx,content,content_approval,requirements)
-        state=inherit_outcome(outcome('verified') if approval else aggregate_outcomes(media_outcome(row) for row in failures),upstream)
-        # This is evidence validation only; no discover and no hidden regeneration.
-        ref=_emit(ctx,'audit',{'approval':approval,'review_outcome':state,'report':report,'content_hash':content_hash(content),'requirements_hash':digest_of(requirements),'manifest_hash':manifest_digest(manifest),'tickets':tickets or manifest.get('tickets') or []},'audit.unit',{'content_binding':digest_of(content_approval),'requirements':digest_of(requirements),'manifest':manifest_digest(manifest)})
-        return StageResult.ok(ctx.node.stage,outputs=(ref,),quality_state=QualityState.ACCEPTED if state['status']=='verified' else QualityState.NEEDS_REVIEW,repair_requests=directives,repair_routes=routes,findings=[{'code':'media-acceptance','why':p} for p in report['problems']],input_files=(str(_path(ctx,'media_plan')),str(_path(ctx,'figures')))+tuple(str(Path(r['source_dir'])/s['relative_path']) for r in manifest['requests'] if r.get('source_dir') for s in r.get('resources',[])))
+        state=deepcopy(manifest.get('review_outcome') or _content_outcome(ctx,content)) if review_enabled() else unreviewed()
+        ref=_emit(ctx,'audit',{'approval':None,'review_enabled':review_enabled(),'review_status':'reused' if review_enabled() else 'not_run',
+            'review_outcome':state,'content_hash':content_hash(content),'tickets':[],
+            'requirements_hash':digest_of(requirements),'manifest_hash':manifest_digest(manifest)},
+            'audit.unit',{'content':content_hash(content),'review_enabled':review_enabled()})
+        quality=(QualityState.ACCEPTED if state['status']=='verified' else QualityState.NEEDS_REVIEW) if review_enabled() else QualityState.NOT_CHECKED
+        return StageResult.ok(ctx.node.stage,outputs=(ref,),quality_state=quality)
     except Exception as exc: return _boundary(ctx,exc)
 
 
@@ -1168,7 +901,6 @@ def interaction_stage(ctx):
             from .stage_io import _legacy
             generator=_legacy('model_generate'); client=_client(ctx,'interaction','interaction')
             if client is None: raise CapabilityError('委派交互目标缺 interaction 传输')
-            previous=(read_json_soft(_path(ctx,'interaction')) or {}).get('payload') or {}
             wanted={tid for job in getattr(getattr(ctx,'repair_batch',None),'jobs',()) for tid in job.ticket_ids}
             persisted=_persisted_tickets(ctx,('interaction',))
             if wanted-set(persisted): raise ContractError('交互返修引用未持久化工单')
@@ -1176,12 +908,12 @@ def interaction_stage(ctx):
             generated=generator.generate_assigned_models(content,assignments=assignments,client=client,unit_id=content['unit_id'],parse_dir=Path(ctx.context.parse),requirements_hash=digest_of(requirements),repair_context=repair or None)
             payload.update(generated)
         from ..blocks.interaction.spec import validate_assignment_coverage
-        report=validate_assignment_coverage(requirements,payload,content_hash(content),structural=reviews_frozen())
+        report=validate_assignment_coverage(requirements,payload,content_hash(content),structural=True)
         payload['mounts']=[]
         if report['ok']:
             from ..blocks.interaction.placements import bind_interaction_placements
             try:
-                payload['mounts']=bind_interaction_placements(content,requirements,payload,structural=reviews_frozen())
+                payload['mounts']=bind_interaction_placements(content,requirements,payload,structural=True)
             except ContractError as exc:
                 from ..blocks.media.check_report import check_report
                 report=check_report(inputs={'interaction':payload,'content':content},rules=('INTERACTION_PLACEMENT',),
@@ -1200,13 +932,10 @@ def interaction_stage(ctx):
             payload['tickets']=[ticket.as_dict()]
             directives=(RepairDirective(unit_id=str(ctx.node.scope_key),ticket_ids=(ticket.ticket_id,),owner=ticket.owner,kind=ticket.kind,reason=ticket.problem,artifact_hashes={ticket.target['artifact_id']:ticket.target['artifact_hash']},verdict_content=ticket_verdict_content(ticket)),)
             routes=(RepairRouteV1(ticket.ticket_id,ctx.node.stage,'interaction_spec',ticket.target['artifact_id']).as_dict(),)
-        upstream=_plan_outcome(ctx,content,approval,requirements)
-        payload['review_outcome']=(frozen_review() if reviews_frozen()
-            else inherit_outcome(outcome('verified' if report['ok'] else 'missing',report['problems']),upstream))
-        if reviews_frozen():
-            payload.update(review_mode=current_review_mode(),review_status='not_run')
+        payload['review_outcome']=unreviewed()
+        payload.update(review_enabled=review_enabled(),review_status='not_run')
         ref=_emit(ctx,'interaction',payload,'interaction.unit',{'content_hash':content_hash(content),'requirements_hash':digest_of(requirements)})
-        return StageResult.ok(ctx.node.stage,outputs=(ref,),quality_state=(QualityState.NOT_CHECKED if reviews_frozen() and report['ok'] else QualityState.ACCEPTED if payload['review_outcome']['status']=='verified' else QualityState.NEEDS_REVIEW),repair_requests=directives,repair_routes=routes,findings=[{'code':'interaction-assignment','why':p} for p in report['problems']],input_files=(str(_path(ctx,'media_plan')),str(_path(ctx,'text_audit'))))
+        return StageResult.ok(ctx.node.stage,outputs=(ref,),quality_state=(QualityState.NOT_CHECKED if report['ok'] else QualityState.ACCEPTED if payload['review_outcome']['status']=='verified' else QualityState.NEEDS_REVIEW),repair_requests=directives,repair_routes=routes,findings=[{'code':'interaction-assignment','why':p} for p in report['problems']],input_files=(str(_path(ctx,'media_plan')),str(_path(ctx,'text_audit'))))
     except Exception as exc: return _boundary(ctx,exc)
 
 
@@ -1223,13 +952,6 @@ def _copy_static_resources(row,unit_id,figures_dir):
         if digest_file(target)!=resource['sha256']: raise ContractError('组合复制后资源字节不一致')
         paths[rel]=str(target)
     entry=deepcopy(row['entry']);field='svg' if row.get('svg') else 'file'
-    if row.get('code_product') and not reviews_frozen():
-        from ..blocks.media.validation import validate_media_report
-        from ..blocks.media.evidence_digest import validation_digest
-        validate_media_report(row['request'],row,row.get('validation'))
-        if row.get('state')!='fulfilled': raise ContractError('代码图片尚未通过实际画面审核')
-        entry['checks']={'ok':True,'basis':'actual_media_validation',
-            'validation_hash':validation_digest(row['validation'])}
     entry[field]='figures/'+str(unit_id)+'/'+row['request_id']+'/'+str(row.get('svg') or row.get('image'))
     return entry,paths
 
@@ -1239,7 +961,7 @@ def _render_reader_projection(ctx, *, key, units, chapter_units):
     _checkpoint(ctx)
     from ..blocks.render.diagnostics import build_reader_snapshot, annotate_reader_check
     from ..checks.offline import check_browser_execution
-    check_page=not reviews_frozen() or substantive_reviews_enabled()
+    check_page=review_enabled()
     run=_root(ctx).parent
     snapshot=build_reader_snapshot(run,unit_ids=list(units),out_dir=_root(ctx)/'reader-snapshots'/key,
         parse_root=Path(ctx.context.parse),require_complete_units=True)
@@ -1248,7 +970,7 @@ def _render_reader_projection(ctx, *, key, units, chapter_units):
     if out.is_symlink(): raise ContractError('reader output must not be symlink')
     if out.exists(): shutil.rmtree(out)
     shutil.copytree(source,out)
-    browser_report={'status':'not_run','ok':None,'detail':'审核已冻结（json_only）','review_mode':'json_only'}
+    browser_report={'status':'not_run','ok':None,'detail':'未执行实质审核','review_enabled':False}
     if check_page:
         browser_report=check_browser_execution(out,node=shutil.which('node'),workspace_root=Path(ctx.workspace.root)).as_dict()
         annotate_reader_check(out,browser_report)
@@ -1271,7 +993,7 @@ def render_stage(ctx):
     """Gather terminal local products through the same immutable reader as preview."""
     try:
         _checkpoint(ctx)
-        check_page=not reviews_frozen() or substantive_reviews_enabled()
+        check_page=review_enabled()
         catalog_path=Path(ctx.context.parse)/'chapters.json'
         catalog=read_json(catalog_path)
         selected=ctx.plan.resolved_scope

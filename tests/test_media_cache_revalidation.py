@@ -9,12 +9,12 @@ from aiforstudy.blocks.media.code_execution import execute_code
 from aiforstudy.blocks.media import validation
 from aiforstudy.core.digest import digest_file
 from aiforstudy.core.jsonio import write_json_atomic
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from test_media_code_contracts import approved_case
 from test_media_code_execution import mock_runtime
 
 
-@pytest.mark.parametrize('mode', ['full', 'balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 @pytest.mark.parametrize('source', ['previous', 'disk', 'both'])
 def test_common_cache_rechecks_review_dependency_without_new_candidate(tmp_path, monkeypatch, mode, source):
     c,a,request,program=approved_case()
@@ -22,12 +22,12 @@ def test_common_cache_rechecks_review_dependency_without_new_candidate(tmp_path,
     original=validation.validate_media
     def review(*args,**kw):
         report=original(*args,**kw)
-        report['review_outcome']={'status':'verified','review_mode':'balanced','review_status':'completed','reasons':[]}
+        report['review_outcome']={'status':'verified','review_enabled':True,'review_status':'completed','reasons':[]}
         return report
     monkeypatch.setattr(validation,'validate_media',review)
     kw=dict(content=c,approval=a,out_dir=tmp_path,client=object(),reviewer=object())
     deps={'generation_dependency_hash':'G','review_dependency_hash':'R1'}
-    with review_mode(mode):
+    with review_override(mode):
         old=execute_code(request,dependencies=deps,**kw)
         if source=='previous': (tmp_path/'result.json').unlink()
         changed=execute_code(request,dependencies={**deps,'review_dependency_hash':'R2'},
@@ -56,7 +56,7 @@ def test_real_balanced_revalidation_revokes_persisted_pass_and_preserves_journal
     reviewer=Reviewer([verdict('pass'),response])
     deps={'generation_dependency_hash':'G','review_dependency_hash':'R1'}
     kw=dict(content=c,approval=a,out_dir=tmp_path,client=object(),reviewer=reviewer)
-    with review_mode('balanced'):
+    with review_override(True):
         old=execute_code(request,dependencies=deps,**kw)
         assert old['state']=='fulfilled'
         new=execute_code(request,previous=old,dependencies={**deps,'review_dependency_hash':'R2'},**kw)
@@ -83,7 +83,7 @@ def test_balanced_same_identity_reuses_real_review_journal(tmp_path,monkeypatch)
         return [{'image_path':str(p),'image_hash':digest_file(p),'profile_id':'desktop'}]
     monkeypatch.setattr(validation,'capture_display',capture)
     reviewer=Reviewer([verdict('pass')]);kw=dict(content=c,approval=a,out_dir=tmp_path,client=object(),reviewer=reviewer)
-    with review_mode('balanced'):
+    with review_override(True):
         old=execute_code(request,**kw);new=execute_code(request,previous=old,**kw)
     assert len(reviewer.calls)==1 and calls['generate']==1 and len(new['code_attempts'])==1
 
@@ -95,7 +95,7 @@ def test_reviewed_draft_cannot_retain_pass_when_final_render_blocks(tmp_path,mon
     fake=validation.validate_media
     def review(*args,**kw):
         report=fake(*args,**kw)
-        report['review_outcome']={'status':'verified','review_mode':'balanced','review_status':'completed','reasons':[]}
+        report['review_outcome']={'status':'verified','review_enabled':True,'review_status':'completed','reasons':[]}
         if calls['review']==1:
             report.update(ok=False,decision='needs_review',review_failure={'kind':'timeout'},
                 issues=[{'code':'MEDIA_CALL_FAILED','message':'timeout'}])
@@ -103,7 +103,7 @@ def test_reviewed_draft_cannot_retain_pass_when_final_render_blocks(tmp_path,mon
         return report
     monkeypatch.setattr(validation,'validate_media',review)
     kw=dict(content=c,approval=a,out_dir=tmp_path,client=object(),reviewer=object())
-    with review_mode(mode):
+    with review_override(mode):
         old=execute_code(request,**kw)
         assert old['render_profile']=='draft'
         new=execute_code(request,previous=old,evidence_only=True,**kw)
@@ -114,7 +114,7 @@ def test_reviewed_draft_cannot_retain_pass_when_final_render_blocks(tmp_path,mon
     assert json.loads((tmp_path/'result.json').read_text())==new
 
 
-@pytest.mark.parametrize('mode',['full','balanced'])
+@pytest.mark.parametrize('mode',[True])
 @pytest.mark.parametrize('damage',['missing','corrupt'])
 def test_pending_review_bytes_are_checked_before_any_recovery_write(tmp_path,monkeypatch,mode,damage):
     from aiforstudy.errors import CapabilityError
@@ -124,11 +124,11 @@ def test_pending_review_bytes_are_checked_before_any_recovery_write(tmp_path,mon
         report=fake(*args,**kw)
         report.update(ok=False,decision='needs_review',review_failure={'kind':'timeout'},
             issues=[{'code':'MEDIA_CALL_FAILED','message':'timeout'}],
-            review_outcome={'status':'unverified','review_mode':'balanced','review_status':'incomplete','reasons':[]})
+            review_outcome={'status':'unverified','review_enabled':True,'review_status':'incomplete','reasons':[]})
         return report
     monkeypatch.setattr(validation,'validate_media',review)
     kw=dict(content=c,approval=a,out_dir=tmp_path,client=object(),reviewer=object())
-    with review_mode(mode):
+    with review_override(mode):
         old=execute_code(request,**kw)
         p=Path(old['source_dir'])/old['resources'][0]['relative_path']
         p.unlink() if damage=='missing' else p.write_bytes(b'corrupt')
@@ -167,7 +167,7 @@ def test_balanced_stage_disk_revalidation_uses_real_validator_and_journal(tmp_pa
     stages,ctx=configure_stage(tmp_path,monkeypatch,c,a,request,deps)
     reviewer=Reviewer([verdict('pass'),verdict('needs_review')])
     monkeypatch.setattr(stages,'_client',lambda *a,**kw:reviewer)
-    with review_mode('balanced'):
+    with review_override(True):
         stages.figures_stage(ctx)
         manifest=stages._path(ctx,'figures');old=json.loads(manifest.read_text())['payload']['requests'][0]
         assert old['state']=='fulfilled' and old['review_outcome']['status']=='verified'
@@ -188,13 +188,13 @@ def test_changed_review_failure_can_use_existing_bounded_code_repair_on_next_ent
         report.update(ok=not failed,decision='needs_review' if failed else 'accepted',
             issues=[{'code':'MEDIA_CRITERION_UNRESOLVED','message':'wrong endpoint'}] if failed else [],
             verdicts=[{'status':'fail','reason':'wrong endpoint','action':'fix endpoint'}] if failed else [],
-            review_outcome={'status':'known_error' if failed else 'verified','review_mode':'balanced',
+            review_outcome={'status':'known_error' if failed else 'verified','review_enabled':True,
                 'review_status':'completed','reasons':[]})
         return report
     monkeypatch.setattr(validation,'validate_media',review)
     kw=dict(content=c,approval=a,out_dir=tmp_path,client=object(),reviewer=object())
     deps={'generation_dependency_hash':'G','review_dependency_hash':'R1'}
-    with review_mode('balanced'):
+    with review_override(True):
         old=execute_code(request,dependencies=deps,**kw)
         deps['review_dependency_hash']='R2'
         failed=execute_code(request,previous=old,dependencies=deps,**kw)
@@ -217,7 +217,7 @@ def test_unknown_review_interruption_replays_reservation_without_redispatch(tmp_
         return [{'image_path':str(p),'image_hash':digest_file(p),'profile_id':'desktop'}]
     monkeypatch.setattr(validation,'capture_display',capture)
     reviewer=Reviewer([Cancelled('unknown after dispatch')]);kw=dict(content=c,approval=a,out_dir=tmp_path,client=object(),reviewer=reviewer)
-    with review_mode('balanced'):
+    with review_override(True):
         with pytest.raises(Cancelled): execute_code(request,**kw)
         saved=json.loads((tmp_path/'result.json').read_text())
         resumed=execute_code(request,previous=saved,**kw)
@@ -248,17 +248,17 @@ def test_generation_interruption_preserves_original_candidate_accounting(tmp_pat
     if failure=='unknown': assert resumed['code_attempts'][0]['state']=='interrupted_unknown'
 
 
-@pytest.mark.parametrize('mode',['full','balanced'])
+@pytest.mark.parametrize('mode',[True])
 @pytest.mark.parametrize('damage',['result_hash','outcome'])
 def test_fulfilled_cache_requires_current_receipt_even_with_same_review_identity(tmp_path,monkeypatch,mode,damage):
     c,a,request,program=approved_case();calls=mock_runtime(monkeypatch,program);fake=validation.validate_media
     def review(*args,**kw):
         report=fake(*args,**kw)
-        report['review_outcome']={'status':'verified','review_mode':'balanced','review_status':'completed','reasons':[]}
+        report['review_outcome']={'status':'verified','review_enabled':True,'review_status':'completed','reasons':[]}
         return report
     monkeypatch.setattr(validation,'validate_media',review)
     kw=dict(content=c,approval=a,out_dir=tmp_path,client=object(),reviewer=object())
-    with review_mode(mode):
+    with review_override(mode):
         old=execute_code(request,**kw)
         if damage=='result_hash': old['validation']['result_hash']='stale'
         else: old['validation'].update(ok=False,decision='needs_review')
@@ -354,17 +354,17 @@ def test_initial_final_interruption_resumes_same_program_without_draft_authority
     assert len(new['code_attempts'])==1
 
 
-@pytest.mark.parametrize('mode',['full','balanced','json_only'])
+@pytest.mark.parametrize('mode',[True,False])
 def test_failed_byte_restoration_retains_program_for_next_resume(tmp_path,monkeypatch,mode):
     from aiforstudy.blocks.media import code_runtime
     c,a,request,program=approved_case();calls=mock_runtime(monkeypatch,program);fake=validation.validate_media
     def review(*args,**kw):
         report=fake(*args,**kw)
-        report['review_outcome']={'status':'verified','review_mode':'balanced','review_status':'completed','reasons':[]}
+        report['review_outcome']={'status':'verified','review_enabled':True,'review_status':'completed','reasons':[]}
         return report
     monkeypatch.setattr(validation,'validate_media',review)
     kw=dict(content=c,approval=a,out_dir=tmp_path,client=object(),reviewer=object())
-    with review_mode(mode):
+    with review_override(mode):
         old=execute_code(request,**kw)
         (Path(old['source_dir'])/old['resources'][0]['relative_path']).unlink()
         render=code_runtime.render_generated_code
@@ -445,7 +445,7 @@ def test_balanced_animation_same_identity_does_not_repeat_validator(tmp_path,mon
     calls,reviews=_real_balanced_cache_runtime(monkeypatch,program)
     reviewer=Reviewer([verdict('pass')])
     kw=dict(content=c,approval=a,out_dir=tmp_path,client=object(),reviewer=reviewer)
-    with review_mode('balanced'):
+    with review_override(True):
         old=execute_code(request,**kw)
         new=execute_code(request,**kw)  # Only result.json supplies producer history.
         assert old['validation']['result_hash']==validation.result_digest(old)
@@ -463,7 +463,7 @@ def test_real_balanced_timeout_damaged_bytes_cannot_reset_review_journal(tmp_pat
     calls,reviews=_real_balanced_cache_runtime(monkeypatch,program)
     reviewer=Reviewer([TimeoutError('offline timeout'),verdict('pass')])
     kw=dict(content=c,approval=a,out_dir=tmp_path,client=object(),reviewer=reviewer)
-    with review_mode('balanced'):
+    with review_override(True):
         old=execute_code(request,**kw)
         assert old['validation']['ok'] is None and old['validation']['review_failure']['kind']=='timeout'
         before=(tmp_path/'result.json').read_bytes()
@@ -486,7 +486,7 @@ def test_balanced_pending_review_upgrade_with_intact_bytes_remains_allowed(tmp_p
     reviewer=Reviewer([TimeoutError('offline timeout'),verdict('pass')])
     kw=dict(content=c,approval=a,out_dir=tmp_path,client=object(),reviewer=reviewer)
     deps={'generation_dependency_hash':'G','review_dependency_hash':'R1'}
-    with review_mode('balanced'):
+    with review_override(True):
         old=execute_code(request,dependencies=deps,**kw)
         new=execute_code(request,previous=old,dependencies={**deps,'review_dependency_hash':'R2'},**kw)
     assert new['state']=='fulfilled' and new['review_dependency_hash']=='R2'
@@ -502,7 +502,7 @@ def test_balanced_new_generation_does_not_restore_old_incomplete_evidence(tmp_pa
     reviewer=Reviewer([TimeoutError('offline timeout'),verdict('pass')])
     kw=dict(content=c,approval=a,out_dir=tmp_path,client=object(),reviewer=reviewer)
     deps={'generation_dependency_hash':'G1','review_dependency_hash':'R'}
-    with review_mode('balanced'):
+    with review_override(True):
         old=execute_code(request,dependencies=deps,**kw)
         (Path(old['source_dir'])/old['resources'][0]['relative_path']).unlink()
         new=execute_code(request,previous=old,dependencies={**deps,'generation_dependency_hash':'G2'},**kw)
@@ -523,7 +523,7 @@ def test_balanced_pre_review_failure_can_restore_lost_bytes(tmp_path,monkeypatch
     def unavailable(*a,**kw): raise RuntimeError('offline '+phase+' unavailable')
     monkeypatch.setattr(validation,method,unavailable)
     kw=dict(content=c,approval=a,out_dir=tmp_path,client=object(),reviewer=reviewer)
-    with review_mode('balanced'):
+    with review_override(True):
         old=execute_code(request,**kw)
         assert old['validation']['review_failure']['kind']==phase
         assert not reviewer.calls and not list(tmp_path.rglob('review-corrections-*.json'))
@@ -552,7 +552,7 @@ def test_restored_bytes_are_persisted_before_unknown_balanced_review_dispatch(tm
     monkeypatch.setattr(code_runtime,'render_generated_code',changing_render)
     reviewer=Reviewer([verdict('pass'),Cancelled('unknown restored review dispatch'),verdict('pass')])
     kw=dict(content=c,approval=a,out_dir=tmp_path,client=object(),reviewer=reviewer)
-    with review_mode('balanced'):
+    with review_override(True):
         old=execute_code(request,**kw)
         (Path(old['source_dir'])/old['resources'][0]['relative_path']).unlink()
         with pytest.raises(Cancelled,match='unknown restored review'):

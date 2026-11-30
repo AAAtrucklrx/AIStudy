@@ -5,7 +5,7 @@ import subprocess
 import pytest
 from aiforstudy.core.digest import digest_of
 from aiforstudy.errors import ContractError
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from test_content_v4_reader_contract import candidate, catalog
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -101,14 +101,14 @@ def test_layout_spanning_blocks_and_order_ignore_runtime_ids():
     assert build(doc,[{**row,'run_id':'different-run'}],workspace_root=ROOT,display_policy={})==layout
 
 
-@pytest.mark.parametrize('mode', ['full', 'balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 @pytest.mark.parametrize('edge', ['before', 'after'])
 def test_usable_paragraph_location_survives_review_mode(mode, edge):
     raw='首段。\n\n尾段。'; doc=document(raw)
     anchor='尾段。' if edge=='before' else '首段。'
     row=mount(doc,raw,anchor)
     row['edge']=edge
-    with review_mode(mode):
+    with review_override(mode):
         layout=api()(doc,[row],workspace_root=ROOT,display_policy={})
     placed=layout['mounts'][0]
     block=next(b for b in layout['blocks'] if b['block_id']==placed['resolved_block_id'])
@@ -117,7 +117,7 @@ def test_usable_paragraph_location_survives_review_mode(mode, edge):
     assert raw[block['source_start_cp']:block['source_end_cp']]==anchor
 
 
-@pytest.mark.parametrize('mode', ['balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 @pytest.mark.parametrize('locator', ['span_only', 'anchor_only', 'wrong_span', 'stale_metadata'])
 def test_limited_layout_keeps_usable_location_without_identity_gate(mode, locator):
     raw='首段。\n\n尾段。'; doc=document(raw); row=mount(doc,raw,'首段。')
@@ -126,13 +126,13 @@ def test_limited_layout_keeps_usable_location_without_identity_gate(mode, locato
     if locator=='wrong_span': row['requested_span_cp']=[50,60]
     if locator=='stale_metadata': row.update(owner_id='old-owner',field_hash='old-hash',source_hash='old-source')
     before=deepcopy(row)
-    with review_mode(mode):
+    with review_override(mode):
         layout=api()(doc,[row],workspace_root=ROOT,display_policy={})
     assert layout['mounts'][0]['requested_span_cp']==[0,3]
     assert row==before
 
 
-@pytest.mark.parametrize('mode', ['balanced', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 @pytest.mark.parametrize('edge', ['before', 'after'])
 @pytest.mark.parametrize('locator', ['missing', 'out_of_range', 'wrong_type', 'whitespace', 'unknown_anchor', 'missing_field'])
 def test_limited_layout_falls_back_when_location_cannot_be_used(mode, edge, locator):
@@ -145,7 +145,7 @@ def test_limited_layout_falls_back_when_location_cannot_be_used(mode, edge, loca
     if locator=='whitespace': row['requested_span_cp']=[3,5]
     if locator=='unknown_anchor': row.update(requested_span_cp=[0,3],anchor_text='不存在')
     if locator=='missing_field': row['target_pointer']='/missing'
-    with review_mode(mode):
+    with review_override(mode):
         layout=api()(doc,[row],workspace_root=ROOT,display_policy={})
     placed=layout['mounts'][0]
     assert placed['requested_span_cp']==[0,len(raw)]

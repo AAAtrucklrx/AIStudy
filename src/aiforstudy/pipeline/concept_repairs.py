@@ -153,7 +153,7 @@ def collect_review_refreshes(products):
 
 def drain_body_repairs(runner, pending, in_flight):
     """Wait for a unit's workers, then reuse its existing bounded repair path."""
-    if runner._review_mode != 'balanced' or runner.services.cancel.cancelled:
+    if not runner._review_enabled or runner.services.cancel.cancelled:
         return
     products = runner.store.work/'products'
     registry = products/'concepts/corrections.json'

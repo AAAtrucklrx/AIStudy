@@ -10,7 +10,7 @@ from aiforstudy.blocks.content.prompt import build_content_messages
 from aiforstudy.blocks.content.prompt_context import compact_content_context
 from aiforstudy.blocks.content.review import review_content
 from aiforstudy.blocks.content.source_context import SourceContext
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from aiforstudy.pipeline import content_stages as stages
 from support.content_case import teaching_case, authoring
 from support.prompt_context import expand_prompt_material as expand
@@ -46,7 +46,7 @@ def rich_source():
     return content, source
 
 
-@pytest.mark.parametrize('mode', ['balanced', 'full'])
+@pytest.mark.parametrize('mode', [True])
 @pytest.mark.parametrize('role', ['author', 'reviewer', 'repair'])
 def test_compact_input_retains_whole_source_candidate_ids_and_exact_evidence(mode, role):
     content, source = rich_source()
@@ -54,7 +54,7 @@ def test_compact_input_retains_whole_source_candidate_ids_and_exact_evidence(mod
         'candidate_content' if role == 'reviewer' else 'content': content,
         'available_theorem_names': ['前文定理']}
     before = deepcopy(frozen)
-    with review_mode(mode):
+    with review_override(mode):
         messages = build_content_messages(role, frozen, load_content_policy())
     payload = json.loads(messages[1]['content'])
     view = payload['frozen_context'] if role == 'author' else payload['frozen_context']['source_context']
@@ -70,7 +70,7 @@ def test_compact_input_retains_whole_source_candidate_ids_and_exact_evidence(mod
         assert expanded[key][rows][:2] == source[key][rows][:2]
         assert all(row.get('formal') is None and row.get('markdown') is None for row in view[key][rows][2:])
     assert len(json.dumps(view, ensure_ascii=False)) < len(json.dumps(source, ensure_ascii=False)) * .65
-    if mode == 'balanced':
+    if mode == True:
         assert json.dumps(view, ensure_ascii=False).count(json.dumps(source['source_text'], ensure_ascii=False)) == 1
     else:
         assert ''.join(row['text'] for row in payload['source_lines']) == source['source_text']
@@ -98,7 +98,7 @@ def test_actual_author_reviewer_and_repair_use_compact_view_with_same_frozen_sou
     ctx = stage_context(tmp_path)
     monkeypatch.setattr(stages, '_available_theorem_names', lambda *_: ['前文定理'])
     client = Client([authoring(content), verdicts(), authoring(content)])
-    with review_mode('balanced'):
+    with review_override(True):
         source_digest = SourceContext.model_validate(source).digest
         authored = generate_content(source, load_content_policy(), client, available_theorem_names=['前文定理'])
         review_content(content, {}, source, (), None, client, available_theorem_names=['前文定理'])
@@ -131,7 +131,7 @@ def test_current_theorem_keeps_complete_source_definition_even_with_same_externa
 def test_new_compact_review_journal_replays_without_an_additional_api_call(tmp_path):
     content, source = rich_source()
     client = Client(['{"verdicts":', verdicts()])
-    with review_mode('balanced'):
+    with review_override(True):
         first = review_content(content, {}, source, (), None, client,
             correction_journal=tmp_path/'review.json', available_theorem_names=['前文定理'])
         replay = review_content(content, {}, source, (), None, client,
@@ -150,7 +150,7 @@ def test_new_compact_review_journal_replays_without_an_additional_api_call(tmp_p
 def test_full_numbered_source_is_readable_and_exactly_reconstructs_line_endings(text):
     _, source = rich_source()
     source['source_text'] = text
-    with review_mode('full'):
+    with review_override(True):
         payload = json.loads(build_content_messages('author', source, load_content_policy())[1]['content'])
     lines = payload['source_lines']
     assert [row['line'] for row in lines] == list(range(1, len(lines)+1))

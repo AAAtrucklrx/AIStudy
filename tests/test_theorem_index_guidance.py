@@ -9,12 +9,12 @@ from aiforstudy.blocks.content.content_policy import load_content_policy
 from aiforstudy.blocks.content.prompt import build_content_messages
 from aiforstudy.blocks.content.review import review_content
 from aiforstudy.blocks.content.source_context import FrozenReferenceCatalog
-from aiforstudy.core.review_mode import review_mode
+from aiforstudy.core.review_mode import review_override
 from support.content_case import teaching_case
 from test_balanced_content_review import Client
 
 
-@pytest.mark.parametrize('mode', ['balanced', 'full', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 @pytest.mark.parametrize('role', ['author', 'repair', 'reviewer'])
 def test_actual_messages_carry_theorem_mainline_and_reuse_rules(mode, role):
     content, source = teaching_case()
@@ -26,7 +26,7 @@ def test_actual_messages_carry_theorem_mainline_and_reuse_rules(mode, role):
     request = source if role == 'author' else {'source_context': source, 'content': content}
     request['available_theorem_names'] = [row['name'] for row in previous]
     before = deepcopy(request)
-    with review_mode(mode):
+    with review_override(mode):
         messages = build_content_messages(role, request, load_content_policy())
     payload = json.loads(messages[1]['content'])
     frozen = payload['frozen_context']
@@ -44,12 +44,12 @@ def test_actual_messages_carry_theorem_mainline_and_reuse_rules(mode, role):
     assert '保留实际编号和适用条件' not in json.dumps(payload, ensure_ascii=False)
 
 
-@pytest.mark.parametrize('mode', ['balanced', 'full', 'json_only'])
+@pytest.mark.parametrize('mode', [True, False])
 @pytest.mark.parametrize('role', ['author', 'repair'])
 def test_actual_author_and_repair_payloads_show_one_existing_theorem_object(mode, role):
     _, source = teaching_case()
     source['available_theorem_names'] = []
-    with review_mode(mode):
+    with review_override(mode):
         payload = json.loads(build_content_messages(role, source, load_content_policy())[1]['content'])
     example = payload['theorem_index_example']
     content = example['content']
@@ -84,7 +84,7 @@ def test_theorem_review_uses_existing_criteria_call_and_verdict_authority(status
     reason = '离线固定判词：这里只验证既有路由，不代表真实定理审阅。'
     answer = {'verdicts': [{'status': status, 'reason': reason}]}
     client = Client([answer])
-    with review_mode('balanced'):
+    with review_override(True):
         report = review_content(content, {}, source, (), None, client).as_dict()
     assert len(client.calls) == 1
     frozen = json.loads(client.calls[0][0][1]['content'])['frozen_context']
