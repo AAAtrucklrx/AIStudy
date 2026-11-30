@@ -31,6 +31,13 @@ class ConceptRegistry:
         units = set(units)
         return [row for row in self.entries if row['introduced_in'] in units]
 
+    def discard_units(self, units):
+        units = set(units)
+        entries = [row for row in self.entries if row['introduced_in'] not in units]
+        if entries != self.entries:
+            write_json_atomic(self.path, {'concepts': entries})
+            self.entries = entries
+
     def register_unit_concepts(self, unit_id, items):
         """Append new names and return the ID selected for each normalized name."""
         known = {}

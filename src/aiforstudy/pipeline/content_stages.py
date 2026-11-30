@@ -295,17 +295,12 @@ def _merge_balanced_media(previous, revised):
 
 def _structure_blocked_units(ctx):
     """用户 2026-10-20 定：原文归属有歧义的单元只拦它自己（结构阶段记在 blocked_units）。"""
-    path = _root(ctx) / 'structure' / 'structure.json'
+    path = _root(ctx) / 'prepare' / 'prepare.json'
     return set(((read_json_soft(path) or {}).get('payload') or {}).get('blocked_units') or ())
 
 
-def _spent_content_rounds(ctx, journal_dir):
-    # Earlier authoring identities and pre-local-loop rounds still consume this unit’s allowance.
-    earlier = sum(path.parent != journal_dir for path in journal_dir.parent.glob('*/repair-*.json'))
-    state = read_json_soft(_root(ctx).parent.parent / 'state.json') or {}
-    historical = (state.get('repair_states') or {}).get(_unit(ctx), {})
-    rounds = (historical.get('content_rounds_by_artifact') or {}).get('lesson:' + _unit(ctx), 0)
-    return earlier + rounds
+def _spent_content_rounds(journal_dir):
+    return sum(path.parent != journal_dir for path in journal_dir.parent.glob('*/repair-*.json'))
 
 
 def _review_content_loop(ctx, authored, context, policy, client, *, journal_dir,
@@ -367,7 +362,7 @@ def _review_content_loop(ctx, authored, context, policy, client, *, journal_dir,
 def lesson_stage(ctx):
     ctx.services.cancel.checkpoint()
     if _unit(ctx) in _structure_blocked_units(ctx):
-        return StageResult.blocked(ctx.node.stage, f'{_unit(ctx)} 的原文归属有未裁决歧义（见结构阶段产物）')
+        return StageResult.blocked(ctx.node.stage, f'{_unit(ctx)} 的原文归属有未裁决歧义（见教材准备产物）')
     T, unit = _t(), _unit(ctx)
     base = _root(ctx) / 'content' / unit
     try:
@@ -412,7 +407,7 @@ def lesson_stage(ctx):
         content, media, review, failure, author_response_hash = _review_content_loop(
             ctx, authored, context, policy, client, journal_dir=journal_dir,
             response_sink=preserve_response, author_response_hash=author_response_hash,
-            spent_rounds=_spent_content_rounds(ctx, journal_dir))
+            spent_rounds=_spent_content_rounds(journal_dir))
         frozen, head, refs = _publish_revision(ctx, content, context,
             author_media=media, author_response_hash=author_response_hash)
         identity = content_identity(frozen, context['reference_catalog'], policy_digest=policy.digest)
@@ -428,29 +423,22 @@ def lesson_stage(ctx):
         files = tuple(str(Path(ctx.context.parse) / name) for name in context['source_inputs'] if name != 'textbook')
         if 'video-evidence/current.json' not in context['source_inputs']:
             files += (str(Path(ctx.context.parse) / 'video-evidence/current.json'),)
-        return StageResult.ok(ctx.node.stage, outputs=(*refs, envelope, *_author_generation_artifacts(ctx)),
-            findings=[{'code': 'REVIEW_INCOMPLETE', 'why': failure['reason']}] if failure else [],
+        findings = [*review['warnings'], *review['issues']]
+        if failure:
+            findings.append({'code': 'REVIEW_INCOMPLETE', 'why': failure['reason']})
+        result = dict(outputs=(*refs, envelope, *_author_generation_artifacts(ctx)),
+            findings=findings,
             input_files=files + (str(Path(ctx.context.parse) / context['original_text']), str(imported_path)))
+        if review['status'] == 'fail':
+            return StageResult.failed(ctx.node.stage, '；'.join(issue['message'] for issue in review['issues']),
+                                      quality_state=QualityState.REJECTED, **result)
+        quality = QualityState.ACCEPTED if review['status'] in REVIEW_PASSED else (
+            QualityState.NEEDS_REVIEW if review_enabled() else QualityState.NOT_CHECKED)
+        return StageResult.ok(ctx.node.stage, quality_state=quality, **result)
     except Exception as exc:
         reraise_control_error(exc)
         return StageResult.blocked(ctx.node.stage, f'content author blocked: {type(exc).__name__}: {exc}',
             outputs=_author_generation_artifacts(ctx))
 
 
-def text_audit_stage(ctx):
-    """Publish the finished lesson's review at the existing graph entry point."""
-    ctx.services.cancel.checkpoint()
-    T, unit = _t(), _unit(ctx)
-    lesson_path = _root(ctx) / 'lesson' / f'{unit}.json'
-    lesson = read_json(lesson_path)['payload']
-    payload = lesson['review']
-    result = payload['review_outcome']
-    ref = T._emit(ctx, name='text_audit', kind='audit.text', file_type='ContentAuditV2', payload=payload,
-        inputs={'content': payload['content_hash'], 'review_enabled': payload['review_enabled']},
-        path=_root(ctx) / 'text_audit' / f'{unit}.json')
-    if result['status'] == 'fail':
-        return StageResult.failed(ctx.node.stage, '；'.join(issue['message'] for issue in result['issues']),
-            outputs=(ref,), quality_state=QualityState.REJECTED)
-    quality = QualityState.ACCEPTED if result['status'] in REVIEW_PASSED else (
-        QualityState.NEEDS_REVIEW if payload['review_enabled'] else QualityState.NOT_CHECKED)
-    return StageResult.ok(ctx.node.stage, outputs=(ref,), quality_state=quality, findings=result['warnings'])
+__all__ = ["lesson_stage"]

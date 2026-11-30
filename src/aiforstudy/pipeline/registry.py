@@ -1,22 +1,21 @@
-"""The sole production registry; historical runs are read-only."""
-from .graph import GRAPH_VERSION,CANONICAL_STAGES
-from .services import StageRegistry
+"""Stage implementations for the current execution graph."""
 from ..errors import ContractError
+from .graph import CANONICAL_STAGES, GRAPH_VERSION
+from .services import StageRegistry
+
 
 def release_registry(*, graph_version=GRAPH_VERSION):
     if graph_version != GRAPH_VERSION:
-        raise ContractError("旧图只读；新运行只支持 graph " + GRAPH_VERSION)
-    from .preparation import preparation_stages
-    from .content_stages import lesson_stage,text_audit_stage
-    from .media_stages import media_plan_stage,figures_stage,audit_stage,interaction_stage,render_stage
-    from .delivery_stage import delivery_stage
-    from .source_format_stage import source_format_stage
-    stages = {**preparation_stages(),"lesson":lesson_stage,"text_audit":text_audit_stage,
-              "media_plan":media_plan_stage,"figures":figures_stage,"audit":audit_stage,
-              "interaction":interaction_stage,"render":render_stage,"delivery":delivery_stage,
-              "source_format":source_format_stage}
-    if set(stages) != {stage.name for stage in CANONICAL_STAGES}:
-        raise ContractError("production registry differs from canonical graph")
-    registry=StageRegistry(stages)
-    registry.graph_version=GRAPH_VERSION
+        raise ContractError(f"图版本 {graph_version} 只读；请用 {GRAPH_VERSION} 新建运行")
+    from .content_stages import lesson_stage
+    from .delivery_stage import build_stage
+    from .media_stages import interaction_stage, media_stage
+    from .preparation import parse_stage, prepare_stage
+
+    implementations = {'parse': parse_stage, 'prepare': prepare_stage, 'lesson': lesson_stage,
+                       'media': media_stage, 'interaction': interaction_stage, 'build': build_stage}
+    if implementations.keys() != {spec.name for spec in CANONICAL_STAGES}:
+        raise ContractError('阶段实现与阶段图不一致')
+    registry = StageRegistry(implementations)
+    registry.graph_version = GRAPH_VERSION
     return registry

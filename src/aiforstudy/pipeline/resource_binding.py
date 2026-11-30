@@ -998,7 +998,8 @@ def resume_guard(*, state: Mapping | None, plan: Mapping | None = None,
     2. 有 `graph_version` 但与当前 `GRAPH_VERSION` 不同 → 跨版本同样不原地升级；
     3. 一致 → 允许（后续仍按节点指纹复用）。
     """
-    state = dict(state) if isinstance(state, Mapping) else {}
+    has_state = isinstance(state, Mapping)
+    state = dict(state) if has_state else {}
     plan = dict(plan) if isinstance(plan, Mapping) else {}
     resolved_run = str(run_id or state.get("run_id") or "")
     if not state and not plan:
@@ -1008,7 +1009,7 @@ def resume_guard(*, state: Mapping | None, plan: Mapping | None = None,
                      "**没有这个 run**，不是 legacy 判定；交由读取方报"
                      "「没有这次运行的记录」，请核对 run_id（`aifs runs` 可列出）"),
             command="", graph_version="", run_id=resolved_run)
-    graph_version = str(state.get("graph_version") or plan.get("graph_version") or "")
+    graph_version = str((state if has_state else plan).get("graph_version") or "")
     resolved_book = str(book_id or state.get("book_id") or "")
     scope = [str(u) for u in units] or [str(u) for u in (plan.get("resolved_scope") or ())]
     command = new_run_command(resolved_book, scope)

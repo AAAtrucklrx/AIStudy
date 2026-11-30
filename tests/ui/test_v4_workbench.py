@@ -45,14 +45,14 @@ def test_http_legacy_resume_is_rejected_with_entire_directory_unchanged(tmp_path
 
 def test_workbench_reads_registered_current_requirements_without_old_fallback(tmp_path):
     from aiforstudy.contracts.artifact import ArtifactRef
-    work=tmp_path/'work';path=work/'products/media_plan/CH01-S01.json';path.parent.mkdir(parents=True)
+    work=tmp_path/'work';path=work/'products/media/CH01-S01.json';path.parent.mkdir(parents=True)
     payload={'unit_id':'CH01-S01','revision':2,'content_hash':'current','decisions':[{'target_id':'s1','reason':'解释关系','request_ids':['R1']}],'requests':[{'request_id':'R1','learning_goal':'看懂关系','placement':{'target_pointer':'/body_markdown'}}]}
-    path.write_text(json.dumps({'payload':payload}))
-    ref=ArtifactRef(book_id='b',kind='media.requirements',logical_key='U',path=path,producer_stage='media_plan').with_content().as_dict()
-    state={'nodes':{'media_plan:CH01-S01':{'stage':'media_plan','scope_key':'CH01-S01','quality_state':'accepted','outputs':[ref]}}}
-    rows=ControlServer._v4_products(SimpleNamespace(work=work),state)
+    path.write_text(json.dumps({'payload':{'requirements': payload}}))
+    ref=ArtifactRef(book_id='b',kind='media.manifest',logical_key='U',path=path,producer_stage='media').with_content().as_dict()
+    state={'nodes':{'media:CH01-S01':{'stage':'media','scope_key':'CH01-S01','quality_state':'accepted','outputs':[ref]}}}
+    rows=ControlServer._run_products(SimpleNamespace(work=work),state)
     assert rows['media_requirements'][0]['revision']==2
     assert rows['media_requirements'][0]['requests'][0]['learning_goal']=='看懂关系'
     path.write_text('{}')
-    stale=ControlServer._v4_products(SimpleNamespace(work=work),state)
+    stale=ControlServer._run_products(SimpleNamespace(work=work),state)
     assert stale['media_requirements'][0]['valid'] is False

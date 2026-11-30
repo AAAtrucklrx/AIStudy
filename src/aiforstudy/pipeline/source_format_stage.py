@@ -2,16 +2,14 @@
 from pathlib import Path
 
 from ..blocks.content import material_formatting, generation_corrections
-from ..contracts.enums import QualityState
-from ..contracts.stage import StageResult
 from ..core.digest import digest_bytes, digest_file, digest_of
 from ..core.jsonio import read_json_soft, write_json_atomic
 from .gateway_client import _gateway_client
 from .services import reraise_control_error
-from .stage_io import _emit, _store_root
+from .stage_io import _store_root
 
 
-def source_format_stage(ctx):
+def format_source_materials(ctx):
     """The existing material boundary selects input; no source discovery or review."""
     parse = Path(ctx.context.parse)
     source = parse / 'source_materials.json'
@@ -35,7 +33,7 @@ def source_format_stage(ctx):
     models = config('models.json') if callable(config) else {}
     implementation = {str(Path(module.__file__).name): digest_file(Path(module.__file__))
                       for module in (material_formatting, generation_corrections)}
-    root = _store_root(ctx) / 'products/source_format'
+    root = _store_root(ctx) / 'products/prepare/formatting'
     formatted, findings = {}, []
     client = None
     for row in materials:
@@ -80,11 +78,4 @@ def source_format_stage(ctx):
             ctx.log('独立资料格式整理未完成，展示原文', material_id=identity, reason=reason)
         write_json_atomic(saved_path, {'input_hash': fingerprint, 'result': output})
         formatted[identity] = output
-    ref = _emit(ctx, name='source_format', kind='source.formatted',
-        file_type='source_material_formatting', path=root / 'book.json',
-        payload={'materials': formatted, 'review_status': 'not_run',
-                 'note': '仅整理未进入正文生成单元的独立资料格式；原文保留，不作答案正确性认证'},
-        inputs={str(p): digest_file(p) if p.is_file() else None for p in dict.fromkeys(inputs)},
-        findings=findings)
-    return StageResult.ok(ctx.node.stage, outputs=(ref,), quality_state=QualityState.NOT_CHECKED,
-        findings=findings, input_files=tuple(str(p) for p in dict.fromkeys(inputs)))
+    return formatted, findings, tuple(map(str, inputs))

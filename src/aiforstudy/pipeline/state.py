@@ -248,7 +248,11 @@ class RunStore:
         且每个输出在盘上仍然对得上自己的内容摘要。方案 §11：
         "读取前验证产物哈希和来源，**缓存损坏会失效**"。
         """
-        if not node.finished_ok() or not node.inputs_digest:
+        from .graph import STAGE_BY_NAME
+        spec = STAGE_BY_NAME.get(node.stage)
+        applicable = (spec is not None and spec.allow_not_applicable
+                      and node.execution_state is ExecutionState.NOT_APPLICABLE)
+        if (not node.finished_ok() and not applicable) or not node.inputs_digest:
             return False
         if node.inputs_digest != inputs_digest:
             return False

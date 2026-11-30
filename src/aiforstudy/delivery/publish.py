@@ -230,12 +230,12 @@ def publish_candidate(*, store, context, scope: tuple[str, ...],
 
     if not scope or len(scope) != len(set(scope)):
         raise ContractError('发布必须有无重复的已固定范围')
-    state = store.node_states().get('delivery')
+    state = store.node_states().get('build')
     if state is None or not state.finished_ok() or state.quality_state.value != 'accepted':
-        raise ContractError('缺 accepted delivery 阶段，不能发布')
+        raise ContractError('缺 accepted build 阶段，不能发布')
     artifacts = [ArtifactRef.from_dict(raw).verify() for raw in state.outputs]
     refs = [r for r in artifacts if r.kind == 'delivery.scope' and r.book_id == context.book_id
-            and r.producer_stage == 'delivery' and r.path.resolve().is_relative_to(store.work.resolve())]
+            and r.producer_stage == 'build' and r.path.resolve().is_relative_to(store.work.resolve())]
     if len(refs) != 1:
         raise ContractError('交付范围产物缺失/重复/身份不匹配')
     delivery = (read_json_soft(refs[0].path) or {}).get('payload') or {}
@@ -243,7 +243,7 @@ def publish_candidate(*, store, context, scope: tuple[str, ...],
     if acceptance.get('passed') is not True or acceptance.get('blocked') is True:
         raise ContractError('真实浏览器验收未通过，不能发布')
     runtime = [c for c in acceptance.get('checks') or [] if c.get('name') == 'browser-execution']
-    if len(runtime) != 1 or runtime[0].get('status') != 'accepted':
+    if not runtime or any(check.get('status') != 'accepted' for check in runtime):
         raise ContractError('缺实际浏览器执行证据，不能发布')
     tree = store.work / 'legacy/render'
     members = delivery.get('members') or {}
@@ -266,11 +266,12 @@ def publish_candidate(*, store, context, scope: tuple[str, ...],
         safe_relative(chapter)
         if f'{chapter}/index.html' not in members:
             raise ContractError(f'交付缺章页面：{chapter}')
-        rendered = (read_json_soft(store.work / 'products/render' / f'{chapter}.json') or {}).get('payload') or {}
-        rendered_units.extend(rendered.get('units') or [])
+        rendered = delivery['stage_receipts'][chapter]
+        rendered_units.extend(rendered.get('rendered_units') or [])
     if len(rendered_units) != len(set(rendered_units)) or set(rendered_units) != set(scope):
         raise ContractError('渲染产物没有逐项覆盖发布范围')
-    if any(PurePosixPath(name).parts[0] not in chapters for name in members):
+    roots = {*chapters, 'book'} if delivery.get('book_reader') else set(chapters)
+    if any(PurePosixPath(name).parts[0] not in roots for name in members):
         raise ContractError('清单包含范围之外的资源')
 
     catalog = read_json_soft(Path(context.parse) / 'chapters.json') or {}

@@ -24,12 +24,7 @@ pre { background:color-mix(in srgb,var(--fg) 5%,transparent); padding:12px; bord
 /* T10：失败卡与媒体/审核时间线 */
 .failure-cards { flex-direction:column; }
 .failure-card { border:1px solid var(--line); border-radius:10px; padding:14px 16px; background:var(--surface); }
-.failure-card.incomplete { border-color:#b4552f; }
 .failure-card h3 { margin:0 0 8px; font-size:14px; overflow-wrap:anywhere; }
-.failure-card dl { display:grid; grid-template-columns:max-content 1fr; gap:4px 12px; margin:0; font-size:13px; }
-.failure-card dt { color:var(--muted); white-space:nowrap; }
-.failure-card dd { margin:0; overflow-wrap:anywhere; }
-.failure-card dd.missing { color:#b4552f; }
 #media-timeline .timeline-group { border:1px solid var(--line); border-radius:8px; padding:10px 14px; margin:8px 0; }
 #media-timeline .timeline-group h3 { margin:0 0 6px; font-size:13.5px; }
 #media-timeline .stage { font-size:12px; margin:3px 0; overflow-wrap:anywhere; }

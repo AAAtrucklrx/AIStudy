@@ -34,7 +34,7 @@ import re
 import secrets
 import threading
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -52,13 +52,13 @@ from ..core.workspace import Workspace, open_workspace
 from ..delivery.resources import iter_chunks, mime_for, parse_range_header, range_for_response
 from ..errors import AifsError, ConfigError, ContractError
 from ..pipeline.engine import build_engine, execute
-from ..pipeline.graph import build_graph, PREPARATION_STAGES, PARSE_STAGES
+from ..pipeline.graph import GRAPH_VERSION, PREPARATION_STAGES
 from ..pipeline.lease import is_book_active
-from ..pipeline.services import CancelToken
+from ..pipeline.services import CancelToken, Providers
 from ..pipeline.state import RunStore, book_runs_root, read_state_summary
 from ..pipeline.events import KIND_RUN_FINISHED, KIND_RUN_STARTED
 from .api import capabilities_payload, normalize_request
-from .feedback import build_timeline, collect_failure_cards
+from .feedback import stage_label, build_timeline, collect_failure_cards
 
 ROUTE_RE = re.compile(r"^/api/(?P<name>[a-z_]+)(?:/(?P<arg>[^/?]+))?(?:/(?P<sub>[a-z_]+))?$")
 
@@ -200,7 +200,6 @@ class ControlServer:
                 if not (path / "state.json").is_file():
                     continue
                 payload = read_json_soft(path / "state.json") or {}
-                from ..pipeline.graph import GRAPH_VERSION
                 if payload.get("graph_version") != GRAPH_VERSION:
                     continue  # Historical graphs are read-only, including UI startup.
 
@@ -463,7 +462,7 @@ class ControlServer:
 
     def api_plan(self, body: dict) -> dict:
         request = normalize_request(body, self.workspace)
-        engine = build_engine(request, self.workspace)
+        engine = build_engine(request, self.workspace, providers=Providers())
         payload = engine.plan_payload()
         # 界面要能把"哪些按钮可用"从服务端拿到，而不是前端自己判断（§5）
         payload["capabilities"] = capabilities_payload(self.workspace)
@@ -542,6 +541,10 @@ class ControlServer:
         payload["last_event_seq"] = store.events.last_seq
         payload["request"] = read_json_soft(store.request_path) or {}
         payload["plan"] = read_json_soft(store.plan_path) or {}
+        from ..pipeline.resource_binding import resume_guard
+        resume = resume_guard(state=payload, plan=payload['plan'], run_id=run_id)
+        payload['resume_allowed'] = resume.allowed
+        payload['resume_note'] = '' if resume.allowed else resume.message
         payload["progress"] = self._progress(store, payload)
         payload["quality_status"] = self._quality_status(payload)
         payload["execution_complete"] = payload.get("status") in {"succeeded", "needs_review"} and bool(payload.get("nodes")) and all(
@@ -549,22 +552,18 @@ class ControlServer:
             for node in payload["nodes"].values())
         payload["previews"] = self._previews(store, payload) + self._diagnostic_previews(store, payload)
         payload["book_active"] = self._same_book_running(str(payload.get("book_id") or ""))
-        # ── T10 工作台反馈 ────────────────────────────────────────────────
-        # `failure_cards`：每张失败卡回答八件事（卡点／方法／标准／责任方／当前版本／
-        # 前次失败／已耗轮次／停下原因），数据来自**已落盘的**工单与返修账。
-        # `media_timeline`：text_audit 与媒体规划／draft／检查／final 的事件（带中文标签）。
         limits = self._attempt_limits()
         payload["attempt_limits"] = limits
-        payload["failure_cards"] = collect_failure_cards(store_root=store.root, state=payload)
+        payload["failure_cards"] = collect_failure_cards(payload)
         payload["media_timeline"] = build_timeline(store.events_after())
-        payload.update(self._v4_products(store, payload))
+        payload.update(self._run_products(store, payload))
         return payload
 
     @staticmethod
-    def _v4_products(store, state) -> dict:
+    def _run_products(store, state) -> dict:
         from ..contracts.artifact import ArtifactRef
         result = {"content_versions": [], "media_requirements": []}
-        kinds = {"lesson.unit": "content_versions", "media.requirements": "media_requirements"}
+        kinds = {"lesson.unit": "content_versions", "media.manifest": "media_requirements"}
         for node in (state.get("nodes") or {}).values():
             for raw in node.get("outputs") or ():
                 group = kinds.get(raw.get("kind"))
@@ -576,10 +575,12 @@ class ControlServer:
                     if not ref.path.resolve().is_relative_to(Path(store.work).resolve()):
                         raise ContractError("当前产物不在本次运行工作目录")
                     payload = (read_json_soft(ref.path) or {}).get("payload") or {}
+                    if group == "media_requirements":
+                        payload = payload["requirements"]
                     fields = ("content_revision", "content_hash", "policy_digest") if group == "content_versions" else ("revision", "content_hash", "decisions", "requests")
                     row.update({field: payload.get(field) for field in fields})
                     row["valid"] = True
-                except (ContractError, OSError, ValueError, TypeError) as exc:
+                except (ContractError, OSError, ValueError, TypeError, KeyError) as exc:
                     row["error"] = str(exc)
                 result[group].append(row)
         return result
@@ -592,6 +593,9 @@ class ControlServer:
 
     @staticmethod
     def _quality_status(state: dict) -> str:
+        review = state.get("review_status")
+        if review in {"passed", "needs_review", "not_run"}:
+            return {"passed": "accepted", "needs_review": "needs_review", "not_run": "not_checked"}[review]
         if state.get("scope_accepted") is True:
             return "accepted"
         if state.get("status") == "needs_review" or any(
@@ -622,17 +626,14 @@ class ControlServer:
         try:
             plan = ScopePlan.from_dict(state.get("plan") or {})
             unresolved = plan.resolved_scope is None
-            if unresolved:
-                plan = replace(plan, resolved_scope=())
-                until = until if until in PARSE_STAGES else "body"
-            from ..pipeline.graph import GRAPH_VERSION
             saved_graph = read_json_soft(store.root / "graph.json") or {}
             if state.get("graph_version") != GRAPH_VERSION:
                 nodes = {n["node_id"]: n for n in saved_graph.get("nodes", ())}
                 if not nodes:
                     nodes = {key: {"stage": row.get("stage")} for key, row in recorded.items()}
             else:
-                expected = build_graph(plan, until=until).by_id()
+                from ..pipeline.engine import graph_for_plan
+                expected = graph_for_plan(plan, until).by_id()
                 nodes = {node_id: node.as_dict() for node_id, node in expected.items()}
         except (ContractError, TypeError, ValueError):
             # Historical/incomplete records remain readable; do not invent a plan.
@@ -643,6 +644,7 @@ class ControlServer:
         for node_id, spec in nodes.items():
             node = {**spec, "execution_state": "pending", **recorded.get(node_id, {}),
                     "node_id": node_id}
+            node['label'] = stage_label(node.get('stage'))
             event = latest.get(node_id)
             if (active and event and event.kind == "stage.started"
                     and (not node.get("finished_at") or node["finished_at"] < event.at)):
@@ -739,6 +741,8 @@ class ControlServer:
                 path = path.resolve()
                 if not path.is_relative_to(store.root.resolve()) or not path.is_file():
                     continue
+                if state.get("graph_version") == GRAPH_VERSION and not ref.get("content_digest"):
+                    continue
                 if ref.get("content_digest") and digest_file(path) != ref["content_digest"]:
                     continue
                 yield ref, path
@@ -752,7 +756,7 @@ class ControlServer:
             if path.name != "index.html" or path.parent.parent != root:
                 continue
             chapter = path.parent.name
-            if re.fullmatch(r"CH\d{1,3}", chapter):
+            if chapter == "book" or re.fullmatch(r"CH\d{1,3}", chapter):
                 entries[chapter] = {"root": path.parent, "resources": (ref.get("meta") or {}).get("resources", [])}
         # 旧运行登记 render.chapter 元数据，仍可预览；不能信任任意 out_dir。
         for _ref, path in self._registered_outputs(store, state, "render.chapter"):
@@ -768,7 +772,7 @@ class ControlServer:
         return entries
 
     def _previews(self, store: RunStore, state: dict) -> list[dict]:
-        return [{"chapter": chapter, "title": chapter + " 章节 HTML",
+        return [{"chapter": chapter, "title": "整书 HTML" if chapter == "book" else chapter + " 章节 HTML",
                  "quality_status": self._quality_status(state),
                  "url": "/artifacts/" + "/".join(quote(str(part), safe="") for part in
                        (state.get("book_id"), store.run_id, chapter, "index.html"))}
@@ -854,21 +858,18 @@ class ControlServer:
         if (not target.is_relative_to(chapter_root) or not target.is_file()
                 or target.suffix.lower() not in PREVIEW_SUFFIXES):
             return None
-        allowed = {chapter_root / "index.html": None}
-        manifests = list(self._registered_outputs(store, state, "delivery.scope"))
-        if manifests:
-            for _ref, path in manifests:
-                manifest = ((read_json_soft(path) or {}).get("payload") or {}).get("resources") or {}
-                for resource in (manifest.get("resources") or {}).values():
-                    source = Path(str(resource.get("source") or "")).resolve()
-                    if source.is_relative_to(chapter_root):
-                        allowed[source] = resource.get("sha256")
+        allowed = {chapter_root / 'index.html': None}
+        if state.get('graph_version') == GRAPH_VERSION:
+            for kind in ('render.html', 'render.resource'):
+                for ref, path in self._registered_outputs(store, state, kind):
+                    if path.is_relative_to(chapter_root):
+                        allowed[path] = ref['content_digest']
         else:
-            for resource in entry["resources"]:
-                item = resource.get("path") if isinstance(resource, dict) else resource
-                source = (chapter_root / str(item)).resolve()
+            for item in entry['resources']:
+                relative = item.get('path') if isinstance(item, dict) else item
+                source = (chapter_root / str(relative)).resolve()
                 if source.is_relative_to(chapter_root):
-                    allowed[source] = resource.get("sha256") if isinstance(resource, dict) else None
+                    allowed[source] = item.get('sha256') if isinstance(item, dict) else None
         if target not in allowed:
             return None
         if allowed[target] and digest_file(target) != allowed[target]:

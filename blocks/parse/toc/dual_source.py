@@ -92,7 +92,7 @@ def _parents(rows):
         stack.append(row)
 
 
-def make_authority(rows, *, book_title, slug, pdf_hash, document_hash):
+def make_authority(rows, *, book_title, slug, pdf_hash, document_hash, local=False):
     nodes, all_entries, stack, identities = [], [], [], set()
     for order, original in enumerate(rows, 1):
         row = {k: original.get(k) for k in ('entry_id', 'number', 'title', 'level',
@@ -128,9 +128,10 @@ def make_authority(rows, *, book_title, slug, pdf_hash, document_hash):
     if not nodes:
         raise ContractError('没有已确认教学节点，不能输出空教学目录')
     toc = build_toc(slug=slug, book_title=book_title, nodes=nodes,
-        sources_used=[SOURCE_PRINTED, SOURCE_VISUAL], confidence='high',
+        sources_used=[SOURCE_PRINTED] if local else [SOURCE_PRINTED, SOURCE_VISUAL], confidence='high',
         pdf_sha256=pdf_hash, document_sha256=document_hash,
-        reviewed_by={'workflow':VERSION, 'evidence':'toc.dual-source.json'})
+        reviewed_by=({'workflow': 'local', 'evidence': 'toc.authority.json'} if local else
+                     {'workflow': VERSION, 'evidence': 'toc.dual-source.json'}))
     validate_toc(toc)
     return toc, {'schema_version':'1.0', 'entries':[r for r in all_entries if r['toc_id'] is None],
                  'all_entries':all_entries}
@@ -190,6 +191,39 @@ def _mineru(source, pages):
         rows.append(normalize_entry(row, source='M', index=len(rows)+1))
     _parents(rows)
     return rows
+
+
+def local_directory(parse, pdf):
+    """Use the complete, identifiable MinerU directory when local evidence agrees."""
+    from .cli import _sources_for, _slug_title
+    from .reconcile import detect_suspicious
+
+    source = read_json(parse / 'toc.json')
+    pages = _pages(parse, source, pdf)
+    rows = _mineru(source, pages)
+    if (not rows or {row['toc_page'] for row in rows} != set(pages)
+            or any(not row['printed_page'] for row in rows if row['category'] == 'teaching')):
+        raise ContractError('MinerU 目录页覆盖不完整或教学条目缺页码')
+    bookmarks, _, _, _, _ = _sources_for(parse, pdf)
+    printed_keys = {mathematical_title_key(row['title']) for row in rows}
+    printed_numbers = {row['number']: mathematical_title_key(row['title'])
+                       for row in rows if row['number']}
+    for candidate in bookmarks.candidates:
+        if _category(candidate.title) != 'teaching':
+            continue
+        title = mathematical_title_key(candidate.title)
+        number = canonical_number(candidate.number)
+        if title not in printed_keys or (number in printed_numbers and printed_numbers[number] != title):
+            raise ContractError(f'MinerU 目录与 PDF 书签有分歧：{candidate.title}')
+    slug, title = _slug_title(parse, source)
+    toc, exclusions = make_authority([dict(row, basis='mineru') for row in rows],
+        book_title=title, slug=slug, pdf_hash=file_sha256(pdf),
+        document_hash=file_sha256(parse / 'document.md'), local=True)
+    all_entries = [dict(row, toc_id=row['entry_id'], parent=row['parent_entry_id'])
+                   for row in exclusions['all_entries']]
+    if detect_suspicious(all_entries):
+        raise ContractError('目录编号或层级存在异常')
+    return toc, exclusions
 
 
 def _schema(data):

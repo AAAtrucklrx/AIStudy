@@ -120,10 +120,10 @@ def test_real_protocol_functions_loopback_submit_put_poll_download_adapt(tmp_pat
         write_json(ws.root / 'config/books.json', config)
         import shutil
         shutil.rmtree(ws.root / 'book/parse')
-        engine = build_engine(_request('mini-book'), ws, until='mineru')
+        engine = build_engine(_request('mini-book'), ws, until='parse')
         assert engine.plan.resolved_scope is None
         engine_result, store = execute(engine)
-        assert store.node_states()['mineru'].execution_state.value == 'succeeded'
+        assert store.node_states()['parse'].execution_state.value == 'succeeded'
         assert not (store.work / 'mineru-service-usage.json').exists()
         assert (store.work / 'prepared-parse/document.md').is_file()
     finally:
@@ -179,9 +179,9 @@ def test_engine_checks_old_layout_hash_before_readapt(tmp_path, monkeypatch):
     parse = ws.root / 'book/parse'
     write_json(parse / 'mineru/layout.json', layout('TAMPERED LOCAL CONTENT'))
     (parse / 'document.md').unlink()
-    engine = build_engine(_request('mini-book'), ws, until='mineru', providers=Providers())
+    engine = build_engine(_request('mini-book'), ws, until='parse', providers=Providers())
     result, store = execute(engine)
-    state = store.node_states()['mineru']
+    state = store.node_states()['parse']
     assert state.execution_state.value == 'blocked', (
         'Tampered layout was adapted and original ingest hash overwritten; state=' + state.execution_state.value)
 
@@ -210,6 +210,6 @@ def test_engine_does_not_start_next_chunk_after_stop(tmp_path, monkeypatch, stop
         write_json(dest / 'layout.json', layout('GENERATED CHUNK'))
         return {'batch_id': 'local', 'states': ['done']}
     monkeypatch.setattr(F, '_fetch_one', controlled_chunk)
-    engine = build_engine(_request('mini-book'), ws, until='mineru', providers=Providers())
+    engine = build_engine(_request('mini-book'), ws, until='parse', providers=Providers())
     result, store = execute(engine)
     assert len(calls) == 1, f'{stop} after first chunk still started chunks {calls}; terminal={result.status}'

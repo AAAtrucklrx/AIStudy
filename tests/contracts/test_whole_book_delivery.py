@@ -10,13 +10,12 @@ from aiforstudy.core.jsonio import read_json, write_json_atomic
 from aiforstudy.core.review_mode import review_override
 from aiforstudy.errors import Cancelled, ContractError
 from aiforstudy.pipeline.graph import Node
-from aiforstudy.pipeline.media_stages import render_stage
-from aiforstudy.pipeline.delivery_stage import delivery_stage
+from aiforstudy.pipeline.delivery_stage import build_stage
 from test_diagnostic_animation_preview import animation_fixture
 from test_theorem_index import row as theorem_row, save as save_theorem
 
 
-def _context(tmp_path, monkeypatch, *, units=('U', 'V'), status='known_error'):
+def _context(tmp_path, monkeypatch, *, units=('U', 'V'), status='fail'):
     from aiforstudy.checks import offline
     from aiforstudy.core.source_materials import write_source_materials
     from PIL import Image
@@ -24,10 +23,10 @@ def _context(tmp_path, monkeypatch, *, units=('U', 'V'), status='known_error'):
     # The first chapter has an actual video; the later chapter references its
     # own named theorem. Both are immutable current-run authored products.
     save_theorem(run, theorem_row('V', 'C-V', '实虚部分别收敛判据'), audit_status=status)
-    audit = read_json(run/'work/products/text_audit/U.json')['payload']
     lesson = read_json(run/'work/products/lesson/U.json')['payload']
-    audit.update(content_hash=lesson['content_hash'], review_outcome={'status':'verified','reasons':[]})
-    write_json_atomic(run/'work/products/text_audit/U.json', {'payload':audit})
+    from aiforstudy.blocks.content.review_outcome import outcome
+    lesson['review'].update(content_hash=lesson['content_hash'], review_outcome=outcome('pass'))
+    write_json_atomic(run/'work/products/lesson/U.json', {'payload': lesson})
     parse = tmp_path/'prepared-parse'
     parse.mkdir()
     lines=['[第 1 页]', '第一章 甲', '第一章原文。', '第二章 乙', '第二章原文。', '参考答案', '1. 原答案 ![](images/answer.png)']
@@ -45,28 +44,23 @@ def _context(tmp_path, monkeypatch, *, units=('U', 'V'), status='known_error'):
     (parse/'images').mkdir()
     Image.new('RGB',(8,8),'red').save(parse/'images/answer.png')
     material=write_source_materials(parse)['materials'][0]
-    write_json_atomic(run/'work/products/source_format/book.json', {'payload':{'materials':{
+    write_json_atomic(run/'work/products/prepare/prepare.json', {'payload':{'formatted_materials':{
         material['id']:{'source_sha256':material['source_sha256'],'status':'formatted',
                         'display_markdown':'## 参考答案\n\n1. 整理后的答案 $x=1$ ![](images/answer.png)','notes':[]}}}})
     write_json_atomic(parse/'chapters.json', {'lesson_units':[
         {'unit_id':'U','chapter':'CH01'},{'unit_id':'V','chapter':'CH02'}]})
-    ctx=SimpleNamespace(node=Node('render:CH01','render','CH01'),
+    ctx=SimpleNamespace(node=Node('build', 'build', 'scope'),
         context=SimpleNamespace(book_id='test-book',revision='source',parse=parse,title='Reader'),
         workspace=SimpleNamespace(root=Path(__file__).resolve().parents[2]),
         services=SimpleNamespace(store=SimpleNamespace(work=run/'work',run_id=run.name),
             cancel=SimpleNamespace(checkpoint=lambda:None),control=SimpleNamespace(check=lambda:None)),
-        plan=SimpleNamespace(resolved_scope=units))
+        plan=SimpleNamespace(resolved_scope=units),
+        request=SimpleNamespace(selectors=SimpleNamespace(kind=SimpleNamespace(value='all'))))
     checked=[]
     def check(path, **kwargs):
         checked.append(Path(path))
         return offline.OfflineCheck('browser-execution','blocked','offline fixture: '+Path(path).name,{})
     monkeypatch.setattr(offline, 'check_browser_execution', check)
-    with review_override(True):
-        for chapter in dict.fromkeys('CH01' if unit=='U' else 'CH02' for unit in units):
-            ctx.node=Node('render:'+chapter,'render',chapter)
-            result=render_stage(ctx)
-            assert result.execution_state.value=='succeeded', result.error
-    ctx.node=Node('delivery','delivery','book')
     return ctx, run, video_root, checked
 
 
@@ -79,19 +73,19 @@ def test_cross_chapter_delivery_preserves_animation_theorems_and_single_formatte
     ctx,run,video_root,checked=_context(tmp_path,monkeypatch)
     chapters={str(p):digest_file(p) for c in ('CH01','CH02') for p in (run/'work/legacy/render'/c).rglob('*') if p.is_file()}
     with review_override(True):
-        result=delivery_stage(ctx)
+        result=build_stage(ctx)
     payload=read_json(result.outputs[0].path)['payload']
     book=run/'work/legacy/render/book'
     assert payload.get('entrypoint')==str(book/'index.html')
     assert (book/'index.html').is_file()
-    receipt=read_json(run/'work/products/render/book.json')['payload']
+    receipt=payload['book_reader']
     assert receipt['schema_version']=='ReaderProjectionV1'
     assert receipt['units']==['U','V'] and receipt['rendered_units']==['U','V']
     assert receipt['reader_snapshot']['preview_only'] is False
     assert receipt['reader_snapshot']['render_mode']=='teaching'
     assert checked==[run/'work/legacy/render/CH01',run/'work/legacy/render/CH02',book]
     assert receipt['browser_report']['detail']=='offline fixture: book'
-    assert payload['review_outcome']['status']=='known_error'
+    assert payload['review_outcome']['status']=='fail'
     assert payload['offline_acceptance']['passed'] is False
     assert payload['book_reader']['reader_projection_hash']==receipt['reader_projection_hash']
     assert payload['members']['book/index.html']==digest_file(book/'index.html')
@@ -116,7 +110,7 @@ def test_cross_chapter_delivery_preserves_animation_theorems_and_single_formatte
 def test_selected_plan_order_is_the_book_scope_order(tmp_path, monkeypatch):
     ctx,run,_,_=_context(tmp_path,monkeypatch,units=('V','U'))
     with review_override(True):
-        result=delivery_stage(ctx)
+        result=build_stage(ctx)
     assert result.execution_state.value=='succeeded'
     assert _data(run/'work/legacy/render/book')['scope']==['V','U']
 
@@ -125,21 +119,24 @@ def test_one_chapter_keeps_its_existing_page_and_has_no_extra_render(tmp_path, m
     ctx,run,_,checked=_context(tmp_path,monkeypatch,units=('U',))
     before=list(checked)
     with review_override(True):
-        result=delivery_stage(ctx)
+        result=build_stage(ctx)
     payload=read_json(result.outputs[0].path)['payload']
     assert payload.get('entrypoint')==str(run/'work/legacy/render/CH01/index.html')
-    assert checked==before
-    assert not (run/'work/products/render/book.json').exists()
+    assert checked == before + [run/'work/legacy/render/CH01']
+    assert payload['book_reader'] is None
 
 
 def test_book_failure_preserves_chapters_and_records_unfinished_entry(tmp_path,monkeypatch):
     ctx,run,_,_=_context(tmp_path,monkeypatch)
     from aiforstudy.blocks.render import diagnostics
-    def failed(*args,**kwargs):
-        raise ContractError('全书输出测试失败')
+    original = diagnostics.build_reader_snapshot
+    def failed(*args, **kwargs):
+        if kwargs['out_dir'].name == 'book':
+            raise ContractError('全书输出测试失败')
+        return original(*args, **kwargs)
     monkeypatch.setattr(diagnostics,'build_reader_snapshot',failed)
     with review_override(True):
-        result=delivery_stage(ctx)
+        result=build_stage(ctx)
     payload=read_json(result.outputs[0].path)['payload']
     assert result.execution_state.value=='succeeded'
     assert result.quality_state.value=='needs_review'
@@ -157,20 +154,23 @@ def test_book_cancellation_is_not_downgraded_to_optional_failure(tmp_path,monkey
         raise Cancelled('用户停止')
     monkeypatch.setattr(diagnostics,'build_reader_snapshot',cancelled)
     with review_override(True), pytest.raises(Cancelled,match='用户停止'):
-        delivery_stage(ctx)
+        build_stage(ctx)
 
 
 def test_failed_rebuild_does_not_reuse_old_book_export_or_receipt(tmp_path,monkeypatch):
     ctx,run,_,_=_context(tmp_path,monkeypatch)
     with review_override(True):
-        first=delivery_stage(ctx)
+        first=build_stage(ctx)
     assert read_json(first.outputs[0].path)['payload']['book_reader']
     from aiforstudy.blocks.render import diagnostics
-    def fail(*args,**kwargs):
-        raise ContractError('当前重建失败')
+    original = diagnostics.build_reader_snapshot
+    def fail(*args, **kwargs):
+        if kwargs['out_dir'].name == 'book':
+            raise ContractError('当前重建失败')
+        return original(*args, **kwargs)
     monkeypatch.setattr(diagnostics,'build_reader_snapshot',fail)
     with review_override(True):
-        result=delivery_stage(ctx)
+        result=build_stage(ctx)
     payload=read_json(result.outputs[0].path)['payload']
     assert payload['book_reader'] is None
     assert not (run/'work/products/render/book.json').exists()
@@ -182,11 +182,11 @@ def test_json_only_book_keeps_audits_not_run_and_does_not_call_browser(tmp_path,
     ctx,run,_,checked=_context(tmp_path,monkeypatch)
     before=list(checked)
     with review_override(False):
-        result=delivery_stage(ctx)
+        result=build_stage(ctx)
     payload=read_json(result.outputs[0].path)['payload']
     assert payload['entrypoint']==str(run/'work/legacy/render/book/index.html')
     assert checked==before
     assert result.quality_state.value=='not_checked'
     assert payload['review_status']=='not_run'
     assert payload['book_reader']['browser_report']['status']=='not_run'
-    assert payload['book_reader']['review_outcome']['status']=='unverified'
+    assert payload['book_reader']['review_outcome']['status']=='skipped'

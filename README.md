@@ -5,11 +5,12 @@
 ## 工作流
 
 ```text
-PDF → MinerU 解析 → 目录与原文拆节 → 按目录逐节写审正文并登记已通过的概念
-    → 各节媒体制作与审核、交互验证 → 阅读器打包 → 交付验收
+PDF → parse → prepare → lesson → media / interaction → build
 ```
 
-各节写审完成后，媒体制作与交互验证可以和下一节正文并行。同一次运行的概念表随续跑保留。
+先解析教材，再确定目录、分节原文和习题区。正文按目录顺序写审，已通过的概念供后续章节引用。每节正文完成后，媒体制作和交互验证可并行进行，最后拼装并验收离线阅读器。图版本 10.0 的运行支持续跑，旧版本需新建运行。
+
+如需整理未纳入正文的独立资料，可在 `config/execution.json` 中启用 `format_source_materials`。
 
 阶段定义见 [graph.py](src/aiforstudy/pipeline/graph.py)。课程资料库、视频解析和视频证据均为可选功能。
 
@@ -58,8 +59,8 @@ python3.12 -m venv .venv-linux
 ## 常用测试
 
 ```sh
-# 内容与媒体核心回归（推荐每次改动先跑）
-./.venv-linux/bin/python -m pytest tests/test_author_media_requirements.py tests/test_content_prompt_v4.py tests/test_media_plan_stage.py -q
+# 架构与内容/媒体核心回归（推荐每次改动先跑）
+./.venv-linux/bin/python -m pytest tests/test_balanced_content_review.py tests/test_media_code_execution.py tests/test_budget_production_limits.py tests/integration/test_graph_v10_smoke.py -q
 
 # 全量 Python 回归
 ./.venv-linux/bin/python -m pytest -q

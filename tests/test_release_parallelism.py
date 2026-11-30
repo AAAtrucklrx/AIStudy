@@ -92,7 +92,7 @@ def _admit(control, stage, admitted):
     return state['peak'], before
 
 
-@pytest.mark.parametrize('stage,admitted', [('lesson', 6), ('text_audit', 6), ('figures', 12)])
+@pytest.mark.parametrize('stage,admitted', [('lesson', 6), ('text_audit', 6), ('media', 12)])
 def test_release_control_splits_text_and_media_lanes(tmp_path, stage, admitted):
     workspace = _mini_book(tmp_path)
     control = ExecutionControl(policy_from(delivery_request(workspace), workspace))

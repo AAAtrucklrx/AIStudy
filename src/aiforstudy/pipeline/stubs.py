@@ -1,140 +1,99 @@
-"""合成阶段实现：给 `smoke` 档一条**真的会跑完整链**的路径。
-
-方案 §4 的档位表：
-
-> | smoke | 使用明确的**合成教材和替身外部服务**；**内部真实编排和落盘** |
->   | 机制测试通过；**不得显示为真实教材质量验收** |
-> | replay | 只取固定响应与本地输入；**缓存缺失立即阻断，禁止回退真实服务** |
-
-"内部真实编排和落盘"是关键字：替身换的是**外部服务**（模型、MinerU），不是编排本身。
-所以这里的实现会真的走图、真的写文件、真的记指纹、真的发事件 —— 只是算出来的内容是
-合成的。这样"引擎机制对不对"和"教材质量好不好"就是两个可以分别回答的问题。
-
-⚠️ 这些实现产出的产物**永远不参与正式交付**：它们的 `kind` 带 `synthetic.` 前缀，
-`release_ready` 也恒为 false（§4 与 §15 A26）。
-"""
-from __future__ import annotations
-
-import json
+"""Offline fixtures for the same graph and reader used by production."""
 from pathlib import Path
 
-from ..contracts.artifact import ArtifactRef
-from ..contracts.enums import ExecutionState, QualityState
 from ..contracts.stage import StageResult
-from ..core.jsonio import write_json_atomic
-from .services import StageContext
-from .graph import PREPARATION_STAGES
+from ..core.digest import digest_of
+from ..core.jsonio import read_json, write_json_atomic
+from ..core.review_mode import unreviewed
+from .graph import GRAPH_VERSION
+from .services import StageRegistry
+from .stage_io import _emit
 
-SYNTHETIC_PREFIX = "synthetic."
-
-
-def _synthetic_path(ctx: StageContext, name: str) -> Path:
-    """合成产物写在**本次运行的 work 目录**里 —— 不碰 `data/` 下的真实产物。"""
-    store = ctx.services.store
-    root = (store.work if store is not None
-            else ctx.workspace.root / ".cache" / "smoke")
-    node_part = ctx.node.node_id.replace("/", "_")
-    return Path(root) / "synthetic" / name / f"{node_part}.json"
+SYNTHETIC_PREFIX = 'synthetic.'
 
 
-def _emit_synthetic(ctx: StageContext, name: str, payload: dict) -> ArtifactRef:
-    path = _synthetic_path(ctx, name)
-    write_json_atomic(path, {"_meta": {"file_type": f"{SYNTHETIC_PREFIX}{name}",
-                                       "schema_version": "1.0",
-                                       "generator": "aiforstudy.pipeline.stubs",
-                                       "note": "合成产物：只用于机制测试，不参与正式交付",
-                                       "node": ctx.node.node_id,
-                                       "stage": ctx.node.stage,
-                                       "scope_key": ctx.node.scope_key},
-                             "payload": payload})
-    ref = ArtifactRef(book_id=ctx.context.book_id, kind=f"{SYNTHETIC_PREFIX}{name}",
-                      logical_key=f"{ctx.node.scope_key}:{ctx.node.stage}",
-                      path=path, producer_stage=ctx.node.stage,
-                      producer_version="smoke")
-    return ref.with_content()
+def _synthetic(ctx, payload, *, key=None):
+    stage = ctx.node.stage
+    path = ctx.services.store.work / 'products' / stage / f'{key or stage}.json'
+    ref = _emit(ctx, name=stage, kind=SYNTHETIC_PREFIX + stage, file_type=SYNTHETIC_PREFIX + stage,
+                payload=payload, inputs={'scope': ctx.node.scope_key}, path=path)
+    return StageResult.ok(stage, outputs=(ref,))
 
 
-def synthetic_book_stage(kind: str):
-    """整本级阶段的替身：写出一个带内容指纹的合成产物。"""
-    def impl(ctx: StageContext) -> StageResult:
-        ctx.services.cancel.checkpoint()
-        ref = _emit_synthetic(ctx, kind, {"scope": ctx.node.scope_key,
-                                          "stage": ctx.node.stage})
-        ctx.log(f"合成阶段 {ctx.node.stage} 完成（{kind}）")
-        return StageResult.ok(ctx.node.stage, outputs=(ref,),
-                              quality_state=QualityState.ACCEPTED)
-    return impl
-
-
-def synthetic_unit_stage(kind: str):
-    """单元级阶段的替身。**故意不是"永远成功"**：可按 scope 注入失败，好让
-    "结构化失败传播"这件事有真实样本可测（§15 A19/A31）。"""
-    def impl(ctx: StageContext) -> StageResult:
-        ctx.services.cancel.checkpoint()
-        fail_marker = getattr(ctx.services.providers, "fail_scopes", frozenset())
-        if ctx.node.scope_key in fail_marker:
-            return StageResult.failed(
-                ctx.node.stage,
-                f"合成注入的失败（scope={ctx.node.scope_key}）：用于验证失败传播与不缩小范围",
-                outputs=())
-        ref = _emit_synthetic(ctx, kind, {"unit": ctx.node.scope_key,
-                                          "stage": ctx.node.stage})
-        return StageResult.ok(ctx.node.stage, outputs=(ref,),
-                              quality_state=QualityState.ACCEPTED)
-    return impl
-
-
-def synthetic_not_applicable_stage(kind: str):
-    """声明了 `allow_not_applicable` 的阶段：对指定 scope 走"经政策认可的不适用"。"""
-    inner = synthetic_unit_stage(kind)
-
-    def impl(ctx: StageContext) -> StageResult:
-        if ctx.node.scope_key in getattr(ctx.services.providers, "not_applicable_scopes",
-                                        frozenset()):
-            return StageResult.not_applicable(
-                ctx.node.stage, policy=f"合成替身：{kind} 对该单元无适用对象",
-                evidence="smoke 档的确定性规则，非'缺工具'")
-        return inner(ctx)
-    return impl
-
-
-def synthetic_delivery_stage(ctx: StageContext) -> StageResult:
-    """范围交付的替身：写一份**明确标为节选/合成**的清单。"""
+def _parse(ctx):
     ctx.services.cancel.checkpoint()
-    ref = _emit_synthetic(ctx, "delivery", {"scope": ctx.node.scope_key,
-                                            "note": "合成交付清单，不是可阅读的页面"})
-    return StageResult.ok(ctx.node.stage, outputs=(ref,),
-                          quality_state=QualityState.ACCEPTED)
+    return _synthetic(ctx, {'source': 'offline smoke fixture'})
+
+
+def _prepare(ctx):
+    from .planner import read_catalog
+    from .preparation import _mutable
+
+    ctx.services.cancel.checkpoint()
+    parse = ctx.context.parse
+    files = ()
+    if read_catalog(parse) is None:
+        parse = _mutable(ctx)
+        catalog = parse / 'chapters.json'
+        write_json_atomic(catalog, {
+            'chapters': [{'id': 'CH01', 'title': '离线流程测试'}],
+            'lesson_units': [{'unit_id': 'CH01-S01', 'level': 'section',
+                              'chapter': 'CH01', 'title': '合成测试单元'}],
+        })
+        files = (str(catalog),)
+    result = _synthetic(ctx, {'source_materials': {'source_dir': str(parse.resolve())}})
+    result.input_files = files
+    return result
+
+
+def _lesson(ctx):
+    from ..blocks.content.json_only import normalize_content
+
+    unit = ctx.node.scope_key
+    content = normalize_content({'book_id': ctx.context.book_id, 'unit_id': unit,
+        'title': f'{unit} 合成测试单元',
+        'body_markdown': '本页用于离线流程测试。这里的正文由本地替身生成。'})
+    ch = digest_of(content)
+    return _synthetic(ctx, {'content': content, 'content_hash': ch,
+        'review': {'content_hash': ch, 'review_outcome': unreviewed()}}, key=unit)
+
+
+def _media(ctx):
+    unit = ctx.node.scope_key
+    lesson = read_json(ctx.services.store.work / 'products/lesson' / f'{unit}.json')['payload']
+    ch = lesson['content_hash']
+    requirements = {'content_hash': ch, 'requests': [], 'decisions': []}
+    return _synthetic(ctx, {'content_hash': ch, 'requirements': requirements,
+        'requirements_hash': digest_of(requirements), 'requests': []}, key=unit)
+
+
+def _interaction(ctx):
+    unit = ctx.node.scope_key
+    if unit in ctx.services.providers.not_applicable_scopes:
+        return StageResult.not_applicable('interaction', policy='离线合成用例',
+                                          evidence='该测试单元未声明交互')
+    return _synthetic(ctx, {'models': [], 'results': []}, key=unit)
+
+
+def _unit_stage(impl):
+    def run(ctx):
+        ctx.services.cancel.checkpoint()
+        if ctx.node.scope_key in ctx.services.providers.fail_scopes:
+            return StageResult.failed(ctx.node.stage, f'合成失败（{ctx.node.scope_key}）')
+        return impl(ctx)
+    return run
 
 
 def smoke_registry():
-    """smoke 档的阶段注册表：**每个阶段都有实现**，所以整链真的会跑完。
+    from .delivery_stage import build_stage
 
-    失败/不适用由 `Providers.fail_scopes` / `not_applicable_scopes` 注入 ——
-    替身的行为跟着**注入的边界**走，而不是改注册表本身。
-    """
-    from .services import StageRegistry
-    registry = StageRegistry()
-    from .graph import GRAPH_VERSION
+    registry = StageRegistry({'parse': _parse, 'prepare': _prepare, 'lesson': _unit_stage(_lesson),
+        'media': _unit_stage(_media), 'interaction': _unit_stage(_interaction), 'build': build_stage})
     registry.graph_version = GRAPH_VERSION
-    for name in PREPARATION_STAGES:
-        registry.register(name, synthetic_book_stage(name))
-    registry.register("source_format", synthetic_book_stage("source_format"))
-    for name in ("lesson", "text_audit", "media_plan", "audit"):
-        registry.register(name, synthetic_unit_stage(name))
-    registry.register("figures", synthetic_not_applicable_stage("figures"))
-    registry.register("interaction", synthetic_not_applicable_stage("interaction"))
-    registry.register("render", synthetic_unit_stage("render"))
-    registry.register("delivery", synthetic_delivery_stage)
     return registry
 
 
 def replay_registry(cache_dir: Path | None):
-    """Replay uses the sole production graph; Gateway enforces cache-only calls."""
+    """Replay uses the production graph with a cache-only Gateway."""
     from .registry import release_registry
     return release_registry()
-
-
-__all__ = ["SYNTHETIC_PREFIX", "synthetic_book_stage", "synthetic_unit_stage",
-           "synthetic_not_applicable_stage", "synthetic_delivery_stage", "smoke_registry",
-           "replay_registry"]

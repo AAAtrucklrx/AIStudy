@@ -12,7 +12,7 @@ from .source_materials import source_asset_paths
 
 def _formatted_materials(snapshot: dict, run: Path) -> dict:
     """Read only the current run's safely located, snapshot-bound format product."""
-    relative = 'work/products/source_format/book.json'
+    relative = 'work/products/prepare/prepare.json'
     path = run/relative
     try:
         if (not path.resolve().is_relative_to(run) or not path.is_file()
@@ -20,7 +20,7 @@ def _formatted_materials(snapshot: dict, run: Path) -> dict:
                 or snapshot.get('source_hashes', {}).get(relative) != digest_file(path)):
             return {}
         product = json.loads(path.read_text(encoding='utf-8'))
-        materials = product.get('payload', {}).get('materials', {})
+        materials = product.get('payload', {}).get('formatted_materials', {})
         return materials if isinstance(materials, dict) else {}
     except (OSError, ValueError, TypeError, AttributeError):
         return {}

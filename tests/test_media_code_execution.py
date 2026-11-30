@@ -114,7 +114,7 @@ def configure_stage(tmp_path, monkeypatch, content, approval, request, dependenc
     from aiforstudy.pipeline import media_stages as stages
     from aiforstudy.blocks.media import validation
     from aiforstudy.contracts.artifact import ArtifactRef
-    context = ctx(tmp_path,'figures')
+    context = ctx(tmp_path,'media')
     capabilities = {'code_generation':'GeneratedMediaCodeV1','kinds':[request['kind']]}
     plan = {'requests': [request], 'decisions': []}
     monkeypatch.setattr(stages,'_load_content',lambda _: (content,approval))
@@ -187,9 +187,9 @@ def test_unselected_content_rebinds_review_without_regenerating_focused_input(tm
     calls = mock_runtime(monkeypatch,program)
     deps = {'generation_dependency_hash':'generation-v1','review_dependency_hash':'review-v1'}
     stages, context = configure_stage(tmp_path,monkeypatch,content,approval,request,deps)
-    assert stages.figures_stage(context).quality_state.value == 'accepted'
-    old = json.loads(stages._path(context,'figures').read_text())['payload']['requests'][0]
-    assert stages.figures_stage(context).quality_state.value == 'accepted'
+    assert stages.media_stage(context).quality_state.value == 'accepted'
+    old = json.loads(stages._path(context,'media').read_text())['payload']['requests'][0]
+    assert stages.media_stage(context).quality_state.value == 'accepted'
     assert calls['generate'] == 1, 'unchanged approved context should retain normal cache reuse'
 
     # Unselected summary changes full approval authority, while the versioned
@@ -200,8 +200,8 @@ def test_unselected_content_rebinds_review_without_regenerating_focused_input(tm
                     content_revision=content['revision'],
                     reader_document_hash=digest_of({'updated_summary':content['summary']}))
     stages, context = configure_stage(tmp_path,monkeypatch,content,approval,request,deps)
-    assert stages.figures_stage(context).quality_state.value == 'accepted'
-    current = json.loads(stages._path(context,'figures').read_text())['payload']['requests'][0]
+    assert stages.media_stage(context).quality_state.value == 'accepted'
+    current = json.loads(stages._path(context,'media').read_text())['payload']['requests'][0]
     assert current['request_hash'] == old['request_hash']
     assert current['generation_dependency_hash'] == old['generation_dependency_hash']
     assert calls['generate'] == 1
@@ -211,13 +211,13 @@ def test_unselected_content_rebinds_review_without_regenerating_focused_input(tm
     assert current['math_context_digest'] != old['math_context_digest']
 
 
-def test_final_render_failure_cannot_publish_accepted_draft_through_figures_stage(tmp_path,monkeypatch):
+def test_final_render_failure_cannot_publish_accepted_draft_through_media_stage(tmp_path,monkeypatch):
     content, approval, request, program = approved_case('animation')
     calls = mock_runtime(monkeypatch,program,final_blocked=True)
     deps = {'generation_dependency_hash':'generation-v1','review_dependency_hash':'review-v1'}
     stages, context = configure_stage(tmp_path,monkeypatch,content,approval,request,deps)
-    result = stages.figures_stage(context)
-    payload = json.loads(stages._path(context,'figures').read_text())['payload']
+    result = stages.media_stage(context)
+    payload = json.loads(stages._path(context,'media').read_text())['payload']
     row = payload['requests'][0]
     assert calls['render'] == ['final']
     assert calls['review'] == 0
@@ -241,13 +241,13 @@ def test_cancelled_stage_resumes_persisted_attempt_budget_before_stage_manifest(
 
     monkeypatch.setattr(code_generation,'generate_media_code',exhausted_generation)
     with pytest.raises(Cancelled):
-        stages.figures_stage(context)
+        stages.media_stage(context)
     assert calls['generate'] == 3
-    assert not stages._path(context,'figures').exists()
+    assert not stages._path(context,'media').exists()
     saved = tmp_path/'media'/str(context.node.scope_key)/request['request_id']/'result.json'
     assert len(json.loads(saved.read_text())['code_attempts']) == 3
-    resumed = stages.figures_stage(context)
+    resumed = stages.media_stage(context)
     assert calls['generate'] == 3, 'resume must not reset the paid candidate budget when the stage manifest was never emitted'
     assert resumed.quality_state.value != 'accepted'
-    row = json.loads(stages._path(context,'figures').read_text())['payload']['requests'][0]
+    row = json.loads(stages._path(context,'media').read_text())['payload']['requests'][0]
     assert len(row['code_attempts']) == 3

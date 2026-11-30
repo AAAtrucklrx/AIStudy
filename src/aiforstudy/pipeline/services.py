@@ -195,6 +195,7 @@ class Services:
     wall_clock: Callable[[], float] = time.time
     store: object | None = None                 # RunStore（runner 会设）
     subprocess_runner: Callable[..., subprocess.CompletedProcess] = subprocess.run
+    model_provider_factory: Callable[[], Providers] | None = None
 
     # ── 事件
     def emit(self, kind: str, **kw):

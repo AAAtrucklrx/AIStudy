@@ -139,6 +139,10 @@ def _transport_for(ctx: StageContext):
     传输只由入口装配，阶段不会另建外部连接。
     """
     from ..providers.gateway import replay_transport
+    factory = getattr(ctx.services, 'model_provider_factory', None)
+    if factory is not None and ctx.request.profile.value == 'release':
+        ctx.services.providers = factory()
+        ctx.services.model_provider_factory = None
     injected = getattr(ctx.services.providers, "llm", None)
     if injected is not None:
         return injected, "injected"

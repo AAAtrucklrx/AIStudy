@@ -1,30 +1,15 @@
-"""M2 阶段图回归：**单 / 多 / 整本同一张图**。
-
-方案 §14 的 M2 通过条件第一条就是"单/多/整本同图"；R02 说得更直接：
-
-> 单章、多章、整本只改变 scope，**不维护三套执行顺序**。
-
-为什么值得一批专门的测试：三套执行顺序的现实后果不是"重复代码"，而是它们会**漂移**
-（单章脚本加了一步修复、整本脚本没加），于是"单章过了、整本没过"且无从察觉。
-本项目正是这样长出 `run_chapter.py` 与 `run_book.py` 两套入口的。
-
-除此之外这里还守两个"错了也不报错"的形态：
-
-* **依赖指向不存在的节点** —— 被当成"已满足"，节点提前执行。实测抓到过一次
-  （`render:scope`），产物照样有、退出码照样 0；
-* **`--until` 早停不能被当成交付**（§4：结果必须标为阶段完成、未交付）。
-"""
+"""Execution graph structure and scope contracts."""
 from __future__ import annotations
 
 import pytest
 
 from aiforstudy.contracts.enums import Goal, Profile, SelectorKind
-from aiforstudy.contracts.request import RunRequest, Selectors
+from aiforstudy.contracts.request import Selectors
 from aiforstudy.contracts.scope import ScopePlan
 from aiforstudy.errors import ContractError
 from aiforstudy.pipeline.graph import (CANONICAL_STAGES, GRAPH_VERSION, GRAIN_BOOK,
-                                       GRAIN_CHAPTER, GRAIN_SCOPE, GRAIN_UNIT, build_graph,
-                                       dispatch_quality_gate, graphs_equivalent_for_scope,
+                                       GRAIN_SCOPE, GRAIN_UNIT, build_graph,
+                                       graphs_equivalent_for_scope,
                                        stage)
 
 
@@ -77,12 +62,6 @@ def test_graph_is_deterministic():
 # ────────────────────────────────────────── 依赖闭合（错了不报错的那一类）
 
 def test_every_dependency_points_to_a_real_node():
-    """**图闭合**：依赖不许指向不存在的节点。
-
-    第一版 `delivery`（范围级）依赖 `render`（章级）时解析出了 `render:scope`，
-    它在图里不存在；`ready()` 把不存在的依赖当成"已满足"，于是 **delivery 在 mineru
-    之前就跑了**。产物照样生成、退出码照样 0。
-    """
     graph = build_graph(make_plan(UNITS))
     known = {n.node_id for n in graph.nodes}
     for node in graph.nodes:
@@ -90,31 +69,24 @@ def test_every_dependency_points_to_a_real_node():
             assert dep in known, f"{node.node_id} 依赖了不存在的 {dep}"
 
 
-def test_scope_level_node_waits_for_all_chapter_nodes():
-    """范围级节点必须等**所有**章级节点 —— 这是上面那个 bug 的直接回归。"""
+def test_build_waits_for_every_selected_unit():
     graph = build_graph(make_plan(UNITS))
-    delivery = graph.by_id()["delivery"]
-    renders = {n.node_id for n in graph.nodes if n.stage == "render"}
-    assert renders and set(delivery.requires) == renders
-    assert graph.order().index("delivery") > max(graph.order().index(r) for r in renders)
+    build = graph.by_id()['build']
+    assert set(build.requires) == {f'{name}:{unit}' for name in ('lesson', 'media', 'interaction')
+                                  for unit in UNITS}
+    assert all(graph.order().index(dep) < graph.order().index('build') for dep in build.requires)
 
 
-def test_chapter_node_waits_for_all_its_units():
+def test_lessons_follow_catalog_order_and_branches_depend_on_the_local_lesson():
     graph = build_graph(make_plan(UNITS))
-    render = graph.by_id()["render:CH01"]
-    assert set(render.requires) == {"source_format"} | {
-        f"{producer}:{unit}"
-        for producer in ("text_audit", "audit", "interaction")
-        for unit in ("CH01-S01", "CH01-S02")
-    }
-    assert all(graph.order().index(dep) < graph.order().index(render.node_id)
-               for dep in render.requires)
-
-
-def test_topological_order_starts_with_the_book_stages():
-    graph = build_graph(make_plan(UNITS))
-    assert graph.order()[:5] == ("mineru", "toc", "structure", "export", "body")
-    assert graph.order()[-1] == "delivery"
+    nodes = graph.by_id()
+    for index, unit in enumerate(UNITS):
+        assert nodes[f'media:{unit}'].requires == (f'lesson:{unit}',)
+        assert nodes[f'interaction:{unit}'].requires == (f'lesson:{unit}',)
+        expected = ('prepare', f'lesson:{UNITS[index - 1]}') if index else ('prepare',)
+        assert nodes[f'lesson:{unit}'].requires == expected
+    assert graph.order()[:2] == ('parse', 'prepare')
+    assert graph.order()[-1] == 'build'
 
 
 def test_no_unreachable_nodes():
@@ -135,10 +107,8 @@ def test_no_unreachable_nodes():
 
 def test_grain_of_each_canonical_stage():
     grains = {s.name: s.grain for s in CANONICAL_STAGES}
-    assert grains["body"] == GRAIN_BOOK
-    assert grains["lesson"] == GRAIN_UNIT
-    assert grains["render"] == GRAIN_CHAPTER
-    assert grains["delivery"] == GRAIN_SCOPE
+    assert grains == {'parse': GRAIN_BOOK, 'prepare': GRAIN_BOOK, 'lesson': GRAIN_UNIT,
+                      'media': GRAIN_UNIT, 'interaction': GRAIN_UNIT, 'build': GRAIN_SCOPE}
     with pytest.raises(ContractError):
         stage("不存在的阶段")
 
@@ -146,21 +116,17 @@ def test_grain_of_each_canonical_stage():
 def test_prepare_goal_only_builds_the_book_stages():
     """§4：`aifs prepare` 的目标天然是全书基础准备。"""
     graph = build_graph(make_plan(UNITS, goal=Goal.PREPARE))
-    assert {n.stage for n in graph.nodes} == {"mineru", "toc", "structure", "export",
-                                              "body"}
-    assert graph.nodes[-1].stage == "body"
+    assert graph.order() == ('parse', 'prepare')
 
 
 def test_until_truncates_and_is_marked():
-    """§4：`--until STAGE` 结果必须标为阶段完成、未交付。"""
     graph = build_graph(make_plan(UNITS), until="lesson")
     assert graph.truncated_at == "lesson"
-    assert max(graph.order().index(n) for n in graph.order()) < len(graph.order())
-    assert {n.stage for n in graph.nodes} == {"mineru", "toc", "structure", "export", "body",
-                                              "source_format", "lesson"}
-    assert any("未交付" in note or "release_ready" in note for note in graph.notes)
+    assert {n.stage for n in graph.nodes} == {'parse', 'prepare', 'lesson'}
+    assert any("release_ready" in note for note in graph.notes)
     with pytest.raises(ContractError, match="不是一个阶段"):
         build_graph(make_plan(UNITS), until="没有这个阶段")
+
 
 
 def test_cold_start_plan_cannot_be_graphed():
@@ -175,7 +141,7 @@ def test_cold_start_plan_cannot_be_graphed():
 def test_not_applicable_is_declared_per_stage():
     """§8：图与交互可以有"没有适用对象"的合法终态；**其它阶段不行**。"""
     allowed = {s.name for s in CANONICAL_STAGES if s.allow_not_applicable}
-    assert allowed == {"figures", "interaction"}
+    assert allowed == {"interaction"}
     for spec in CANONICAL_STAGES:
         if spec.name in allowed:
             continue
@@ -194,34 +160,19 @@ def test_unit_scope_request_and_chapter_scope_request_give_the_same_nodes_for_on
     assert by_units.digest() == by_chapter.digest()
 
 
-# ────────────────────────────────────────── T04：边级质量门策略与图版本
-
-def test_unknown_review_is_not_blocked_by_an_accepted_only_graph_edge():
-    """执行依赖保留，审核态由消费方核对，未核实内容可进入预览。"""
-    for consumer, producer in (
-        ("text_audit", "lesson"), ("media_plan", "text_audit"),
-        ("figures", "media_plan"), ("audit", "figures"),
-        ("interaction", "media_plan"), ("render", "text_audit"),
-        ("render", "audit"), ("render", "interaction"), ("delivery", "render"),
-    ):
-        assert dispatch_quality_gate(consumer, producer) is None
-    graph = build_graph(make_plan(("CH01-S01",)))
-    assert "text_audit:CH01-S01" in graph.by_id()["media_plan:CH01-S01"].requires
-
-
 def test_graph_version_is_recorded_for_new_graphs():
     """§6.3：缺 graph_version 视作 legacy；新图记录增量概念表版本。"""
     graph = build_graph(make_plan(("CH01-S01",)))
-    assert graph.graph_version == GRAPH_VERSION == "9.0"
-    assert graph.as_dict()["graph_version"] == "9.0"
+    assert graph.graph_version == GRAPH_VERSION == "10.0"
+    assert graph.as_dict()["graph_version"] == "10.0"
 
 
 def test_prepare_and_until_do_not_publish():
     """prepare／--until 一律不能伪装正式发布（§4.1）。"""
     prepare = build_graph(make_plan(UNITS, goal=Goal.PREPARE))
-    assert "text_audit" not in {n.stage for n in prepare.nodes}
+    assert "lesson" not in {n.stage for n in prepare.nodes}
     assert not prepare.as_dict().get("release_ready")
     cut = build_graph(make_plan(UNITS), until="lesson")
     assert cut.truncated_at == "lesson"
-    assert "figures" not in {n.stage for n in cut.nodes}
+    assert "media" not in {n.stage for n in cut.nodes}
     assert any("未交付" in note or "release_ready" in note for note in cut.notes)

@@ -6,7 +6,6 @@ Original import directories are never overwritten.
 """
 from __future__ import annotations
 
-import os
 import shutil
 import sys
 from dataclasses import replace
@@ -16,9 +15,12 @@ from ..contracts.enums import QualityState
 from ..contracts.stage import StageResult
 from ..core.digest import digest_file, digest_of
 from ..core.jsonio import read_json, read_json_soft, write_json_atomic
-from ..errors import CapabilityError
+from ..errors import CapabilityError, ConfigError, ContractError
 from ..providers import mineru
 from .graph import GRAPH_VERSION, PREPARATION_STAGES
+from .preparation_checks import (_declared_source_hash, _verify_local_mineru,
+                                 catalog_input_files, check_catalog, parse_input_files)
+from .stage_io import _emit, _gateway_client, _legacy
 
 
 def _tree_hashes(root):
@@ -37,8 +39,7 @@ def prepared_context(context):
     """Read-only cache resolution; reuse requires unchanged original inputs and outputs."""
     pointer = context.workspace / 'data/books' / context.book_id / 'prepared/current.json'
     data = read_json_soft(pointer) or {}
-    # Graphs 7 and 8 produced the same source boundaries. Reuse still verifies both trees.
-    if (not data or data.get('graph_version') not in (GRAPH_VERSION, '7.0', '8.0')
+    if (not data or data.get('graph_version') != GRAPH_VERSION
             or data.get('source_digest') != source_fingerprint(context)):
         return context
     path = Path(data.get('parse', ''))
@@ -143,12 +144,6 @@ def _directory_source(context):
     return pdf, None
 
 
-def _requires_source_contract(ctx):
-    # Historical non-PDF imports remain readable. All production PDF books and
-    # versioned imports must prove that the current source-preserving adapter ran.
-    return _source_contract_required(ctx.context)
-
-
 def _source_contract_required(context):
     return (any(s.kind == 'pdf' for s in context.sources)
             or (context.parse / 'source.blocks.json').is_file())
@@ -167,67 +162,47 @@ def _adaptation_needed(context):
     return missing
 
 
-def _directory_freshness(parse, pdf):
-    from .stage_io import _legacy
-    dual = _legacy('blocks.parse.toc.dual_source')
+def _directory_current(parse, pdf):
     cli = _legacy('blocks.parse.toc.cli')
-    return dual.is_current(parse, pdf), cli.authority_is_current(parse)
+    if not cli.authority_is_current(parse):
+        return False
+    authority = read_json(parse / 'toc.authority.json')
+    if authority.get('method') == 'local':
+        return authority.get('pdf_sha256') == digest_file(pdf)
+    return _legacy('blocks.parse.toc.dual_source').is_current(parse, pdf)
 
 
 def preparation_freshness(context, *, refresh=False):
-    """Read-only stage requirements, using the execution predicates above.
-
-    `invalidates_catalog` means selectors must stay symbolic until body/export
-    completes. An existing file alone never proves a production PDF is prepared.
-    """
-    stages = PREPARATION_STAGES
-    if refresh:
-        return {'invalidates_catalog':True, 'required':{
-            stage:'显式 refresh 将重建全书基础产物并重新核实范围' for stage in stages}}
-    reasons = {}
+    """Identify the work needed before a catalog can bind selectors."""
     parse = context.parse
-    if not (parse / 'chapters.json').is_file():
-        return {'invalidates_catalog':True, 'required':{
-            stage:'尚无可解析选择器的章节目录，须先完成全书基础准备' for stage in stages}}
-    invalidates = False
+    if refresh or not (parse / 'chapters.json').is_file():
+        reason = ('显式 refresh 将重建全书基础产物' if refresh
+                  else '尚无可解析选择器的章节目录，须先完成全书基础准备')
+        return {'invalidates_catalog': True, 'required': dict.fromkeys(PREPARATION_STAGES, reason)}
+    reasons = {}
     if _adaptation_needed(context):
-        reasons['mineru'] = 'MinerU 适配/来源契约缺失或过期，执行时会失效旧目录及全书衍生产物'
-        invalidates = True
-    pdf, source_problem = _directory_source(context)
-    if source_problem:
-        reasons['toc'] = source_problem
-        invalidates = True
-    elif pdf is not None:
-        current, authority_current = _directory_freshness(parse, pdf)
-        if not current or not authority_current:
-            reasons['toc'] = ('双源视觉目录缺失或过期，需要模型生成/对比并重建正文权威'
-                              if not current else '正文目录权威过期，须重建权威及其衍生产物')
-            invalidates = True
-    units = (read_json_soft(parse / 'chapters.json') or {}).get('lesson_units', [])
-    if any(u.get('original_text') and not (parse / u['original_text']).is_file() for u in units):
-        reasons['export'] = '单元原文缺失，重导出可能改变目录及单元边界'
-        invalidates = True
+        reasons['parse'] = 'MinerU 来源契约缺失或过期，须重建解析来源'
+    pdf, problem = _directory_source(context)
+    if problem or (pdf is not None and not _directory_current(parse, pdf)):
+        reasons['prepare'] = problem or '目录权威缺失或过期，须重新核对目录与正文'
     from ..core.source_materials import is_current
     if not is_current(parse):
-        reasons['structure'] = '目录原文资料契约缺失或过期，须从完整原文重建结构及导出'
-        invalidates = True
+        reasons.setdefault('prepare', '原文资料边界缺失或过期，须重新切分')
     else:
-        from .stage_io import _legacy
         regions = _legacy('blocks.parse.toc.regions')
         try:
             regions.require_teaching_boundaries(regions.build_regions(parse))
         except ValueError as exc:
-            reasons['structure'] = str(exc)
-            invalidates = True
-    if invalidates:
-        first = min(stages.index(stage) for stage in reasons)
-        for stage in stages[first:]:
-            reasons.setdefault(stage, '上游基础契约重建会使该全书衍生产物失效')
-        return {'invalidates_catalog':True, 'required':reasons}
+            reasons.setdefault('prepare', str(exc))
+    units = (read_json_soft(parse / 'chapters.json') or {}).get('lesson_units', [])
+    if any(u.get('original_text') and not (parse / u['original_text']).is_file() for u in units):
+        reasons.setdefault('prepare', '缺少分节原文，须重新导出')
+    if 'parse' in reasons:
+        reasons.setdefault('prepare', '解析重建后须重新核对目录与正文')
+    invalidates = bool(reasons)
     if not (parse / 'body.json').is_file():
-        for stage in ('structure', 'export', 'body'):
-            reasons[stage] = '正文归属缺失，需要根据目录权威重新生成并检查'
-    return {'invalidates_catalog':False, 'required':reasons}
+        reasons.setdefault('prepare', '缺少正文归属，须重新生成并核验')
+    return {'invalidates_catalog': invalidates, 'required': reasons}
 
 
 def _parse_dependencies(ctx, *modules):
@@ -244,37 +219,38 @@ def _mineru_token(workspace):
     return mineru.resolve_api_token(secret_paths=(workspace.root / '.secrets/mineru.env',))[0]
 
 
-def mineru_stage(ctx):
-    from . import preparation_checks as old
-    # A frozen registry identity must agree with readable bytes before reuse or upload.
-    # Refresh authorizes new parsing, not silently rebinding the book to another PDF.
-    for source in ctx.context.sources:
-        if source.kind == 'pdf' and source.sha256 and source.path.is_file():
-            if (str(source.sha256).removeprefix('sha256:') !=
-                    digest_file(source.path).removeprefix('sha256:')):
-                return StageResult.blocked('mineru',
-                    'PDF 内容指纹与注册表冻结指纹不一致；请核对源文件和书籍身份后新建运行')
-    source_hash, _ = old._declared_source_hash(ctx)
+def parse_stage(ctx):
+    """Acquire a PDF parse or verify its local source and layout."""
+    ctx.services.cancel.checkpoint()
+    try:
+        source_hash, source_from = _declared_source_hash(ctx)
+    except CapabilityError as exc:
+        return StageResult.blocked('parse', str(exc))
     refresh = ctx.request.prepare_policy.value == 'refresh'
     decision = mineru.decide(ctx.workspace, ctx.context.parse,
                              source_hash=source_hash, refresh=refresh,
                              allow_api=ctx.services.control.policy.allow_real_services)
-    if decision.blocked and not (ctx.services.providers.mineru and _pdf(ctx)):
-        return StageResult.blocked('mineru', decision.reason)
+    if decision.blocked:
+        local, _ = mineru.local_result_present(ctx.context.parse)
+        if (local and not refresh) or not (ctx.services.providers.mineru and _pdf(ctx)):
+            return StageResult.blocked('parse', decision.reason)
     if decision.route == mineru.ROUTE_REUSE:
-        verification = old._verify_local_mineru(ctx.context.parse)
+        if source_hash and not decision.recorded_source_hash:
+            return StageResult.blocked('parse', '已有 MinerU 产物缺源哈希；请核对来源或显式 refresh')
+        verification = _verify_local_mineru(ctx.context.parse)
         if not verification["ok"]:
-            return StageResult.blocked('mineru', verification["reason"])
+            return StageResult.blocked('parse', verification["reason"])
     needs_adapt = _adaptation_needed(ctx.context)
-    if needs_adapt and ctx.request.prepare_policy.value == 'reuse':
-        return StageResult.blocked('mineru', 'MinerU 适配/来源契约已过期；请使用 ensure 在运行副本中重建')
-    if decision.route == mineru.ROUTE_API or (decision.blocked and ctx.services.providers.mineru):
+    if (needs_adapt or decision.route != mineru.ROUTE_REUSE) and ctx.request.prepare_policy.value == 'reuse':
+        return StageResult.blocked('parse', 'MinerU 适配/来源契约已过期；请使用 ensure 在运行副本中重建')
+    fetched = decision.route != mineru.ROUTE_REUSE
+    if fetched:
         pdf = _pdf(ctx)
         if pdf is None:
-            return StageResult.blocked('mineru', 'MinerU API 获取需要注册表中可读取的 PDF')
+            return StageResult.blocked('parse', 'MinerU API 获取需要注册表中可读取的 PDF')
         parse = _mutable(ctx)
         ctx.services.cancel.checkpoint()
-        fetcher = ctx.services.providers.mineru or old._legacy('blocks.parse.mineru.fetch').fetch
+        fetcher = ctx.services.providers.mineru or _legacy('blocks.parse.mineru.fetch').fetch
         def checkpoint():
             ctx.services.cancel.checkpoint()
             ctx.services.control.check()
@@ -298,19 +274,19 @@ def mineru_stage(ctx):
             else:
                 path.unlink(missing_ok=True)
     if needs_adapt:
-        replay_adapter = old._legacy('blocks.parse.toc.replay')
+        replay_adapter = _legacy('blocks.parse.toc.replay')
         pdf = _pdf(ctx)
         cached_directory = replay_adapter.capture(ctx.context.parse, pdf) if pdf else None
         parse = _mutable(ctx)
-        adapter = old._legacy('blocks.parse.mineru.adapt')
+        adapter = _legacy('blocks.parse.mineru.adapt')
         # Remove stale cuts even if adaptation fails. Original imported products
         # are untouched; directory model evidence is retained for safe local replay.
-        removed = old._legacy('blocks.parse.toc.cli').invalidate_derived(parse)
+        removed = _legacy('blocks.parse.toc.cli').invalidate_derived(parse)
         ctx.log('MinerU 适配契约变化，重建来源层并失效旧切分', removed=removed)
         result = adapter.adapt(parse / 'mineru', parse, book_title=ctx.context.title, pdf=_pdf(ctx))
         problems = (result.audit.get('checks') or {}).get('hard_rules') or []
         if problems:
-            return StageResult.failed('mineru', 'MinerU 适配硬规则失败：' + str(problems))
+            return StageResult.failed('parse', 'MinerU 适配硬规则失败：' + str(problems))
         layout = adapter.find_layout(parse / 'mineru')
         write_json_atomic(parse / 'ingest.json', {'route': 'mineru',
             'source_sha256': source_hash, 'mineru': {
@@ -319,178 +295,129 @@ def mineru_stage(ctx):
             receipt = replay_adapter.replay(parse, pdf, cached_directory, log=ctx.log)
             ctx.log('检查已复核目录证据能否离线回放',
                     status=(receipt or {}).get('status', 'inputs_changed'))
-    result = old.mineru_stage(ctx)
-    return replace(result, input_files=(*result.input_files,
-        *_parse_dependencies(ctx, 'mineru', 'toc')))
-
-
-def toc_stage(ctx):
-    from . import preparation_checks as old
-    ctx.services.cancel.checkpoint()
-    pdf, source_problem = _directory_source(ctx.context)
-    cli = old._legacy('blocks.parse.toc.cli')
-    if source_problem:
-        return StageResult.blocked('toc', source_problem)
-    if pdf is None:
-        # Explicit compatibility for imported non-PDF datasets and offline fixtures.
-        # A declared PDF, even missing, never enters this path.
-        ctx.log('非 PDF 历史导入兼容：读取已有目录契约，不声称完成双源视觉目录')
-        if not (ctx.context.parse / 'toc.v2.json').is_file():
-            return StageResult.blocked('toc', '非 PDF 导入缺少已有目录，无法生成视觉目录')
-        return old.toc_stage(ctx)
-
-    dual = old._legacy('blocks.parse.toc.dual_source')
     parse = ctx.context.parse
-    current, authority_current = _directory_freshness(parse, pdf)
-    if ctx.request.prepare_policy.value == 'reuse' and not (current and authority_current):
-        return StageResult.blocked('toc', 'prepare=reuse 缺完整且新鲜的双源目录及正文权威；'
-                                   '请使用 ensure 补齐，旧复核建议稿不能替代')
-    if not current:
-        client, _ = old._gateway_client(ctx, role='toc_review', bucket='prepare')
+    recorded = mineru.recorded_source_hash(parse)
+    verification = _verify_local_mineru(parse)
+    if not verification['ok']:
+        return StageResult.blocked('parse', verification['reason'])
+    ref = _emit(ctx, name='parse', kind='parse.mineru', file_type='parse_mineru',
+                payload={'route': 'api' if fetched else decision.route, 'source_hash': source_hash,
+                         'source_hash_from': source_from, 'recorded_source_hash': recorded,
+                         'layout_verification': verification},
+                inputs={'source_hash': source_hash, 'layout': verification})
+    return StageResult.ok('parse', outputs=(ref,), quality_state=QualityState.ACCEPTED,
+                          input_files=(*parse_input_files(ctx, 'mineru', 'ingest.json'),
+                                       *_parse_dependencies(ctx, 'mineru', 'toc')))
+
+
+def _ensure_directory(ctx):
+    pdf, problem = _directory_source(ctx.context)
+    if problem:
+        raise CapabilityError(problem)
+    if pdf is None:
+        if not (ctx.context.parse / 'toc.v2.json').is_file():
+            raise CapabilityError('非 PDF 导入缺少已有目录')
+        return
+    parse = ctx.context.parse
+    if _directory_current(parse, pdf):
+        return
+    parse = _mutable(ctx)
+    cli = _legacy('blocks.parse.toc.cli')
+    dual = _legacy('blocks.parse.toc.dual_source')
+    cli._remember_pdf(parse, pdf)
+    cli.invalidate_derived(parse)
+
+    if dual.is_current(parse, pdf):
+        report = cli.write_authority(parse, read_json(parse / 'toc.v2.json'))
+    else:
+        try:
+            toc, exclusions = dual.local_directory(parse, pdf)
+            write_json_atomic(parse / 'toc.v2.json', toc)
+            write_json_atomic(parse / 'toc.excluded.json', exclusions)
+            report = cli.write_authority(parse, toc, local_pdf_hash=digest_file(pdf))
+        except (ConfigError, ContractError, OSError, ValueError) as exc:
+            report = {'status': 'needs_review', 'problems': [str(exc)]}
+        if report['status'] == 'accepted' and not report['unresolved_exclusions']:
+            ctx.log('目录与正文、习题边界已在本地核对')
+            return
+        client, _ = _gateway_client(ctx, role='toc_review', bucket='prepare')
         if client is None:
-            return StageResult.blocked('toc', '目录双源生成需要可用模型传输及完整 PDF 目录页；'
-                                       '旧目录复核不能替代，请配置模型或提供有效双源缓存')
-        client.scope_kind = 'book'
-        parse = _mutable(ctx)
-        cli._remember_pdf(parse, pdf)
-        ctx.services.control.check()
-        ctx.services.cancel.checkpoint()
-        # Before a changed authority can fail, remove stale downstream products from
-        # this run's copy. A failed review must never leave an apparently usable cut.
-        removed = cli.invalidate_derived(parse)
-        ctx.log('双源目录变化，失效本次运行的旧正文及概念产物', removed=removed)
-        report = dual.generate_directory(parse, pdf, client, log=ctx.log)
-        if report.get('status') != 'accepted':
-            return StageResult.blocked('toc', '双源目录尚未完成：' +
-                                       str(report.get('problems') or report.get('status')))
-        authority_current = False
-    if not authority_current:
-        parse = _mutable(ctx)
-        cli._remember_pdf(parse, pdf)
+            cli.invalidate_derived(parse)
+            raise CapabilityError(f"目录需要模型复核，请配置 toc_review。问题："
+                                  f"{report.get('problems') or report.get('unresolved_exclusions')}")
         cli.invalidate_derived(parse)
-        ctx.services.cancel.checkpoint()
-        authority = cli.write_authority(parse, read_json(parse / 'toc.v2.json'))
-        if authority.get('status') != 'accepted':
-            return StageResult.blocked('toc', '目录正文权威尚未完成：' +
-                                       str(authority.get('problems') or []))
-    toc = read_json(parse / 'toc.v2.json')
-    nodes, _ = old.build_toc_nodes(toc)
-    manifest = read_json(parse / 'toc.dual-source.json')
-    ref = old._emit(ctx, name='toc', kind=old.KIND_BY_STAGE['toc'], file_type='parse_toc',
-                    payload={'toc_nodes': [n.as_dict() for n in nodes],
-                             'toc_nodes_count': len(nodes), 'dual_source': manifest,
-                             'authority': read_json(parse / 'toc.authority.json'),
-                             'pending': [], 'disagreements': [], 'unresolved': [],
-                             'blocked_for_release': False},
-                    inputs={'book_id': ctx.context.book_id, 'revision': ctx.context.revision,
-                            'dual_source': digest_file(parse / 'toc.dual-source.json'),
-                            'authority': digest_file(parse / 'toc.authority.json')})
-    watched = ['toc.json', 'toc.pdf.json', 'document.md', 'headings.json', 'toc.dual-source.json',
-               'toc.visual.json', 'toc.comparison.json', 'toc.arbitration.json',
-               'toc.v2.json', 'toc.excluded.json', 'toc.authority.json',
-               'toc.decisions.json', 'toc.alignment.json', 'toc.regions.json']
-    ctx.log(f'完整双源目录 {len(nodes)} 个教学节点，正文及习题边界权威已生成',
-            reused=current and authority_current)
-    exclusions = (read_json_soft(parse/'toc.authority.json') or {}).get('unresolved_exclusions') or []
-    findings = [{'code': 'toc-exclusion-unresolved', 'detail': row} for row in exclusions]
-    return StageResult.ok('toc', outputs=(ref,), findings=findings,
-                          quality_state=QualityState.NEEDS_REVIEW if findings else QualityState.ACCEPTED,
-                          input_files=(str(pdf), *(str(parse / name) for name in watched)))
+        client.scope_kind = 'book'
+        report = dual.generate_directory(parse, pdf, client, log=ctx.log)
+        if report['status'] == 'accepted':
+            report = cli.write_authority(parse, read_json(parse / 'toc.v2.json'))
+    if report['status'] != 'accepted':
+        raise CapabilityError('目录复核尚未完成：' + str(report['problems']))
 
 
-def structure_stage(ctx):
-    from . import preparation_checks as old
+def prepare_stage(ctx):
+    """Build and validate the catalog, original text and exercise boundaries."""
     from ..core.source_materials import is_current, write_source_materials
 
-    parse = ctx.context.parse
-    if ctx.request.prepare_policy.value != 'reuse':
-        parse = _mutable(ctx)
-    current = is_current(parse)
-    if not current:
-        if ctx.request.prepare_policy.value == 'reuse':
-            return StageResult.blocked('structure',
-                '目录原文资料契约缺失或过期；请使用 ensure 从完整原文重建')
-        parse = _mutable(ctx)
-        write_source_materials(parse)
-        # Old exercise projections may have removed source text. Rebuild every
-        # cut in this run copy; never let a newly written manifest bless old cuts.
-        for name in ('document.selected.md', 'source.projection.json',
-                     'structure.json', 'structured.anchor3.md', 'chapters.json',
-                     'body.json', 'original_text', '_norm'):
-            path = parse / name
-            if path.is_dir():
-                shutil.rmtree(path)
-            else:
-                path.unlink(missing_ok=True)
-    regions = old._legacy('blocks.parse.toc.regions')
+    ctx.services.cancel.checkpoint()
     try:
+        _ensure_directory(ctx)
+        parse = ctx.context.parse
+        if not is_current(parse):
+            parse = _mutable(ctx)
+            write_source_materials(parse)
+            for name in ('document.selected.md', 'source.projection.json', 'structure.json',
+                         'structured.anchor3.md', 'chapters.json', 'body.json', 'original_text', '_norm'):
+                path = parse / name
+                if path.is_dir():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink(missing_ok=True)
+        regions = _legacy('blocks.parse.toc.regions')
         regions.require_teaching_boundaries(regions.build_regions(parse))
-    except ValueError as exc:
-        return StageResult.blocked('structure', str(exc))
-    if (parse / 'body.json').is_file():
-        result = old.structure_stage(ctx)
-        return replace(result, input_files=(*result.input_files,
-            *old.source_material_input_files(ctx)))
-    parse = _mutable(ctx)
-    decisions = parse / 'toc.decisions.json'
-    if not decisions.is_file():
-        return StageResult.blocked('structure', '缺目录权威 toc.decisions.json；不回退正则层级')
-    _run(ctx, 'blocks.parse.structure.cli', 'structure', parse / 'document.md', '--out', parse,
-         '--authority', decisions)
-    structure = read_json(parse / 'structure.json')
-    # Rebuilding structure always invalidates downstream cuts, irrespective of
-    # whether this is an old imported preparation or a current run's refresh.
-    (parse / 'chapters.json').unlink(missing_ok=True)
-    (parse / 'body.json').unlink(missing_ok=True)
-    ref = old._emit(ctx, name='structure', kind=old.KIND_BY_STAGE['structure'],
-                    file_type='parse_structure', payload=structure,
-                    inputs={'authority': digest_file(decisions),
-                            'document': digest_file(parse / 'document.md'),
-                            'source_materials': digest_file(parse / 'source_materials.json')})
-    return StageResult.ok('structure', outputs=(ref,), quality_state=QualityState.ACCEPTED,
-                          input_files=(*old.source_material_input_files(ctx),
-                              *old.parse_input_files(ctx, 'toc.decisions.json',
-                                  'structure.json', 'structured.anchor3.md')))
 
+        catalog = read_json_soft(parse / 'chapters.json') or {}
+        missing_text = any(row.get('original_text') and not (parse / row['original_text']).is_file()
+                           for row in catalog.get('lesson_units', []))
+        if not catalog or missing_text:
+            parse = _mutable(ctx)
+            if not (parse / 'structured.anchor3.md').is_file():
+                decisions = parse / 'toc.decisions.json'
+                if not decisions.is_file():
+                    raise CapabilityError('缺目录权威 toc.decisions.json，无法切分原文')
+                _run(ctx, 'blocks.parse.structure.cli', 'structure', parse / 'document.md',
+                     '--out', parse, '--authority', decisions)
+            from ..providers.normalizer import normalize
+            ctx.services.cancel.checkpoint()
+            normalize(parse / 'structured.anchor3.md', parse / '_norm')
+            _run(ctx, 'blocks.parse.export.cli', parse / '_norm/sources/normalized-source.jsonl',
+                 '--out', parse, '--title', ctx.context.title)
+            (parse / 'body.json').unlink(missing_ok=True)
+        if not (parse / 'body.json').is_file():
+            parse = _mutable(ctx)
+            _run(ctx, 'blocks.parse.toc.cli', 'body', parse)
+        payload, findings, errors, pending = check_catalog(ctx)
+    except (CapabilityError, ConfigError, ContractError, ValueError) as exc:
+        return StageResult.blocked('prepare', str(exc))
 
-def export_stage(ctx):
-    from . import preparation_checks as old
-    catalog = read_json_soft(ctx.context.parse / 'chapters.json') or {}
-    missing_text = [u.get('original_text') for u in catalog.get('lesson_units', [])
-                    if u.get('original_text') and
-                    not (ctx.context.parse / u['original_text']).is_file()]
-    if not catalog or missing_text:
-        parse = _mutable(ctx)
-        if not (parse / 'structured.anchor3.md').is_file():
-            if not (parse / 'toc.decisions.json').is_file():
-                return StageResult.blocked('export', '缺原文且无权威结构可重导出；请补 MinerU/目录准备输入')
-            _run(ctx, 'blocks.parse.structure.cli', 'structure', parse / 'document.md',
-                 '--out', parse, '--authority', parse / 'toc.decisions.json')
-        from ..providers.normalizer import normalize
-        ctx.services.cancel.checkpoint()
-        report = normalize(parse / 'structured.anchor3.md', parse / '_norm')
-        ctx.log('正文归一化完成', result=report)
-        _run(ctx, 'blocks.parse.export.cli', parse / '_norm/sources/normalized-source.jsonl',
-             '--out', parse, '--title', ctx.context.title)
-        (parse / 'body.json').unlink(missing_ok=True)
-    if not (ctx.context.parse / 'body.json').is_file():
-        parse = _mutable(ctx)
-        _run(ctx, 'blocks.parse.toc.cli', 'body', parse)
-    result = old.export_stage(ctx)
-    return replace(result, input_files=(*result.input_files,
-        *old.source_material_input_files(ctx),
-        *old.parse_input_files(ctx, unit_sources=True)))
-
-
-def body_stage(ctx):
-    from .preparation_checks import body_stage as check_body
-
-    result = check_body(ctx)
-    if result.quality_state is QualityState.ACCEPTED:
+    inputs = dict.fromkeys((*catalog_input_files(ctx),
+        *parse_input_files(ctx, 'document.md', 'headings.json', 'toc.excluded.json',
+                           'toc.preflight.json', 'toc-images', 'exercises.json', unit_sources=True)))
+    pdf, _ = _directory_source(ctx.context)
+    if pdf:
+        inputs[str(pdf)] = None
+    if not errors and ctx.services.control.policy.format_source_materials:
+        from .source_format_stage import format_source_materials
+        formatted, format_findings, format_inputs = format_source_materials(ctx)
+        payload['formatted_materials'] = formatted
+        findings.extend(format_findings)
+        inputs.update(dict.fromkeys(format_inputs))
+    ref = _emit(ctx, name='prepare', kind='parse.catalog', file_type='parse_catalog', payload=payload,
+                inputs={'files': {name: digest_file(Path(name)) for name in inputs if Path(name).is_file()}},
+                findings=findings)
+    if errors:
+        return StageResult.failed('prepare', '目录与原文对账失败：' + '；'.join(errors),
+                                  outputs=(ref,), findings=findings, quality_state=QualityState.REJECTED)
+    if not pending:
         _cache(ctx)
-    return result
-
-
-def preparation_stages():
-    return {'mineru': mineru_stage, 'toc': toc_stage, 'structure': structure_stage,
-            'export': export_stage, 'body': body_stage}
+    return StageResult.ok('prepare', outputs=(ref,), findings=findings, input_files=tuple(inputs),
+                          quality_state=QualityState.NEEDS_REVIEW if pending else QualityState.ACCEPTED)

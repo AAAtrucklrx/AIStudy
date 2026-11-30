@@ -110,25 +110,25 @@ def test_progress_keeps_frozen_chapter_graph_and_shows_started_node(server):
     state = store.load_state()
     state.update(status="running", nodes={stage: {
         "stage": stage, "execution_state": "succeeded", "quality_state": "accepted",
-    } for stage in ("mineru", "toc", "structure", "export", "body", "concepts")})
+    } for stage in ("parse", "prepare")})
     store.save_state(state)
     store.emit("stage.started", stage="lesson", node_id="lesson:CH04", scope_key="CH04")
 
     progress = client.get("/api/runs/" + store.run_id)["progress"]
-    assert (progress["preparation"]["completed"], progress["preparation"]["total"]) == (6, 6)
-    assert (progress["selected"]["completed"], progress["selected"]["total"]) == (0, 20)
+    assert (progress["preparation"]["completed"], progress["preparation"]["total"]) == (2, 2)
+    assert (progress["selected"]["completed"], progress["selected"]["total"]) == (0, 10)
     rows = {node["node_id"]: node for node in progress["selected"]["nodes"]}
-    assert all("media_plan:" + unit in rows for unit in plan.resolved_scope)
+    assert all("media:" + unit in rows for unit in plan.resolved_scope)
     assert rows["lesson:CH04"]["execution_state"] == "running"
-    assert rows["delivery"]["execution_state"] == "pending"
+    assert rows["build"]["execution_state"] == "pending"
 
     state["nodes"]["lesson:CH04"] = {"stage": "lesson", "execution_state": "succeeded"}
     store.save_state(state)
     store.emit("stage.finished", stage="lesson", node_id="lesson:CH04")
-    store.emit("stage.started", stage="figures", node_id="figures:CH04")
+    store.emit("stage.started", stage="media", node_id="media:CH04")
     progress = client.get("/api/runs/" + store.run_id)["progress"]["selected"]
-    assert (progress["completed"], progress["total"]) == (1, 20)
-    assert [row["node_id"] for row in progress["nodes"] if row["execution_state"] == "running"] == ["figures:CH04"]
+    assert (progress["completed"], progress["total"]) == (1, 10)
+    assert [row["node_id"] for row in progress["nodes"] if row["execution_state"] == "running"] == ["media:CH04"]
     store.set_status("interrupted")
     progress = client.get("/api/runs/" + store.run_id)["progress"]["selected"]
     assert not any(row["execution_state"] == "running" for row in progress["nodes"])
@@ -141,7 +141,7 @@ def test_progress_does_not_invent_selected_total_before_cold_scope_is_fixed(serv
     plan = replace(engine.plan, resolved_scope=None, requires_preparation=True)
     write_json_atomic(store.plan_path, plan.as_dict())
     progress = client.get("/api/runs/" + store.run_id)["progress"]
-    assert progress["preparation"]["total"] == 5
+    assert progress["preparation"]["total"] == 2
     assert progress["selected"]["total"] is None
     assert progress["selected"]["completed"] == 0
 

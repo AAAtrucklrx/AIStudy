@@ -10,9 +10,8 @@ import pytest
 from aiforstudy.core.digest import digest_file, digest_of
 from aiforstudy.core.jsonio import read_json, write_json_atomic
 from aiforstudy.errors import ContractError
-from aiforstudy.pipeline.delivery_stage import validate_reader_delivery, delivery_stage
+from aiforstudy.pipeline.delivery_stage import _render_reader_projection, build_stage, validate_reader_delivery
 from aiforstudy.pipeline.graph import Node
-from aiforstudy.pipeline.media_stages import render_stage
 from test_diagnostic_preview_boundary import run_fixture
 from test_reader_admission import intact_drawing
 
@@ -23,30 +22,45 @@ def rendered(tmp_path, monkeypatch, *, partial=False, animation=False):
         from test_diagnostic_animation_preview import animation_fixture
         from test_reader_admission import current_plan, product, save
         run,_,_=animation_fixture(tmp_path); current_plan(run,'animation')
-        manifest=product(run,'figures')
-        manifest['requests'][0].update(request_hash=digest_of(product(run,'media_plan')['requests'][0]),render_profile='final')
-        save(run,'figures',manifest)
+        manifest=product(run,'media')
+        manifest['requests'][0].update(request_hash=digest_of(manifest['requirements']['requests'][0]),render_profile='final')
+        save(run,'media',manifest)
     else:
         run=run_fixture(tmp_path); intact_drawing(run)
     parse=tmp_path/'parse'
     units=['U','V'] if partial else ['U']
     write_json_atomic(parse/'chapters.json',{'lesson_units':[{'unit_id':u,'chapter':'C'} for u in units]})
-    Context=make_dataclass('Context',['node','context','workspace','services','plan'])
-    ctx=Context(Node('render:C','render','C'),
+    Context=make_dataclass('Context',['node','context','workspace','services','plan','request'])
+    ctx=Context(Node('build', 'build', 'scope'),
         SimpleNamespace(book_id='test-book',revision='source',parse=parse,title='Reader'),
         SimpleNamespace(root=Path(__file__).resolve().parents[2]),
         SimpleNamespace(store=SimpleNamespace(work=run/'work',run_id=run.name),
             cancel=SimpleNamespace(checkpoint=lambda:None),control=SimpleNamespace(check=lambda:None)),
-        SimpleNamespace(resolved_scope=tuple(units)))
+        SimpleNamespace(resolved_scope=tuple(units)),
+        SimpleNamespace(selectors=SimpleNamespace(kind=SimpleNamespace(value='all'))))
     monkeypatch.setattr(offline,'check_browser_execution',lambda *_a,**_k:
         offline.OfflineCheck('browser-execution','blocked','explicit offline test without browser',{}))
-    result=render_stage(ctx)
-    assert result.execution_state.value=='succeeded',result.error
-    return ctx,run
+    render_chapter(ctx)
+    return ctx, run
+
+
+def render_chapter(ctx):
+    units = ctx.plan.resolved_scope
+    payload = _render_reader_projection(ctx, key='C', units=units, chapter_units=units)
+    write_json_atomic(ctx.services.store.work / 'reader-snapshots/test-chapter.json', {'payload': payload})
+
+
+def projection_path(run):
+    return run / 'work/reader-snapshots/test-chapter.json'
+
+
+def check_projection(ctx):
+    run = ctx.services.store.work.parent
+    return validate_reader_delivery(ctx, [read_json(projection_path(run))['payload']])
 
 
 def rebound_output(run, damage):
-    path=run/'work/products/render/C.json'; wrapper=read_json(path); row=wrapper['payload']
+    path=projection_path(run); wrapper=read_json(path); row=wrapper['payload']
     snapshot=row['reader_snapshot']; source=Path(snapshot['output_dir']); exported=Path(row['out_dir'])
     def data_at(root):
         return json.loads((root/'data/data.js').read_text().split('window.__DATA__ = ',1)[1].rsplit(';',1)[0])
@@ -76,31 +90,30 @@ def rebound_output(run, damage):
 @pytest.mark.parametrize('damage',['reader','layout','media','placements','missing_unit'])
 def test_delivery_accepts_coherent_projection_without_independent_layout_replay(tmp_path,monkeypatch,damage):
     ctx,run=rendered(tmp_path,monkeypatch)
-    assert validate_reader_delivery(ctx)['C']['units']==['U']
+    assert check_projection(ctx)['C']['units']==['U']
     rebound_output(run,damage)
     before={str(p):p.read_bytes() for p in run.rglob('*') if p.is_file()}
-    assert validate_reader_delivery(ctx)['C']['units']==['U']
+    assert check_projection(ctx)['C']['units']==['U']
     assert before=={str(p):p.read_bytes() for p in run.rglob('*') if p.is_file()}
 
 
 def test_partial_delivery_records_only_rendered_coverage_and_remains_a_preview(tmp_path,monkeypatch):
     ctx,run=rendered(tmp_path,monkeypatch,partial=True)
-    evidence=validate_reader_delivery(ctx)['C']
+    evidence=check_projection(ctx)['C']
     assert evidence['units']==['U']
     assert evidence['requested_units']==['U','V']
     assert evidence['missing_units']==['V'] and evidence['coverage_complete'] is False
-    ctx.node=Node('delivery','delivery','book')
-    result=delivery_stage(ctx)
+    result=build_stage(ctx)
     assert result.execution_state.value=='succeeded' and result.quality_state.value=='needs_review'
     payload=read_json(result.outputs[0].path)['payload']
     assert payload['partial'] and payload['preview_available'] and not payload['formally_published']
-    assert payload['stage_receipts']['C']['units']==['U']
+    assert payload['stage_receipts']['C']['rendered_units']==['U']
 
 
 def test_delivery_consistency_check_keeps_source_run_immutable(tmp_path,monkeypatch):
     ctx,run=rendered(tmp_path,monkeypatch)
     before={str(p):p.read_bytes() for p in run.rglob('*') if p.is_file()}
-    evidence=validate_reader_delivery(ctx)
+    evidence=check_projection(ctx)
     assert evidence['C']['composition']['schema_version']=='ReaderCompositionV1'
     assert evidence['C']['composition']['units']['U']['reader_layout_hash']
     assert before=={str(p):p.read_bytes() for p in run.rglob('*') if p.is_file()}
@@ -109,14 +122,14 @@ def test_delivery_consistency_check_keeps_source_run_immutable(tmp_path,monkeypa
 def test_animation_sample_times_and_resources_survive_export_consistency_check(tmp_path,monkeypatch):
     ctx,run=rendered(tmp_path,monkeypatch,animation=True)
     before={str(p):digest_file(p) for p in run.rglob('*') if p.is_file()}
-    evidence=validate_reader_delivery(ctx)
-    assert evidence['C']['units']==['U'] and evidence['C']['review_outcome']['status']=='unverified'
+    evidence=check_projection(ctx)
+    assert evidence['C']['units']==['U'] and evidence['C']['review_outcome']['status']=='skipped'
     assert before=={str(p):digest_file(p) for p in run.rglob('*') if p.is_file()}
 
 
 def test_rehashed_exported_html_cannot_override_the_frozen_snapshot(tmp_path,monkeypatch):
     ctx,run=rendered(tmp_path,monkeypatch)
-    path=run/'work/products/render/C.json';wrapper=read_json(path);row=wrapper['payload']
+    path=projection_path(run);wrapper=read_json(path);row=wrapper['payload']
     out=Path(row['out_dir']);html=out/'index.html'
     original=html.read_text()
     modified=original.replace('<body class="book-page">','<body class="book-page"><p>unapproved replacement</p>')
@@ -125,48 +138,22 @@ def test_rehashed_exported_html_cannot_override_the_frozen_snapshot(tmp_path,mon
     members={str(p.relative_to(out)):digest_file(p) for p in out.rglob('*') if p.is_file()}
     row.update(members=members,reader_projection_hash=digest_of({'snapshot_hash':row['reader_snapshot']['snapshot_hash'],'members':members}))
     write_json_atomic(path,wrapper)
-    with pytest.raises(ContractError,match='exported HTML'):validate_reader_delivery(ctx)
+    with pytest.raises(ContractError,match='exported HTML'):check_projection(ctx)
 
 
 @pytest.mark.parametrize('include_snapshot',[False,True])
 def test_outer_status_or_snapshot_label_cannot_upgrade_current_unknown(tmp_path,monkeypatch,include_snapshot):
     from aiforstudy.blocks.content.review_outcome import outcome
     ctx,run=rendered(tmp_path,monkeypatch)
-    path=run/'work/products/render/C.json';wrapper=read_json(path);row=wrapper['payload']
-    assert validate_reader_delivery(ctx)['C']['review_outcome']['status']=='unverified'
-    row['review_outcome']=outcome('verified');row['partial']=False
+    path=projection_path(run);wrapper=read_json(path);row=wrapper['payload']
+    assert check_projection(ctx)['C']['review_outcome']['status']=='skipped'
+    row['review_outcome']=outcome('pass');row['partial']=False
     if include_snapshot:
-        row['reader_snapshot']['review_outcome']=outcome('verified')
+        row['reader_snapshot']['review_outcome']=outcome('pass')
         for root in (Path(row['reader_snapshot']['output_dir']),Path(row['out_dir'])):
             write_json_atomic(root/'diagnostic-preview.json',row['reader_snapshot'])
         out=Path(row['out_dir'])
         members={str(p.relative_to(out)):digest_file(p) for p in out.rglob('*') if p.is_file()}
         row.update(members=members,reader_projection_hash=digest_of({'snapshot_hash':row['reader_snapshot']['snapshot_hash'],'members':members}))
     write_json_atomic(path,wrapper)
-    with pytest.raises(ContractError):validate_reader_delivery(ctx)
-
-
-@pytest.mark.parametrize('receipt',['current','old_v2','missing_while_verified'])
-def test_render_checks_current_media_receipts_before_claiming_verified(tmp_path,receipt):
-    from aiforstudy.pipeline.services import StageContext
-    from support.runner_v5 import run_book, UNIT
-    result,store,engine,transport=run_book(tmp_path,until='interaction')
-    assert result.status=='succeeded'
-    path=store.work/'products/audit'/f'{UNIT}.json'
-    wrapper=read_json(path);audit=wrapper['payload']
-    assert audit['approval']['schema_version']=='MediaApprovalV3'
-    if receipt=='old_v2': audit['approval']['schema_version']='MediaApprovalV2'
-    elif receipt=='missing_while_verified': audit['approval']={}
-    write_json_atomic(path,wrapper)
-    ctx=StageContext(node=Node('render:CH01','render','CH01'),request=engine.request,
-        plan=engine.plan,workspace=engine.services.workspace,context=engine.services.context,services=engine.services)
-    calls=len(transport.calls)
-    rendered_result=render_stage(ctx)
-    assert rendered_result.execution_state.value=='succeeded',rendered_result.error
-    if receipt=='current':
-        assert validate_reader_delivery(ctx)['CH01']['coverage_complete']
-    else:
-        evidence=validate_reader_delivery(ctx)['CH01']
-        assert evidence['review_outcome']['status']!='verified'
-        assert read_json(rendered_result.outputs[0].path)['payload']['reader_snapshot']['production_accepted'] is False
-    assert len(transport.calls)==calls
+    with pytest.raises(ContractError):check_projection(ctx)

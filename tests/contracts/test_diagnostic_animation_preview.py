@@ -31,17 +31,17 @@ def animation_fixture(tmp_path):
         path=root/relative
         resources.append({'kind':kind,'relative_path':relative,'sha256':digest_file(path),
             'bytes':path.stat().st_size,'mime':mime_for(relative)})
-    req_path=run/'work/products/media_plan/U.json'
-    req=json.loads(req_path.read_text());req['payload']['requests'][0]['kind']='animation'
-    write_json_atomic(req_path,req)
-    path=run/'work/products/figures/U.json';manifest=json.loads(path.read_text())
+    path = run / 'work/products/media/U.json'
+    manifest = json.loads(path.read_text())
+    requirements = manifest['payload']['requirements']
+    requirements['requests'][0]['kind'] = 'animation'
     row=manifest['payload']['requests'][0]
     row.update(kind='animation',source_dir=str(root),resources=resources,spec_hash=digest_of('frozen program'), render_profile='draft',
         animation={'schema_version':'1.0','request_id':'R','status':'needs_review','spec_hash':digest_of('frozen program'),
             'compiler_hash':digest_of('compiler'),'environment_hash':digest_of('environment'),'resources':deepcopy(resources),
             'steps':[{'step_id':'S1','caption':'真实字幕','start':0,'end':1}],
             'math_report':{'status':'needs_review'},'frame_report':None,'technical_report':{}})
-    manifest['payload']['requirements_hash']=digest_of(req['payload'])
+    manifest['payload']['requirements_hash']=digest_of(requirements)
     write_json_atomic(path,manifest)
     return run,root,path
 

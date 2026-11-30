@@ -61,6 +61,7 @@ class ExecutionPolicy:
     cancel_grace_seconds: float = 10.0
     drain_seconds: float = 30.0
     heartbeat_seconds: float = 5.0
+    format_source_materials: bool = False
     content_repair_rounds_per_object: int = 2
     evidence_repairs_per_verdict: int = 1
     attempt_limits: dict = field(default_factory=lambda:dict(DEFAULT_ATTEMPT_LIMITS))
@@ -79,6 +80,8 @@ class ExecutionPolicy:
             value = getattr(self, name)
             if value is not None and (type(value) is not int or not 1 <= value <= self.parallelism):
                 raise ConfigError(f'{name} 必须为空或在 1..parallelism')
+        if type(self.format_source_materials) is not bool:
+            raise ConfigError('format_source_materials 必须是布尔值')
         if self.policy_version != 2: raise ConfigError('执行策略版本必须为2')
         for name in ('api_deadline_seconds','call_timeout_seconds','connect_timeout_seconds','cancel_grace_seconds',
                      'drain_seconds','heartbeat_seconds'):
@@ -354,14 +357,16 @@ class ExecutionControl:
             return sum(a['scope']==scope.as_dict() and a['fingerprint']==fingerprint
                        and a['state']==NETWORK_RETRY for a in self._attempts)
 
+    def _api_lane(self, stage):
+        return ('media_api', self._media_slots) if stage == 'media' else ('content', self._content_slots)
+
     def acquire_call(self,scope,*,fingerprint,cancel=None):
         def checkpoint():
             if cancel is not None: cancel.checkpoint()
             self.check()
         checkpoint()
         lane_acquired = total_acquired = False
-        lane = self._media_slots if scope.stage == 'figures' else self._content_slots
-        name = 'media_api' if scope.stage == 'figures' else 'content'
+        name, lane = self._api_lane(scope.stage)
         try:
             with self._lock: self._lane_waiting[name]+=1
             try:
@@ -402,8 +407,7 @@ class ExecutionControl:
         try:
             with self._lock:
                 attempt=next(a for a in self._attempts if a['attempt_id']==ident)
-                lane = self._media_slots if attempt['scope']['stage'] == 'figures' else self._content_slots
-                name = 'media_api' if attempt['scope']['stage'] == 'figures' else 'content'
+                name, lane = self._api_lane(attempt['scope']['stage'])
                 self._lane_active[name]=max(0,self._lane_active[name]-1)
                 attempt.update(state=outcome,error=str(error),finished_at=time.time())
                 self._persist()

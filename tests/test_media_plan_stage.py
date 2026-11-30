@@ -2,9 +2,10 @@ from types import SimpleNamespace
 from pathlib import Path
 import json
 import pytest
-from aiforstudy.core.digest import digest_of
+from aiforstudy.blocks.media.media_requirements import content_hash
+from aiforstudy.core.review_mode import review_override
 from aiforstudy.errors import ContractError
-from support.content_case import approved_content as fixture, Planner, none_decision, no_media_requirements, author_media
+from support.content_case import approved_content as fixture, none_decision, no_media_requirements, author_media
 
 
 def ctx(tmp_path,stage):
@@ -15,7 +16,7 @@ def ctx(tmp_path,stage):
         'playwright_module':str(Path(__file__).resolve().parents[1]/'node_modules/playwright')}}))
     (parse/'source.md').write_text(teaching_case()[1]['source_text'])
     (parse/'chapters.json').write_text(json.dumps({'lesson_units':[{'unit_id':'U','title':'记号约定','original_text':'source.md'}]}))
-    return SimpleNamespace(node=SimpleNamespace(stage=stage,scope_key='U',node_id=stage+':U'),context=SimpleNamespace(book_id='B',revision='source',parse=parse),workspace=SimpleNamespace(root=tmp_path),services=SimpleNamespace(store=SimpleNamespace(work=tmp_path,run_id='test'),cancel=SimpleNamespace(checkpoint=lambda:None),control=SimpleNamespace(check=lambda:None)),repair_batch=None)
+    return SimpleNamespace(node=SimpleNamespace(stage=stage,scope_key='U',node_id=stage+':U'),context=SimpleNamespace(book_id='B',revision='source',parse=parse),workspace=SimpleNamespace(root=tmp_path),services=SimpleNamespace(store=SimpleNamespace(work=tmp_path,run_id='test'),cancel=SimpleNamespace(checkpoint=lambda:None),control=SimpleNamespace(check=lambda:None)),log=lambda *_args, **_kwargs: None)
 
 
 def test_no_media_stage_chain_reuses_text_review_without_resource_calls(tmp_path,monkeypatch):
@@ -25,34 +26,33 @@ def test_no_media_stage_chain_reuses_text_review_without_resource_calls(tmp_path
     monkeypatch.setattr(M,'_load_author_media',lambda *a,**k:author_media(content))
     monkeypatch.setattr(M,'_capabilities',lambda c:{'kinds':[]})
     from aiforstudy.core.jsonio import write_json_atomic
-    write_json_atomic(tmp_path/'products/text_audit/U.json', {'payload': {
-        'content_hash': digest_of(content), 'review_outcome': {'status': 'pass', 'issues': [], 'warnings': [], 'rounds': 0}}})
+    write_json_atomic(tmp_path/'products/lesson/U.json', {'payload': {'review': {
+        'content_hash': content_hash(content), 'review_outcome': {'status': 'pass', 'issues': [], 'warnings': [], 'rounds': 0}}}})
     def forbidden(*args, **kwargs):
         raise AssertionError('empty media plan should not call a provider')
     monkeypatch.setattr(M, '_client', forbidden)
-    assert M.media_plan_stage(ctx(tmp_path,'media_plan')).quality_state.value=='not_checked'
-    assert M.figures_stage(ctx(tmp_path,'figures')).execution_state.value=='succeeded'
-    assert M.audit_stage(ctx(tmp_path,'audit')).quality_state.value=='accepted'
-    assert M.interaction_stage(ctx(tmp_path,'interaction')).quality_state.value=='not_checked'
-    plan=json.loads((tmp_path/'products/media_plan/U.json').read_text())['payload']
-    assert plan['requests']==[]
-    audit = json.loads((tmp_path/'products/audit/U.json').read_text())['payload']
-    assert audit['review_outcome']['status'] == 'pass'
+    with review_override(True):
+        result = M.media_stage(ctx(tmp_path, 'media'))
+    assert result.quality_state.value == 'accepted', result.error
+    assert M.interaction_stage(ctx(tmp_path, 'interaction')).execution_state.value == 'not_applicable'
+    manifest = json.loads((tmp_path/'products/media/U.json').read_text())['payload']
+    assert manifest['requirements']['requests'] == []
+    assert manifest['review_outcome']['status'] == 'pass'
 
 
 def test_stage_invalid_approval_never_creates_plan(tmp_path,monkeypatch):
     from aiforstudy.pipeline import media_stages as M
     def reject(c): raise ContractError('approval mismatch')
     monkeypatch.setattr(M,'_load_content',reject)
-    outcome=M.media_plan_stage(ctx(tmp_path,'media_plan'))
+    outcome=M.media_stage(ctx(tmp_path, 'media'))
     assert outcome.execution_state.value=='blocked'
-    assert json.loads((tmp_path/'products/media_plan/U.json').read_text())['payload']['review_outcome']['status']=='fail'
+    assert json.loads((tmp_path/'products/media/U.json').read_text())['payload']['review_outcome']['status']=='fail'
 
 
 def test_planner_receives_real_source_image_index(tmp_path,monkeypatch):
     from aiforstudy.pipeline import media_stages as M
     from aiforstudy.core.jsonio import write_json_atomic
-    c=ctx(tmp_path,'media_plan'); c.context.parse=tmp_path/'parse'; c.context.parse.mkdir(exist_ok=True)
+    c=ctx(tmp_path,'media'); c.context.parse=tmp_path/'parse'; c.context.parse.mkdir(exist_ok=True)
     picture=c.context.parse/'figure.png'
     from PIL import Image
     Image.new('RGB',(40,40),'blue').save(picture)
@@ -77,15 +77,12 @@ def test_incomplete_interaction_assignment_records_its_failure(tmp_path,monkeypa
     monkeypatch.setattr(M,'_load_author_media',lambda *a,**k:author_media(content));monkeypatch.setattr(M,'_capabilities',lambda c:{'kinds':[]})
     decision=none_decision(); decision.update(requirement='required', handled_by='interaction')
     plan=no_media_requirements(content,approval,capabilities={'kinds':[], 'interaction':True},decision=decision)
-    monkeypatch.setattr(M,'_load_author_media',lambda *a,**k:plan['author_media'])
-    manifest={'schema_version':'MediaManifestV1','content_hash':approval['content_hash'],'requirements_hash':digest_of(plan),'requests':[]}
-    from aiforstudy.blocks.media.media_manifest import approve_media
-    media,_=approve_media(plan,manifest,approval)
-    write_json_atomic(tmp_path/'products/media_plan/U.json',{'payload':plan});write_json_atomic(tmp_path/'products/figures/U.json',{'payload':manifest});write_json_atomic(tmp_path/'products/audit/U.json',{'payload':{'approval':media}})
+    monkeypatch.setattr(M, '_compile_requirements', lambda *_: plan)
     monkeypatch.setattr(M,'validate_requirements',lambda *a,**k:{'ok':True});monkeypatch.setattr(M,'_client',lambda *a,**k:object())
     from aiforstudy.pipeline import stage_io as T
     monkeypatch.setattr(T,'_legacy',lambda name:SimpleNamespace(generate_assigned_models=lambda *a,**k:{'models':[],'results':[]}))
     context=ctx(tmp_path,'interaction');context.context.parse=tmp_path
     outcome=M.interaction_stage(context)
-    assert outcome.quality_state.value=='needs_review', outcome.error
-    assert outcome.findings and all(row['code'] == 'interaction-assignment' for row in outcome.findings)
+    assert outcome.execution_state.value == 'failed', outcome.error
+    receipt = json.loads(outcome.outputs[0].path.read_text())['payload']
+    assert receipt['structural_status'] == 'invalid' and not receipt['report']['ok']

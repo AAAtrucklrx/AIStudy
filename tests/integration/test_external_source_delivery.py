@@ -13,9 +13,8 @@ from aiforstudy.core.digest import digest_file
 from aiforstudy.core.jsonio import read_json, write_json_atomic
 from aiforstudy.core.source_materials import write_source_materials
 from aiforstudy.errors import ContractError
-from aiforstudy.pipeline.delivery_stage import delivery_stage, validate_reader_delivery
+from aiforstudy.pipeline.delivery_stage import build_stage, validate_reader_delivery
 from aiforstudy.pipeline.graph import Node
-from aiforstudy.pipeline.media_stages import render_stage
 from aiforstudy.pipeline.services import StageContext
 from support.runner_v5 import run_book, UNIT
 
@@ -53,25 +52,23 @@ def test_real_render_and_delivery_accept_reused_parse_and_detect_changed_origina
     image=_add_material(parse)
     context=replace(engine.services.context,parse=parse)
     services=replace(engine.services,context=context)
-    ctx=StageContext(node=Node('render:CH01','render','CH01'),request=engine.request,
+    ctx=StageContext(node=Node('build', 'build', 'scope'),request=engine.request,
         plan=engine.plan,workspace=engine.services.workspace,context=context,services=services)
     calls=len(transport.calls)
-    rendered=render_stage(ctx)
+    rendered=build_stage(ctx)
     assert rendered.execution_state.value=='succeeded',rendered.error
-    payload=read_json(store.work/'products/render/CH01.json')['payload']
+    payload=read_json(rendered.outputs[0].path)['payload']['stage_receipts']['CH01']
     snapshot=payload['reader_snapshot']
     assert snapshot['source_hashes'][str(image)]==digest_file(image)
     exported=Path(payload['out_dir'])
     data=json.loads((exported/'data/data.js').read_text().split('window.__DATA__ = ',1)[1].rstrip().removesuffix(';'))
     assert data['source_materials']['material:X1']['raw_markdown'].endswith('1. 保留原题。 ![](images/question.png)\n')
     assert (exported/data['source_assets']['images/question.png']).read_bytes()==image.read_bytes()
-    assert validate_reader_delivery(ctx)['CH01']['units']==[UNIT]
-    delivered=delivery_stage(replace(ctx,node=Node('delivery','delivery','book')))
-    assert delivered.execution_state.value=='succeeded',delivered.error
+    assert validate_reader_delivery(ctx, [payload])['CH01']['units']==[UNIT]
     assert len(transport.calls)==calls
     Image.new('RGB',(2,2),'blue').save(image)
     with pytest.raises(ContractError,match='reader source changed'):
-        validate_reader_delivery(ctx)
+        validate_reader_delivery(ctx, [payload])
 
 
 @pytest.mark.parametrize('location',['outside','inside_parse','sibling_prefix','symlink'])
@@ -80,7 +77,7 @@ def test_source_validation_rejects_unlisted_absolute_files(tmp_path,location):
     parse=tmp_path/'parse'; parse.mkdir()
     run=tmp_path/'run'; run.mkdir()
     output=run/'snapshot'; (output/'data').mkdir(parents=True)
-    (output/'data/data.js').write_text('window.__DATA__ = '+json.dumps({'source_materials':{},'units':{}})+';')
+    (output/'data/data.js').write_text('window.__DATA__ = '+json.dumps({'book': 'fixture', 'source_materials': {}, 'units': {}})+';')
     extra=(parse/'secret.json' if location=='inside_parse' else
            tmp_path/'parse-other'/'document.md' if location=='sibling_prefix' else tmp_path/'private.txt')
     extra.parent.mkdir(exist_ok=True); extra.write_text('unrelated')
@@ -97,7 +94,7 @@ def test_source_validation_accepts_only_referenced_inline_original_images(tmp_pa
     run=tmp_path/'run'; run.mkdir()
     output=run/'snapshot'; (output/'data').mkdir(parents=True)
     image=parse/'inline.png'; Image.new('RGB',(2,2),'green').save(image)
-    data={'source_materials':{},'units':{'U':{'reader_document':{'blocks':[
+    data={'book': 'fixture', 'source_materials':{},'units':{'U':{'reader_document':{'blocks':[
         {'group':'exercise_regions','raw_text':'原题。 ![](inline.png)'}]}}}}
     (output/'data/data.js').write_text('window.__DATA__ = '+json.dumps(data)+';')
     snapshot={'output_dir':str(output),'source_hashes':{str(image):digest_file(image)}}
@@ -123,13 +120,13 @@ def test_formatted_image_allowlist_requires_current_run_product_and_safe_path(tm
         markdown = '![](../private.png)'
     elif invalid == 'symlink_image':
         private = tmp_path/'private.png'; image.rename(private); image.symlink_to(private)
-    data = {'source_materials': {'material:X': {'raw_markdown': raw,
+    data = {'book': 'fixture', 'source_materials': {'material:X': {'raw_markdown': raw,
         'source_sha256': source_sha, 'display_markdown': markdown,
         'formatting': {'status': 'formatted', 'notes': []}}}, 'units': {}}
     (output/'data/data.js').write_text('window.__DATA__ = '+json.dumps(data)+';')
-    relative = 'work/products/source_format/book.json'
+    relative = 'work/products/prepare/prepare.json'
     product = run/relative
-    write_json_atomic(product, {'_meta': {}, 'payload': {'materials': {'material:X': {
+    write_json_atomic(product, {'_meta': {}, 'payload': {'formatted_materials': {'material:X': {
         'source_sha256': 'sha256:old' if invalid == 'stale_source' else source_sha,
         'status': 'formatted', 'display_markdown': '另一份整理版' if invalid == 'altered_display' else markdown,
         'notes': []}}}})

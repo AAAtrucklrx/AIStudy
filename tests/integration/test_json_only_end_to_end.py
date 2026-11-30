@@ -30,7 +30,8 @@ def test_legal_json_with_invalid_math_reaches_real_html_without_a_judge(tmp_path
                     '    def construct(self):\n'
                     '        self.add(Line(2*LEFT, 2*RIGHT), Dot(LEFT), Dot(RIGHT))\n',
                     'object_bindings': [], 'steps': []})
-            assert data.get('role_task')=='author', 'no inventory or review model is allowed'
+            assert data.get('role_task') in {'author', 'local_generation_correction'}, (
+                'only authoring and JSON syntax correction are allowed')
             self.author_calls+=1
             if invalid_first and self.author_calls==1:
                 return '{"content":}'
@@ -53,8 +54,7 @@ def test_legal_json_with_invalid_math_reaches_real_html_without_a_judge(tmp_path
         assert any(row.get('file', '').startswith('data:image/png;base64,')
                    for row in reader['figures'].values()), 'real worker PNG must be embedded in the reader'
         assert '实际生成的测试配图' in data
-    state=store.load_state()
-    if not invalid_first:
-        assert not state.get('repair_states'), 'non-JSON review must not schedule a rewrite'
-    else:
-        assert state.get('repair_states'), 'JSON syntax still uses the existing repair loop'
+    attempts = read_json(store.root / 'execution.json')['attempts']
+    lesson_attempts = [row for row in attempts if row['scope']['stage'] == 'lesson']
+    assert len(lesson_attempts) == (2 if invalid_first else 1)
+    assert not store.load_state().get('repair_states')

@@ -79,7 +79,7 @@ def setup_book(tmp_path):
     return workspace
 
 
-def run_book(tmp_path, *, transport=None, until='text_audit'):
+def run_book(tmp_path, *, transport=None, until='lesson'):
     workspace=setup_book(tmp_path);transport=transport or TeachingTransport()
     request=_request()
     result,store,engine=run_request(request,workspace,providers=Providers(llm=transport),until=until)

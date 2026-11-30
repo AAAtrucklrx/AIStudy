@@ -265,7 +265,25 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
     # Execution state changes after rendering; only immutable product identities
     # and actual resource bytes form the reader's content dependency closure.
     sources.pop('state.json', None)
+    from ...pipeline.graph import GRAPH_VERSION
     from ...pipeline.stage_io import _legacy
+
+    def current_product(node_id, relative, *, optional=False):
+        if state.get('graph_version') == GRAPH_VERSION:
+            path = run / relative
+            outputs = (state.get('nodes') or {}).get(node_id, {}).get('outputs') or []
+            recorded = next((ref.get('content_digest') for ref in outputs
+                             if ref.get('path') == str(path)), None)
+            if not recorded:
+                if optional:
+                    return {}
+                raise ContractError('本次运行尚无登记产物：' + node_id)
+            payload = _input(run, relative, sources, optional=optional)
+            if sources.get(relative) != recorded:
+                raise ContractError('本次登记产物内容已变化：' + node_id)
+            return payload
+        return _input(run, relative, sources, optional=optional)
+
     renderer = _legacy('build')
     data = {'book':str(state.get('book_id') or '教材'), 'scope':list(unit_ids), 'units':{},'figures':{},
             'concepts':{},'diagrams':{},'models':{},'tree':[],'toc_gaps':[],'concept_figures':{},
@@ -274,7 +292,8 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
     concept_ids = set()
     for unit in unit_ids:
         def product(stage, optional=False):
-            return _input(run,f'work/products/{stage}/{unit}.json',sources,optional=optional).get('payload') or {}
+            return current_product(f'{stage}:{unit}', f'work/products/{stage}/{unit}.json',
+                                   optional=optional).get('payload') or {}
         media_input_outcomes=[]
         def media_product(stage):
             # Broken media envelopes must not turn intact text into "missing".
@@ -300,7 +319,7 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
             # Review evidence can be absent, stale or damaged independently of
             # an intact current lesson. Never reuse its approval or source catalog.
             try:
-                audit=product('text_audit',True)
+                audit=lesson.get('review') or {}
                 if not isinstance(audit,dict): raise ContractError('正文审核产物必须是对象')
                 if review and audit.get('content_hash')!=ch:
                     raise ContractError('正文审核记录对应旧版或未记录版本；当前正文尚未核实')
@@ -311,7 +330,7 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
                     raise ContractError('正文审核状态无效')
             except (ContractError,ConfigError,OSError,ValueError,TypeError,KeyError,AttributeError) as exc:
                 reason='正文审核证据不可用：'+str(exc)
-                problems.append({'unit_id':unit,'kind':'text_audit','reason':reason})
+                problems.append({'unit_id':unit,'kind':'lesson','reason':reason})
                 content_state=outcome('skipped',[reason])
                 audit={};reviewed={}
             body = content.get('body_markdown')
@@ -319,10 +338,10 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
                 raise ContractError('正文为空')
             current_identity=current_identity or audit.get('content_identity') or {}
             if not review: content_state=unreviewed()
-            manifest=media_product('figures')
+            manifest=media_product('media')
             catalog=current_identity.get('reference_catalog') or reviewed.get('reference_catalog') or {}
             reader=project_reader(content,catalog).as_dict()
-            reqs=media_product('media_plan')
+            reqs=manifest.get('requirements') or {}
         except (ContractError,ConfigError,OSError,ValueError,TypeError,KeyError,AttributeError) as exc:
             problem={'unit_id':unit,'kind':'content','reason':str(exc)};problems.append(problem)
             missing.append(deepcopy(problem))
@@ -348,7 +367,7 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
             content_passed = content_state.get('status') in REVIEW_PASSED
             if content_passed:
                 reason='媒体计划缺失或未绑定当前正文；相关媒体和交互不可用'
-                problem={'unit_id':unit,'kind':'media_plan','reason':reason}
+                problem={'unit_id':unit,'kind':'media','reason':reason}
                 problems.append(problem);missing.append(deepcopy(problem));unit_outcomes.append(outcome('fail',[reason]))
             reqs={};manifest={}
         rows={r['request_id']:r for r in manifest.get('requests') or [] if isinstance(r,dict) and r.get('request_id')}
@@ -376,7 +395,7 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
             p['anchor_id']='media-'+digest_of({'request_id':rid,'placement':request['placement']})[7:27]
             entry={'request_id':rid,'kind':request['kind'],'figure_id':None,'caption':request.get('caption',''),
                    'alt_text':request.get('alt_text',''),'placement':p,
-                   'source_hash':digest_of({'manifest':sources.get(f'work/products/figures/{unit}.json'), 'request_id':rid}),
+                   'source_hash':digest_of({'manifest':sources.get(f'work/products/media/{unit}.json'), 'request_id':rid}),
                    'review_outcome':media_state,
                    'diagnostic_reason':'；'.join(issue['message'] for issue in media_state['issues'])}
             if review and media_state['status'] == 'fail':
@@ -440,11 +459,12 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
                                    'sha256':resource['sha256']} for resource in row.get('resources') or []
                                    if resource['relative_path'] in resource_paths]})
         interaction_mounts=[]
-        if any(d.get('handled_by')=='interaction' for d in reqs.get('decisions') or []):
+        interaction=media_product('interaction')
+        interaction_requirements = interaction.get('requirements') or reqs
+        if any(d.get('handled_by')=='interaction' for d in interaction_requirements.get('decisions') or []):
             try:
-                interaction=product('interaction',True)
                 from ..interaction.placements import bind_interaction_placements
-                interaction_mounts=bind_interaction_placements(content,reqs,interaction,structural=True)
+                interaction_mounts=bind_interaction_placements(content,interaction_requirements,interaction,structural=True)
                 for model in interaction.get('models') or []:
                     identity=unit+'.'+model['id']; data['models'][identity]={**model,'id':identity,'unit_id':unit}
             except (ImportError,ContractError,ConfigError,OSError,ValueError) as exc:
@@ -478,8 +498,8 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
         data['units'][unit]['automatic_processing']=processing_record(state,unit)
     # Preparation can be reused from another run. Follow its recorded source
     # location; never infer it from a mutable global "current" pointer.
-    body_product=_input(run,'work/products/body/body.json',sources,optional=True)
-    recorded_parse=((body_product.get('payload') or {}).get('source_materials') or {}).get('source_dir')
+    prepared = current_product('prepare', 'work/products/prepare/prepare.json', optional=True).get('payload') or {}
+    recorded_parse = (prepared.get('source_materials') or {}).get('source_dir')
     source_root=Path(parse_root or recorded_parse or run/'work/prepared-parse').resolve()
     from .source_materials import project_source_materials, copy_source_assets
     from ...core.source_materials import INPUTS
@@ -510,8 +530,7 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
         placements=[row for row in placements if row['unit_id'] in rendered_units]
         data['counts']['canvas_models']=sum(model.get('kind')=='canvas' for model in data['models'].values())
         site_inputs=renderer.reader_site_inputs({**data,'animations':{unit:True for unit,*_ in animations}})
-    structure = _input(run, 'work/products/structure/structure.json', sources, optional=True)
-    data['tree'] = _reader_structure_tree(data['tree'], structure.get('payload') or {})
+    data['tree'] = _reader_structure_tree(data['tree'], prepared)
     # A chapter can review an earlier theorem without carrying that chapter's
     # page or changing the current route. Reuse actual authored objects only.
     from ..content.theorem_index import build_theorem_index, load_theorem_rows
@@ -525,14 +544,8 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
     data['theorem_index']=build_theorem_index(theorem_rows)
     for unit,row in data['units'].items():
         row['theorem_refs']=deepcopy(data['theorem_index']['refs_by_unit'].get(unit,{}))
-    try:
-        source_format = _input(run, 'work/products/source_format/book.json', sources, optional=True)
-        formatted_payload = source_format.get('payload') if isinstance(source_format, dict) else None
-    except (ContractError, ConfigError, OSError, ValueError):
-        # Optional formatting failures must not block the original materials.
-        # _input still records missing, rejected or malformed bytes in identity.
-        formatted_payload = None
-    source_paths=project_source_materials(data,source_root,formatted_payload=formatted_payload)
+    source_paths = project_source_materials(data, source_root,
+        formatted_payload={'materials': prepared.get('formatted_materials') or {}})
     material_inputs = [source_root/name for name in (*INPUTS,'source_materials.json','body.json')]
     from ...core.course_library import library_input_files
     material_inputs.extend(library_input_files(source_root/'course-library'))
@@ -588,7 +601,7 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
         # 原因：原先把 `review_outcome.reasons` 原样拼进页面，含原始协议 JSON、
         # 上百条 `reader:sha256:…` 与整段 LaTeX，首屏全被占满、正文被推到很下面。
         # 诊断不丢：`problem_summary` / `review_outcome` / `check_reports` 仍在
-        # `text_audit/*.json`、`render/*.json` 与 CLI `--json` 返回里。
+        # lesson、media、build 产物与 CLI `--json` 返回里。
         html.write_text(text,encoding='utf-8')
         report={'schema_version':'DiagnosticPreviewV1','preview_only':not require_complete_units,
                 'production_accepted':data['production_accepted'],
@@ -614,7 +627,11 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
 
 def build_diagnostic_preview(run_dir: Path, *, unit_ids: list[str], out_dir: Path) -> dict:
     """Read-only CLI/UI facade over the exact production reader projection."""
-    return build_reader_snapshot(run_dir,unit_ids=unit_ids,out_dir=out_dir)
+    from ...core.review_mode import review_override
+    state = read_json(Path(run_dir) / 'state.json')
+    enabled = state.get('review_enabled', review_enabled())
+    with review_override(enabled):
+        return build_reader_snapshot(run_dir, unit_ids=unit_ids, out_dir=out_dir)
 
 
 def reader_check_html(text: str, report: dict) -> str:

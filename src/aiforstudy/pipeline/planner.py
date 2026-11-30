@@ -28,7 +28,7 @@ from ..contracts.scope import PreparationTask, ScopePlan
 from ..core.digest import digest_file
 from ..core.registry import BookContext, BookRegistry
 from ..errors import InputError
-from .graph import PARSE_STAGES
+from .graph import PREPARATION_STAGES, stage as stage_spec
 
 CHAPTER_RE = re.compile(r"^CH(\d{1,3})$")
 RANGE_RE = re.compile(r"^CH(\d{1,3})\s*-\s*CH(\d{1,3})$")
@@ -197,17 +197,17 @@ def _preparation(ctx: BookContext, catalog: Catalog | None) -> tuple[Preparation
     """现在还缺什么才能开始生成。**只读检查**，不修任何东西。"""
     tasks: list[PreparationTask] = []
     if catalog is None:
-        for stage in PARSE_STAGES:
+        for stage in PREPARATION_STAGES:
             tasks.append(PreparationTask(
                 stage=stage, reason=f"这本书还没有 catalog（缺 {ctx.parse / 'chapters.json'}）",
-                scope="book", produces=f"parse.{stage}",
+                scope="book", produces=stage_spec(stage).produces[0],
                 note="全书基础准备的一部分；冷启动计划里先列出来，不猜单元数"))
         return tuple(tasks)
 
     missing_text = [u.unit_id for u in catalog.units if u.original_text and
                     not (ctx.parse / u.original_text).is_file()]
     if missing_text:
-        tasks.append(PreparationTask(stage='export', scope='book', produces='parse.catalog',
+        tasks.append(PreparationTask(stage='prepare', scope='book', produces='parse.catalog',
                                      reason=f'缺少单元原文：{missing_text}',
                                      note='ensure 在运行副本中重导出并重新绑定正文；不修改原始输入'))
     return tuple(tasks)
@@ -236,7 +236,7 @@ def plan(request: RunRequest, registry: BookRegistry, *, context: BookContext | 
     else:
         freshness = preparation_freshness(ctx, refresh=(request.prepare_policy.value == 'refresh'
                                                        and not preparation_completed))
-    preparation = tuple(PreparationTask(stage=stage, scope='book', produces='parse.'+stage,
+    preparation = tuple(PreparationTask(stage=stage, scope='book', produces=stage_spec(stage).produces[0],
         reason=reason, note='全书基础准备在本次运行副本中完成；不修改原始导入产物')
         for stage, reason in freshness['required'].items())
 
@@ -291,5 +291,5 @@ def plan(request: RunRequest, registry: BookRegistry, *, context: BookContext | 
     )
 
 
-__all__ = ["CHAPTER_RE", "RANGE_RE", "PARSE_STAGES", "Unit", "Catalog", "read_catalog",
+__all__ = ["CHAPTER_RE", "RANGE_RE", "PREPARATION_STAGES", "Unit", "Catalog", "read_catalog",
            "expand_selector_tokens", "plan"]

@@ -47,9 +47,8 @@ def lesson_failure_records(state, unit):
     """The author's terminal cause, without repeated downstream blocked errors."""
     records=[]; seen=set()
     for _,node in sorted(((state or {}).get('nodes') or {}).items()):
-        if (node.get('scope_key')!=unit or node.get('stage') not in ('lesson', 'text_audit')
-                or node.get('execution_state') not in {'failed','blocked'}
-                or (node['stage'] == 'text_audit' and node['execution_state'] != 'failed')):
+        if (node.get('scope_key')!=unit or node.get('stage') != 'lesson'
+                or node.get('execution_state') not in {'failed','blocked'}):
             continue
         error=node.get('error')
         reason=error.get('reason') if isinstance(error,dict) else error

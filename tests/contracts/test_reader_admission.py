@@ -30,10 +30,10 @@ def intact_drawing(run):
     file=run/'work/media/R/figure.svg'
     file.parent.mkdir(parents=True)
     file.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="20"/></svg>')
-    plan=product(run, 'media_plan'); manifest=product(run, 'figures')
+    manifest = product(run, 'media'); plan = manifest['requirements']
     manifest['requests'][0].update(request_hash=digest_of(plan['requests'][0]),
         source_dir=str(file.parent), resources=[{'kind':'svg','relative_path':file.name,'sha256':digest_file(file)}])
-    save(run,'figures',manifest)
+    save(run,'media',manifest)
 
 
 def current_plan(run, kind='drawing', *, has_media=True):
@@ -48,20 +48,19 @@ def current_plan(run, kind='drawing', *, has_media=True):
     plan=plan_media_requirements(content,identity,author_requirements=author_media(content,raw),
         capabilities={'kinds':['drawing','animation'],'code_generation':'GeneratedMediaCodeV1'})
     reviewed_plan(content, plan)
-    save(run,'lesson',{'content':content,'content_hash':digest_of(content)})
-    audit=product(run,'text_audit')
-    audit.update(content_hash=digest_of(content),content_identity=identity,approval={},
-                 review_document={'reference_catalog':reference_catalog().as_dict()})
-    save(run,'text_audit',audit)
-    save(run,'media_plan',plan)
-    manifest=product(run,'figures')
-    manifest.update(content_hash=digest_of(content),requirements_hash=digest_of(plan))
+    lesson = product(run, 'lesson')
+    lesson.update(content=content, content_hash=digest_of(content), content_identity=identity)
+    lesson['review'].update(content_hash=digest_of(content), content_identity=identity,
+                            review_document={'reference_catalog': reference_catalog().as_dict()})
+    save(run, 'lesson', lesson)
+    manifest = product(run, 'media')
+    manifest.update(content_hash=digest_of(content), requirements=plan, requirements_hash=digest_of(plan))
     if has_media:
         request=plan['requests'][0]; row=manifest['requests'][0]
         row.update(request_id=request['request_id'],request_hash=digest_of(request),kind=request['kind'])
         if row.get('animation'): row['animation']['request_id']=request['request_id']
     else: manifest['requests']=[]
-    save(run,'figures',manifest)
+    save(run,'media',manifest)
 
 
 @pytest.mark.parametrize('damage', ['body', 'plan', 'media', 'request_hash', 'duplicate', 'bytes'])
@@ -69,15 +68,19 @@ def test_missing_or_invalid_media_never_hides_current_body(tmp_path, damage):
     run=run_fixture(tmp_path)
     intact_drawing(run)
     if damage in {'body','plan'}:
-        stage='lesson' if damage=='body' else 'media_plan'
-        (run/'work/products'/stage/'U.json').unlink()
+        if damage == 'body':
+            (run/'work/products/lesson/U.json').unlink()
+        else:
+            manifest = product(run, 'media')
+            del manifest['requirements']
+            save(run, 'media', manifest)
     else:
-        manifest=product(run,'figures')
+        manifest=product(run,'media')
         if damage=='media': manifest['requests'][0]['resources']=[]
         if damage=='request_hash': manifest['requests'][0]['request_hash']=digest_of('old request')
         if damage=='duplicate': manifest['requests'].append(deepcopy(manifest['requests'][0]))
         if damage=='bytes': (run/'work/media/R/figure.svg').write_text('changed')
-        save(run,'figures',manifest)
+        save(run,'media',manifest)
     report=teaching(run,tmp_path/'reader')
     data=data_at(report)
     assert report['rendered_units']==([] if damage=='body' else ['U'])
@@ -87,8 +90,8 @@ def test_missing_or_invalid_media_never_hides_current_body(tmp_path, damage):
     assert report['production_accepted'] is False
     if damage in {'plan','request_hash','duplicate'}:
         assert report['missing']==[]
-        assert data['problem_summary'][0]['status']=='unverified'
-        assert any(row['kind']=='media_plan' for row in report['problems'])
+        assert data['problem_summary'][0]['status']=='skipped'
+        assert any(row['kind']=='media' for row in report['problems'])
 
 
 def test_partial_teaching_html_contains_complete_unknown_unit_and_missing_summary(tmp_path):
@@ -100,7 +103,7 @@ def test_partial_teaching_html_contains_complete_unknown_unit_and_missing_summar
     assert set(data['units'])=={'U'}
     assert data['scope']==['U']
     assert data['units']['U']['reader_document']
-    assert data['units']['U']['review_outcome']['status']=='unverified'
+    assert data['units']['U']['review_outcome']['status']=='skipped'
     assert data['unavailable_units'][0]['unit_id']=='V'
     assert any(row['unit_id']=='V' and row['status']=='missing' for row in report['problem_summary'])
     assert 'reader-problem-summary' not in (Path(report['output_dir'])/'index.html').read_text()
@@ -111,15 +114,15 @@ def test_partial_teaching_html_contains_complete_unknown_unit_and_missing_summar
 def test_animation_bytes_checked_before_teaching_html(tmp_path, damage):
     run,source,path=animation_fixture(tmp_path)
     current_plan(run,'animation')
-    manifest=product(run,'figures'); row=manifest['requests'][0]
-    row.update(request_hash=digest_of(product(run,'media_plan')['requests'][0]),render_profile='final')
+    manifest=product(run,'media'); row=manifest['requests'][0]
+    row.update(request_hash=digest_of(product(run, 'media')['requirements']['requests'][0]),render_profile='final')
     if damage:
         kind={'video':'mp4','captions':'captions','poster':'poster'}[damage]
         resource=next(r for r in row['resources'] if r['kind']==kind)
         file=source/resource['relative_path']; file.write_bytes(b'invalid media')
         resource.update(sha256=digest_file(file),bytes=file.stat().st_size)
         row['animation']['resources']=deepcopy(row['resources'])
-    save(run,'figures',manifest)
+    save(run,'media',manifest)
     if damage:
         report=teaching(run,tmp_path/'reader')
         assert report['rendered_units']==['U'] and report['partial']
@@ -159,9 +162,9 @@ def test_legacy_empty_requests_are_not_author_no_media_decision(tmp_path,schema,
     report=teaching(run,tmp_path/'reader')
     assert report['rendered_units']==['U'] and report['partial'] is reviewed
     assert report['production_accepted'] is False
-    assert report['problem_summary'][0]['status']=='unverified'
-    assert any(row['kind']=='media_plan' for row in report['problems'])
+    assert report['problem_summary'][0]['status']=='skipped'
+    assert any(row['kind']=='media' for row in report['problems'])
     if reviewed:
-        assert any(row['kind']=='media_plan' for row in report['missing'])
+        assert any(row['kind']=='media' for row in report['missing'])
     else:
         assert report['missing']==[]

@@ -10,26 +10,12 @@ from dataclasses import dataclass, field
 from ..contracts.scope import ScopePlan
 from ..errors import ContractError
 
-#: 阶段图版本。**旧 run 缺这个字段就视作 legacy**（§6.3：不原地升级、不混新节点）。
-#: 3.0 = 新增 `text_audit` 正文前置门 + `figures` 依赖它。
-GRAPH_VERSION = "9.0"
+GRAPH_VERSION = "10.0"
 
-# Review outcomes belong to the actual content/media contract. Technical review
-# failures can produce unverified previews; they are never promoted to accepted.
-EDGE_DISPATCH_GATES: dict[tuple[str, str], str] = {}
-
-
-def dispatch_quality_gate(consumer_stage: str, producer_stage: str) -> str | None:
-    """消费阶段对某条上游边要求的质量态；`None` = 只要上游跑完即可。"""
-    return EDGE_DISPATCH_GATES.get((producer_stage, consumer_stage))
-
-
-#: 粒度：整本一次 / 每章一次 / 每个教学单元一次
 GRAIN_BOOK = "book"
-GRAIN_CHAPTER = "chapter"
 GRAIN_UNIT = "unit"
 GRAIN_SCOPE = "scope"
-GRAINS = (GRAIN_BOOK, GRAIN_CHAPTER, GRAIN_UNIT, GRAIN_SCOPE)
+GRAINS = (GRAIN_BOOK, GRAIN_UNIT, GRAIN_SCOPE)
 
 
 @dataclass(frozen=True)
@@ -53,41 +39,22 @@ class StageSpec:
 
 #: **唯一**的阶段表。加一步只改这里。
 CANONICAL_STAGES: tuple[StageSpec, ...] = (
-    StageSpec("mineru", GRAIN_BOOK, (), ("parse.mineru",), in_prepare=True,
-              description="MinerU 获取或复用（已有结果核验源哈希后复用；失败不回退 OCR）"),
-    StageSpec("toc", GRAIN_BOOK, ("mineru",), ("parse.toc",), in_prepare=True,
-              description="目录抽取 → 对账 → review/apply/recover/align"),
-    StageSpec("structure", GRAIN_BOOK, ("toc",), ("parse.structure",), in_prepare=True,
-              description="目录权威结构与原文资料保全：normalize / export / body / catalog"),
-    StageSpec("export", GRAIN_BOOK, ("structure",), ("parse.catalog",), in_prepare=True,
-              description="规范化与导出（chapters.json 等）"),
-    StageSpec("body", GRAIN_BOOK, ("export",), ("parse.body",), in_prepare=True,
-              description="正文归属：目录声明节点 / 内容承载节点 / 空节 / 孤儿"),
-    StageSpec("source_format", GRAIN_BOOK, ("body",), ("source.formatted",), required=False,
-              description="未进入正文单元的独立资料整理格式；保留原文，失败回退，不作数学审核"),
-    StageSpec("lesson", GRAIN_UNIT, ("body",), ("lesson.unit",),
-              description="作者同次生成正文 JSON、习题原文区与图片/动画需求"),
-    StageSpec("text_audit", GRAIN_UNIT, ("lesson",), ("audit.text",),
-              description="内容审核与通过收据"),
-    StageSpec("media_plan", GRAIN_UNIT, ("lesson", "text_audit"), ("media.requirements",),
-              description="核验作者媒体需求并编译图片/动画执行规格"),
-    StageSpec("figures", GRAIN_UNIT, ("lesson", "text_audit", "media_plan"), ("media.manifest",), allow_not_applicable=True,
-              description="已批准需求 → 图片、过程图与动画 → 逐项结果台账"),
-    StageSpec("audit", GRAIN_UNIT, ("lesson", "text_audit", "media_plan", "figures"), ("audit.unit",),
-              description="媒体验收：需求、实际资源及冻结内容版本核验"),
-    StageSpec("interaction", GRAIN_UNIT, ("lesson", "text_audit", "media_plan"), ("interaction.unit",),
-              allow_not_applicable=True,
-              description="冻结教案之后生成教学交互规格并验证"),
-    StageSpec("render", GRAIN_CHAPTER, ("text_audit", "audit", "interaction", "source_format"), ("render.chapter",),
-              description="按范围汇总渲染页面与交互验收"),
-    StageSpec("delivery", GRAIN_SCOPE, ("render",), ("delivery.scope",),
-              description="章节 HTML / 离线验收 / 发布清单"),
+    StageSpec("parse", GRAIN_BOOK, produces=("parse.mineru",), in_prepare=True,
+              description="获取或按源哈希复用 MinerU 解析"),
+    StageSpec("prepare", GRAIN_BOOK, ("parse",), ("parse.catalog",), in_prepare=True,
+              description="形成权威目录、分节原文与习题区"),
+    StageSpec("lesson", GRAIN_UNIT, ("prepare",), ("lesson.unit",),
+              description="按教材顺序写审正文与媒体需求，登记通过的概念"),
+    StageSpec("media", GRAIN_UNIT, ("lesson",), ("media.manifest",),
+              description="编译需求，生成并审核成图与动画"),
+    StageSpec("interaction", GRAIN_UNIT, ("lesson",), ("interaction.unit",),
+              allow_not_applicable=True, description="按需生成并校验交互规格"),
+    StageSpec("build", GRAIN_SCOPE, ("lesson", "media", "interaction"), ("delivery.scope",),
+              description="拼装离线阅读器并验收交付范围"),
 )
 
-STAGE_BY_NAME: dict[str, StageSpec] = {spec.name: spec for spec in CANONICAL_STAGES}
-
+STAGE_BY_NAME = {spec.name: spec for spec in CANONICAL_STAGES}
 PREPARATION_STAGES = tuple(spec.name for spec in CANONICAL_STAGES if spec.in_prepare)
-PARSE_STAGES = PREPARATION_STAGES
 
 
 def stage(name: str) -> StageSpec:
@@ -98,7 +65,7 @@ def stage(name: str) -> StageSpec:
 
 @dataclass(frozen=True)
 class Node:
-    """图里的一个节点。`node_id` 形如 `body`、`lesson:CH03-S01`、`render:CH03`。"""
+    """图里的一个节点。`node_id` 形如 `prepare`、`lesson:CH03-S01`、`build`。"""
     node_id: str
     stage: str
     scope_key: str
@@ -171,20 +138,6 @@ class ExecutionGraph:
                           "truncated_at": self.truncated_at})
 
 
-def _units_by_chapter(plan: ScopePlan) -> dict[str, list[str]]:
-    """从单元键推出它属于哪一章。**只用键的构造规则**，不猜、不读产物。
-
-    单元键形如 `CH03`（章导言）/ `CH03-S01` / `CH03-S01-SS02` —— 第一段永远是章。
-    这也是为什么 §4 要求"CH 编号只在指定解析版本中解析，不做字符串前缀匹配"：
-    匹配前缀会把 `CH1` 和 `CH10` 混起来，而这里取的是**完整的一段**。
-    """
-    out: dict[str, list[str]] = {}
-    for unit in plan.resolved_scope or ():
-        chapter = unit.split("-", 1)[0]
-        out.setdefault(chapter, []).append(unit)
-    return out
-
-
 def build_graph(plan: ScopePlan, *, until: str | None = None) -> ExecutionGraph:
     """**只读**地把计划变成执行图。不建目录、不写产物、不调用任何服务。"""
     if plan.resolved_scope is None:
@@ -201,71 +154,31 @@ def build_graph(plan: ScopePlan, *, until: str | None = None) -> ExecutionGraph:
         stages = stages[:cut + 1]
     if plan.goal.value == "prepare":
         stages = [s for s in stages if s.in_prepare]
+    terminal = PREPARATION_STAGES[-1] if plan.goal.value == 'prepare' else CANONICAL_STAGES[-1].name
+    if until == terminal:
+        until = None
     active = {s.name for s in stages}
 
     units = list(plan.resolved_scope)
     previous_unit = dict(zip(units[1:], units))
-    chapters: list[str] = []
-    for chapter in _units_by_chapter(plan).keys():
-        if chapter not in chapters:
-            chapters.append(chapter)
-
     nodes: list[Node] = []
     notes: list[str] = []
 
     def scope_for(spec: StageSpec) -> list[str]:
-        if spec.grain == GRAIN_BOOK:
-            return ["book"]
-        if spec.grain == GRAIN_SCOPE:
-            return ["scope"]
-        if spec.grain == GRAIN_CHAPTER:
-            return chapters
-        return units
+        return units if spec.grain == GRAIN_UNIT else [spec.grain]
 
     def node_id(spec: StageSpec, scope: str) -> str:
-        return spec.name if spec.grain in (GRAIN_BOOK, GRAIN_SCOPE) else f"{spec.name}:{scope}"
+        return f"{spec.name}:{scope}" if spec.grain == GRAIN_UNIT else spec.name
 
     def resolve_requires(spec: StageSpec, scope: str) -> tuple[str, ...]:
-        """把阶段名依赖解析成节点 id。
-
-        规则（只有这一份）：
-
-        * 依赖**整本**阶段 → 就是那个节点（书级只有一份）；
-        * 单元级依赖单元级 → 同 scope 的那个节点；
-        * 章级/范围级依赖单元级 → **本章/本范围内所有**对应单元节点；
-        * 范围级依赖章级 → **所有**章节点。
-
-        ⚠️ 最后一条是第一版漏掉的，而且漏得很安静（2026-10-05 实测抓到）：
-        `delivery`（范围级）依赖 `render`（章级）时，代码走了
-        `f"{dep_name}:{scope}"`，而范围级节点的 scope 是字符串 `"scope"`，
-        于是解析出 **`render:scope`** —— 一个不存在的节点；`ready()` 里的
-        `dep not in pending` 把它当成"已满足"，**结果 delivery 在整条链一开始就跑了**。
-        文件照样生成、退出码照样 0，只有事件流里"delivery 出现在 mineru 之前"
-        这一条能看出来。所以现在建完图会核对"每个依赖都指向真实存在的节点"，
-        见 `_assert_closed`。
-        """
-        out: list[str] = []
-        for dep_name in spec.requires:
-            if dep_name not in active:
+        dependencies = []
+        for name in spec.requires:
+            if name not in active:
                 continue
-            dep = stage(dep_name)
-            if dep.grain == GRAIN_BOOK:
-                out.append(dep_name)
-            elif dep.grain == GRAIN_SCOPE:
-                out.append(dep_name)
-            elif dep.grain == GRAIN_CHAPTER:
-                if spec.grain == GRAIN_CHAPTER:
-                    out.append(f"{dep_name}:{scope}")
-                else:                       # 范围级依赖章级 → **所有**章
-                    out.extend(f"{dep_name}:{ch}" for ch in chapters)
-            else:                                   # 单元级
-                if spec.grain == GRAIN_UNIT:
-                    out.append(f"{dep_name}:{scope}")
-                elif spec.grain == GRAIN_CHAPTER:
-                    out.extend(f"{dep_name}:{u}" for u in _units_by_chapter(plan).get(scope, []))
-                else:                               # 范围级依赖单元级 → 全部单元
-                    out.extend(f"{dep_name}:{u}" for u in units)
-        return tuple(dict.fromkeys(out))
+            upstream = STAGE_BY_NAME[name]
+            scopes = [scope] if upstream.grain == spec.grain == GRAIN_UNIT else scope_for(upstream)
+            dependencies.extend(node_id(upstream, key) for key in scopes)
+        return tuple(dependencies)
 
     for spec in stages:
         for scope in scope_for(spec):
@@ -336,7 +249,7 @@ def graphs_equivalent_for_scope(a: ExecutionGraph, b: ExecutionGraph) -> bool:
     不是**顺序差异**。把两者混在一起，这条判据就永远为假，也就等于没有判据
     （本包的 `tests/contracts/test_m2_graph.py` 当场把它抓了出来）。
 
-    去重后仍然是一条有意义的判据：谁把 `render` 挪到 `audit` 前面，序列立刻不同。
+    去重后仍然是一条有意义的判据：谁把 `build` 挪到 `media` 前面，序列立刻不同。
     """
     return _distinct_stage_order(a) == _distinct_stage_order(b)
 
@@ -359,8 +272,8 @@ def stage_relative_order(graph: ExecutionGraph) -> tuple[tuple[str, str, bool], 
     return tuple(out)
 
 
-__all__ = ["GRAIN_BOOK", "GRAIN_CHAPTER", "GRAIN_UNIT", "GRAIN_SCOPE", "GRAINS",
+__all__ = ["GRAIN_BOOK", "GRAIN_UNIT", "GRAIN_SCOPE", "GRAINS",
            "StageSpec", "CANONICAL_STAGES", "STAGE_BY_NAME", "stage", "Node",
-           "PREPARATION_STAGES", "PARSE_STAGES",
+           "PREPARATION_STAGES",
            "ExecutionGraph", "build_graph", "graphs_equivalent_for_scope",
            "stage_relative_order"]

@@ -32,46 +32,33 @@ LIBRARY_ADAPTER_COMPONENTS = ('blocks/figures/__init__.py','blocks/figures/libra
 INTERACTION_ADAPTER_COMPONENTS = ('blocks/model/__init__.py','blocks/model/model_generate.py',
     'blocks/model/model_prompt.py','blocks/model/model_validate.py','lib/curriculum.py','lib/files.py')
 STAGE_PACKAGE_PATHS = {
-    **{s:PREPARATION for s in PREPARATION_STAGES},
-    'source_format':('pipeline/source_format_stage.py','blocks/content/material_formatting.py',
-                     'blocks/content/generation_corrections.py','blocks/content/content_contracts.py',
-                     'blocks/content/content_policy.py','core/json_syntax.py'),
-    'lesson':CONTENT,'text_audit':CONTENT,'media_plan':CONTENT+MEDIA,
-    'figures':MEDIA,'audit':MEDIA+CONTENT,'interaction':MEDIA+('blocks/interaction',),
-    'render':CONTENT+MEDIA+READER+('blocks/interaction','checks/browser_acceptance.cjs','checks/offline.py'),
-    # Delivery checks frozen reader/source identities and member bytes instead
-    # of trusting a render receipt, so its full consumer closure also matters.
-    'delivery':('checks','delivery','pipeline/graph.py','pipeline/delivery_stage.py',
-                'blocks/interaction')+CONTENT+MEDIA+READER,
+    'parse': PREPARATION,
+    'prepare': PREPARATION + ('pipeline/source_format_stage.py', 'blocks/content/material_formatting.py',
+        'blocks/content/generation_corrections.py', 'blocks/content/content_contracts.py',
+        'blocks/content/content_policy.py', 'core/json_syntax.py'),
+    'lesson': CONTENT,
+    'media': CONTENT + MEDIA,
+    'interaction': CONTENT + MEDIA + ('blocks/interaction',),
+    'build': CONTENT + MEDIA + READER + ('checks', 'delivery', 'pipeline/delivery_stage.py', 'blocks/interaction'),
 }
 STAGE_ADAPTER_PATHS = {
-    **{s:('blocks/parse','lib/files.py','lib/text.py','lib/book.py','lib/non_teaching.py') for s in PREPARATION_STAGES},
-    'source_format':(),
-    'lesson':(),'text_audit':(),'media_plan':(),
-    'figures':LIBRARY_ADAPTER_COMPONENTS+('blocks/render/build.py','lib/files.py','requirements-manim.lock'),
-    'audit':(),
-    'interaction':(),
-    'render':('blocks/render/build.py','blocks/render/assets','blocks/render/vendor','blocks/render/templates','lib/files.py','lib/refs.py'),
-    'delivery':('blocks/render/assets',),
+    **{s: ('blocks/parse', 'lib/files.py', 'lib/text.py', 'lib/book.py', 'lib/non_teaching.py')
+       for s in PREPARATION_STAGES},
+    'lesson': (),
+    'media': LIBRARY_ADAPTER_COMPONENTS + ('blocks/render/build.py', 'lib/files.py', 'requirements-manim.lock'),
+    'interaction': (),
+    'build': ('blocks/render/build.py', 'blocks/render/assets', 'blocks/render/vendor',
+              'blocks/render/templates', 'lib/files.py', 'lib/refs.py'),
 }
-# These stages make or validate a capability promise. The planner is consumed
-# before interaction generation too, including the author's candidate identity.
-INTERACTION_CAPABILITY_CONSUMERS = ('lesson','media_plan','figures','audit','interaction','render')
+INTERACTION_CAPABILITY_CONSUMERS = ('lesson', 'media', 'interaction')
 for _stage in INTERACTION_CAPABILITY_CONSUMERS:
-    STAGE_PACKAGE_PATHS[_stage] += ('blocks/interaction/spec.py','pipeline/interaction_runtime.py')
-    STAGE_ADAPTER_PATHS[_stage] = tuple(dict.fromkeys(
-        STAGE_ADAPTER_PATHS[_stage] + INTERACTION_ADAPTER_COMPONENTS))
-STAGE_ADAPTER_PATHS['delivery'] = tuple(dict.fromkeys(
-    STAGE_ADAPTER_PATHS['delivery'] + STAGE_ADAPTER_PATHS['figures']
-    + STAGE_ADAPTER_PATHS['render'] + INTERACTION_ADAPTER_COMPONENTS))
-# Copy the final render closure after capability helpers have been appended.
-STAGE_PACKAGE_PATHS['delivery'] = tuple(dict.fromkeys(
-    STAGE_PACKAGE_PATHS['delivery'] + STAGE_PACKAGE_PATHS['render']))
+    STAGE_PACKAGE_PATHS[_stage] += ('blocks/interaction/spec.py', 'pipeline/interaction_runtime.py')
+    STAGE_ADAPTER_PATHS[_stage] = tuple(dict.fromkeys(STAGE_ADAPTER_PATHS[_stage] + INTERACTION_ADAPTER_COMPONENTS))
 STAGE_ROLES = {
-    'source_format':('lesson',),
-    'lesson':('lesson','text_judge'),
-    'text_audit':('text_judge',),'media_plan':('figures','judge'),'figures':('figures','judge'),
-    'audit':('judge',),'interaction':('interaction',),'toc':('toc_review',),'body':('source_repair',),
+    'prepare': ('toc_review', 'lesson'),
+    'lesson': ('lesson', 'text_judge'),
+    'media': ('figures', 'judge'),
+    'interaction': ('interaction',),
 }
 # Explicit resource components keep reviewer changes from regenerating media bytes.
 MEDIA_AUTHORITY_COMPONENTS = (

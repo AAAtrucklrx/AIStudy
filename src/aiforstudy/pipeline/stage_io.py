@@ -1,16 +1,15 @@
-"""Shared artifact IO and explicitly allowed runtime adapters for graph 7."""
+"""Shared artifact IO and explicitly allowed runtime adapters for the current graph."""
 from __future__ import annotations
 from pathlib import Path
 import sys
 from ..contracts.artifact import ArtifactRef
-from ..contracts.stage import StageResult
-from ..core.digest import digest_file,digest_of
+from ..core.digest import digest_of
 from ..core.jsonio import read_json_soft,write_json_atomic
 from ..errors import ContractError
 from .services import StageContext
-SHELL_VERSION = "quality-engine-7"
+SHELL_VERSION = "10.0"
 PRODUCTS_DIR = "products"
-KIND_BY_STAGE = {"mineru":"parse.mineru","toc":"parse.toc","structure":"parse.structure","export":"parse.catalog","body":"parse.body","lesson":"lesson.unit","text_audit":"audit.text","media_plan":"media.requirements","figures":"media.manifest","audit":"audit.unit"}
+
 def _store_root(ctx: StageContext) -> Path:
     from .work_paths import store_root
     return store_root(getattr(ctx,'workspace',None),ctx.services.store)
@@ -69,26 +68,6 @@ def _emit(ctx: StageContext, *, name: str, kind: str, file_type: str, payload: d
     return ref.with_content()
 
 
-def _file_digest(path: Path) -> str | None:
-    path = Path(path)
-    return digest_file(path) if path.is_file() else None
-
-
-def _blocked_if_missing(ctx: StageContext, path: Path, what: str) -> StageResult | None:
-    """缺输入就**明确阻断**，不去"顺手重跑一遍"。
-
-    为什么不当成"重新解析"：那会触发 MinerU（可能要 API）或模型，而本层承诺零成本；
-    更坏的是它会掩盖"产物被挪走/没生成"这件事 —— 方案 §11 的原话是
-    **文件存在不是缓存有效证据**，反过来，文件不在就是不在，只能如实报缺什么。
-    """
-    if Path(path).is_file():
-        return None
-    return StageResult.blocked(
-        ctx.node.stage,
-        f"缺 {what}：{path}。本次只**复用已有解析产物**：不重新解析、不上传、不回退 OCR。",
-        outputs=())
-
-
 def _repo_root() -> Path:
     """旧树（`blocks/`、`lib/`）所在的仓库根。
 
@@ -100,16 +79,6 @@ def _repo_root() -> Path:
     if (bundled / 'blocks').is_dir() and (bundled / 'lib').is_dir():
         return bundled
     return Path(__file__).resolve().parents[3]
-
-
-def _unit_product_path(ctx: StageContext, stage: str) -> Path:
-    """单元产物路径：`products/<stage>/<单元键>.json`。
-
-    按**阶段 + 单元键**（而不是 `node_id`）命名，`audit` 才能确定性地找到
-    `lesson` 那一份 —— 见 `_emit` 的 `path` 参数说明。
-    """
-    key = str(ctx.node.scope_key).replace("/", "_")
-    return _store_root(ctx) / PRODUCTS_DIR / stage / f"{key}.json"
 
 
 def _unit_definition(ctx: StageContext, unit_id: str) -> dict | None:

@@ -125,7 +125,7 @@ def load_theorem_rows(run_dir, *, read=None, unit_ids=None):
                     continue
             # An unusable audit cannot certify the otherwise intact lesson.
             try:
-                audit = read(f'work/products/text_audit/{unit}.json').get('payload') or {}
+                audit = payload.get('review') or {}
                 if audit.get('content_hash') != ch:
                     audit = {}
                 elif audit.get('content_identity') is not None:

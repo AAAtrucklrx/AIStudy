@@ -13,7 +13,6 @@ from aiforstudy.contracts.enums import PreparePolicy
 from aiforstudy.core.digest import digest_file
 from aiforstudy.errors import BudgetExceeded, Cancelled
 from aiforstudy.pipeline import preparation as P
-from aiforstudy.pipeline import preparation_checks as old
 from aiforstudy.pipeline.engine import build_engine
 from aiforstudy.pipeline.graph import Node
 from aiforstudy.pipeline.services import Providers, StageContext
@@ -40,16 +39,17 @@ def _ctx(tmp_path, *, pdf=True, reuse=False):
     req = _request('mini-book')
     if reuse:
         req = replace(req, prepare_policy=PreparePolicy.REUSE)
-    engine = build_engine(req, ws, until='toc', providers=Providers())
+    engine = build_engine(req, ws, until='prepare', providers=Providers())
     services = engine.services
     services.store = RunStore.create(ws.root / 'runs', req, engine.plan, control=engine.services.control)
     parse = services.context.parse
-    (parse / 'document.md').write_text(
-        '[第 1 页]\nCONTENTS\n[第 2 页]\n第一章 甲\n甲导言\n1.1 甲之一节\n甲节正文\n', encoding='utf-8')
-    _write_json(parse / 'headings.json', {'headings': [
-        {'text': '第一章 甲', 'line': 4, 'page': 2},
-        {'text': '1.1 甲之一节', 'line': 6, 'page': 2}]})
-    return StageContext(node=Node('toc', 'toc', 'book'), request=req, plan=engine.plan,
+    if pdf:
+        (parse / 'document.md').write_text(
+            '[第 1 页]\nCONTENTS\n[第 2 页]\n第一章 甲\n甲导言\n1.1 甲之一节\n甲节正文\n', encoding='utf-8')
+        _write_json(parse / 'headings.json', {'headings': [
+            {'text': '第一章 甲', 'line': 4, 'page': 2},
+            {'text': '1.1 甲之一节', 'line': 6, 'page': 2}]})
+    return StageContext(node=Node('prepare', 'prepare', 'book'), request=req, plan=engine.plan,
                         workspace=ws, context=services.context, services=services)
 
 
@@ -87,24 +87,21 @@ def _directory_double(monkeypatch, *, status='accepted', fail=None):
         _write_json(path / 'toc.dual-source.json', report)
         return report
 
-    module = SimpleNamespace(generate_directory=generate, is_current=current)
     from blocks.parse.toc import dual_source
     monkeypatch.setattr(dual_source, 'is_current', current)
-    original_legacy = old._legacy
-    monkeypatch.setattr(old, '_legacy', lambda name: module if name ==
-                        'blocks.parse.toc.dual_source' else original_legacy(name))
+    monkeypatch.setattr(dual_source, 'generate_directory', generate)
     # The pipeline gateway owns hosted calls. The directory algorithm is independently
     # tested; this boundary double exercises integration without spending a token.
     def gateway(*args, **kwargs):
         assert kwargs['role'] == 'toc_review'
         return SimpleNamespace(), 'injected'
-    monkeypatch.setattr(old, '_gateway_client', gateway)
-    return module
+    monkeypatch.setattr(P, '_gateway_client', gateway)
+    return dual_source
 
 
 def test_pdf_with_old_review_but_no_transport_cannot_pass_as_dual_directory(tmp_path):
     ctx = _ctx(tmp_path)
-    result = P.toc_stage(ctx)
+    result = P.prepare_stage(ctx)
     assert result.execution_state.value == 'blocked'
     assert '目录' in str(result.error)
     assert not (ctx.services.store.work / 'toc.review.suggested.json').exists()
@@ -113,7 +110,7 @@ def test_pdf_with_old_review_but_no_transport_cannot_pass_as_dual_directory(tmp_
 def test_declared_missing_pdf_never_falls_back_to_legacy_review(tmp_path):
     ctx = _ctx(tmp_path)
     ctx.context.sources[0].path.unlink()
-    result = P.toc_stage(ctx)
+    result = P.prepare_stage(ctx)
     assert result.execution_state.value == 'blocked'
     assert 'PDF' in str(result.error)
 
@@ -121,7 +118,7 @@ def test_declared_missing_pdf_never_falls_back_to_legacy_review(tmp_path):
 def test_stale_directory_reuse_blocks_before_mutation(tmp_path):
     ctx = _ctx(tmp_path, reuse=True)
     before = _tree(ctx.context.parse)
-    result = P.toc_stage(ctx)
+    result = P.prepare_stage(ctx)
     assert result.execution_state.value == 'blocked'
     assert _tree(ctx.context.parse) == before
     assert not (ctx.services.store.work / 'prepared-parse').exists()
@@ -132,7 +129,7 @@ def test_success_updates_authority_and_invalidates_only_this_run_derivatives(tmp
     source = ctx.context.parse
     before = _tree(source)
     _directory_double(monkeypatch)
-    result = P.toc_stage(ctx)
+    result = P.prepare_stage(ctx)
     assert result.quality_state.value == 'accepted'
     assert ctx.context.parse == ctx.services.store.work / 'prepared-parse'
     assert _tree(source) == before
@@ -140,7 +137,7 @@ def test_success_updates_authority_and_invalidates_only_this_run_derivatives(tmp
     assert [(d['line'], d['title']) for d in decisions['decisions']] == [
         (4, '甲'), (6, '甲之一节')]
     for name in ('body.json', 'chapters.json', 'original_text'):
-        assert not (ctx.context.parse / name).exists(), name
+        assert (ctx.context.parse / name).exists(), name
     assert (ctx.context.parse / 'toc.authority.json').is_file()
     assert not (ctx.services.store.work / 'toc.review.suggested.json').exists()
 
@@ -148,7 +145,7 @@ def test_success_updates_authority_and_invalidates_only_this_run_derivatives(tmp
 def test_unresolved_directory_does_not_make_structure_authority(tmp_path, monkeypatch):
     ctx = _ctx(tmp_path)
     _directory_double(monkeypatch, status='needs_review')
-    result = P.toc_stage(ctx)
+    result = P.prepare_stage(ctx)
     assert result.execution_state.value == 'blocked'
     assert '目录看不清' in str(result.error)
     assert not (ctx.context.parse / 'toc.decisions.json').exists()
@@ -159,36 +156,35 @@ def test_model_control_stop_propagates_without_becoming_ordinary_review_problem(
     ctx = _ctx(tmp_path)
     _directory_double(monkeypatch, fail=error)
     with pytest.raises(error, match='boundary stopped'):
-        P.toc_stage(ctx)
+        P.prepare_stage(ctx)
 
 
 def test_accepted_current_directory_reuses_without_client_or_mutation(tmp_path, monkeypatch):
     ctx = _ctx(tmp_path)
     _directory_double(monkeypatch)
-    assert P.toc_stage(ctx).quality_state.value == 'accepted'
+    assert P.prepare_stage(ctx).quality_state.value == 'accepted'
     before = _tree(ctx.context.parse)
-    monkeypatch.setattr(old, '_gateway_client', lambda *a, **kw: pytest.fail('fresh cache called a model'))
+    monkeypatch.setattr(P, '_gateway_client', lambda *a, **kw: pytest.fail('fresh cache called a model'))
     ctx.request = replace(ctx.request, prepare_policy=PreparePolicy.REUSE)
-    assert P.toc_stage(ctx).quality_state.value == 'accepted'
+    assert P.prepare_stage(ctx).quality_state.value == 'accepted'
     assert _tree(ctx.context.parse) == before
 
 
 def test_changed_heading_input_invalidates_stale_authority_under_reuse(tmp_path, monkeypatch):
     ctx = _ctx(tmp_path)
     _directory_double(monkeypatch)
-    assert P.toc_stage(ctx).quality_state.value == 'accepted'
+    assert P.prepare_stage(ctx).quality_state.value == 'accepted'
     (ctx.context.parse / 'headings.json').write_text('{"headings": []}')
     ctx.request = replace(ctx.request, prepare_policy=PreparePolicy.REUSE)
-    result = P.toc_stage(ctx)
+    result = P.prepare_stage(ctx)
     assert result.execution_state.value == 'blocked'
 
 
 def test_non_pdf_import_retains_explicit_legacy_compatibility(tmp_path):
     ctx = _ctx(tmp_path, pdf=False)
-    result = P.toc_stage(ctx)
-    assert result.quality_state.value == 'accepted'
-    events = ctx.services.store.events.path.read_text()
-    assert '非 PDF' in events or '非PDF' in events
+    result = P.prepare_stage(ctx)
+    assert result.execution_state.value == 'succeeded', result.error
+    assert not (ctx.context.parse / 'toc.dual-source.json').exists()
 
 
 def test_default_stage_registry_consumes_new_authority_through_export(tmp_path, monkeypatch):
@@ -196,12 +192,9 @@ def test_default_stage_registry_consumes_new_authority_through_export(tmp_path, 
     source = ctx.context.parse
     before = _tree(source)
     _directory_double(monkeypatch)
-    assert ctx.services.stages.get('toc')(ctx).quality_state.value == 'accepted'
-    for stage in ('structure', 'export'):
-        ctx.node = Node(stage, stage, 'book')
-        result = ctx.services.stages.get(stage)(ctx)
-        assert result.execution_state.value == 'succeeded', result.error
-        assert result.quality_state.value == 'accepted', result.findings
+    result = ctx.services.stages.get('prepare')(ctx)
+    assert result.execution_state.value == 'succeeded', result.error
+    assert result.quality_state.value == 'accepted', result.findings
     parse = ctx.context.parse
     chapters = json.loads((parse / 'chapters.json').read_text())
     assert [row['unit_id'] for row in chapters['lesson_units']] == ['CH01', 'CH01-S01']
@@ -218,11 +211,9 @@ def test_structure_blocks_unlocated_independent_material_even_with_current_cache
     from aiforstudy.core.source_materials import write_source_materials
     ctx = _ctx(tmp_path)
     _directory_double(monkeypatch)
-    assert P.toc_stage(ctx).quality_state.value == 'accepted'
-    if cached_body:
-        for stage in ('structure', 'export', 'body'):
-            ctx.node=Node(stage,stage,'book')
-            assert ctx.services.stages.get(stage)(ctx).execution_state.value=='succeeded'
+    assert P.prepare_stage(ctx).quality_state.value == 'accepted'
+    if not cached_body:
+        (ctx.context.parse / 'body.json').unlink()
     parse=ctx.context.parse
     excluded=json.loads((parse/'toc.excluded.json').read_text())
     row={'entry_id':'F-unlocated','toc_id':None,'title':'未定位独立习题资料',
@@ -238,13 +229,14 @@ def test_structure_blocks_unlocated_independent_material_even_with_current_cache
     if cached_body:
         # Otherwise-fresh metadata must not let a new run skip the guard stage.
         monkeypatch.setattr(P,'_adaptation_needed',lambda context:False)
-        monkeypatch.setattr(P,'_directory_freshness',lambda *args:(True,True))
+        monkeypatch.setattr(P,'_directory_current',lambda *args:True)
         freshness=P.preparation_freshness(ctx.context)
         assert freshness['invalidates_catalog']
-        assert '独立资料来源定位失败' in freshness['required']['structure']
+        assert '独立资料来源定位失败' in freshness['required']['prepare']
+    monkeypatch.setattr(P, '_directory_current', lambda *_: True)
     if reuse: ctx.request=replace(ctx.request,prepare_policy=PreparePolicy.REUSE)
-    ctx.node=Node('structure','structure','book')
-    result=P.structure_stage(ctx)
+    ctx.node=Node('prepare','prepare','book')
+    result=P.prepare_stage(ctx)
     assert result.execution_state.value=='blocked'
     assert '独立资料来源定位失败' in str(result.error)
     assert 'F-unlocated' in str(result.error)
@@ -288,8 +280,8 @@ def test_only_independent_exercise_chapter_leaves_lessons_and_all_source_is_pres
         _write_json(target / 'toc.excluded.json', excluded)
         return report
 
-    module.generate_directory = generate
-    for stage in ('toc', 'structure', 'export', 'body'):
+    monkeypatch.setattr(module, 'generate_directory', generate)
+    for stage in ('prepare',):
         ctx.node = Node(stage, stage, 'book')
         result = ctx.services.stages.get(stage)(ctx)
         assert result.execution_state.value == 'succeeded', result.error
@@ -317,7 +309,7 @@ def test_catalog_reports_verified_dual_source_without_fabricating_legacy_review(
     ctx = _ctx(tmp_path)
     legacy = (ctx.context.parse / 'toc.review.json').read_bytes()
     _directory_double(monkeypatch)
-    for stage in ('toc', 'structure', 'export'):
+    for stage in ('prepare',):
         ctx.node = Node(stage, stage, 'book')
         assert ctx.services.stages.get(stage)(ctx).execution_state.value == 'succeeded'
     catalog, details = build_catalog(ctx.context.parse, book_id='mini-book', revision='parse-v2')
@@ -344,11 +336,11 @@ def test_catalog_refuses_failed_dual_source_even_with_valid_old_review(tmp_path)
 def test_missing_imported_pdf_pointer_never_claims_non_pdf_compatibility(tmp_path):
     ctx = _ctx(tmp_path, pdf=False)
     (ctx.context.parse / 'pdf.path').write_text(str(tmp_path / 'missing-book.pdf'))
-    result = P.toc_stage(ctx)
+    result = P.prepare_stage(ctx)
     assert result.execution_state.value == 'blocked'
 
 
-def test_actual_dual_source_gateway_and_default_parse_stages_share_one_engine(tmp_path):
+def test_anomalous_directory_uses_the_shared_gateway(tmp_path, monkeypatch):
     """Only the hosted transport is replaced; PNG rendering and all stages are real."""
     from blocks.parse.toc import cli
     ctx = _ctx(tmp_path)
@@ -389,9 +381,14 @@ def test_actual_dual_source_gateway_and_default_parse_stages_share_one_engine(tm
                     {'mineru_id': 'M0001', 'visual_id': 'V0001', 'status': 'same'},
                     {'mineru_id': 'M0002', 'visual_id': 'V0002', 'status': 'same'}]}
             return json.dumps(result, ensure_ascii=False), {'total_tokens': 17}
+    from blocks.parse.toc import dual_source
+    from aiforstudy.errors import ContractError
+    def anomaly(*_args):
+        raise ContractError('固定夹具中的目录异常')
+    monkeypatch.setattr(dual_source, 'local_directory', anomaly)
     transport = Transport()
     ctx.services.providers = Providers(llm=transport, is_stub=True)
-    for stage in ('toc', 'structure', 'export', 'body'):
+    for stage in ('prepare',):
         ctx.node = Node(stage, stage, 'book')
         result = ctx.services.stages.get(stage)(ctx)
         assert result.execution_state.value == 'succeeded', result.error
@@ -404,12 +401,11 @@ def test_actual_dual_source_gateway_and_default_parse_stages_share_one_engine(tm
     assert '1. 求甲。' in texts
     records = json.loads((ctx.services.store.root / 'execution.json').read_text())['attempts']
     assert len(records) == transport.calls
-    assert [row['scope']['stage'] for row in records].count('toc') == 2
-    assert {row['scope']['stage'] for row in records} == {'toc'}
+    assert [row['scope']['stage'] for row in records] == ['prepare', 'prepare']
     assert all(row['attempt'] == 1 and row['state'] == 'response_received' for row in records)
     assert not (ctx.services.store.root / 'usage.jsonl').exists()
-    ctx.node = Node('toc', 'toc', 'book')
-    assert P.toc_stage(ctx).quality_state.value == 'accepted'
+    ctx.node = Node('prepare', 'prepare', 'book')
+    assert P.prepare_stage(ctx).quality_state.value == 'accepted'
     assert transport.calls == 2
     assert _tree(source) == before
     parse = ctx.context.parse
@@ -418,3 +414,32 @@ def test_actual_dual_source_gateway_and_default_parse_stages_share_one_engine(tm
     stale_before = _tree(parse)
     assert cli.main(['authority', str(parse)]) == 2
     assert _tree(parse) == stale_before
+
+
+
+def test_complete_pdf_directory_prepares_locally_without_model(tmp_path, monkeypatch):
+    ctx = _ctx(tmp_path)
+    parse = ctx.context.parse
+    _write_json(parse / 'toc.json', {'book_title': '本地目录教材', 'printed_entries': [
+        {'text': '第一章 甲', 'toc_page': 1, 'from_page': 1, 'level': 1},
+        {'text': '1.1 甲之一节', 'toc_page': 1, 'from_page': 1, 'level': 2}]})
+    with (parse / 'document.md').open('a', encoding='utf-8') as stream:
+        stream.write('习题\n1. 求甲。\n')
+    before = _tree(parse)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('完整目录无需模型复核')
+
+    monkeypatch.setattr(P, '_gateway_client', forbidden)
+    result = P.prepare_stage(ctx)
+    assert result.execution_state.value == 'succeeded', result.error
+    assert result.quality_state.value == 'accepted', result.findings
+    prepared = ctx.context.parse
+    assert prepared != parse
+    authority = json.loads((prepared / 'toc.authority.json').read_text())
+    assert authority['method'] == 'local'
+    assert authority['pdf_sha256'] == digest_file(ctx.context.sources[0].path)
+    catalog = json.loads((prepared / 'chapters.json').read_text())
+    text = '\n'.join((prepared / unit['original_text']).read_text() for unit in catalog['lesson_units'])
+    assert '甲节正文' in text and '1. 求甲。' in text
+    assert _tree(parse) == before

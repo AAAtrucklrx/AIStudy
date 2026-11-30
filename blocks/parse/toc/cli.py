@@ -344,7 +344,7 @@ def authority_is_current(parse_dir: Path) -> bool:
         return False
     try:
         record = read_json(path)
-        inputs = _authority_hashes(parse_dir, AUTHORITY_INPUTS)
+        inputs = _authority_hashes(parse_dir, _authority_inputs(record.get('method') == 'local'))
         outputs = _authority_hashes(parse_dir, AUTHORITY_OUTPUTS)
         return (record.get('status') == 'accepted' and all(inputs.values()) and
                 all(outputs.values()) and record.get('inputs') == inputs and
@@ -354,7 +354,11 @@ def authority_is_current(parse_dir: Path) -> bool:
         return False
 
 
-def write_authority(parse_dir: Path, toc: dict) -> dict:
+def _authority_inputs(local):
+    return (*AUTHORITY_INPUTS, 'toc.json') if local else AUTHORITY_INPUTS
+
+
+def write_authority(parse_dir: Path, toc: dict, *, local_pdf_hash=None) -> dict:
     """Consume the agreed directory in the same pass as body/exercise boundaries."""
     from .regions import write_regions
 
@@ -382,11 +386,13 @@ def write_authority(parse_dir: Path, toc: dict) -> dict:
               'unresolved_exclusions': local_exclusions,
               'exclusion_state': 'partial' if local_exclusions else 'complete',
               'protocol': _authority_protocol(),
-              'inputs': _authority_hashes(parse_dir, AUTHORITY_INPUTS),
+              'inputs': _authority_hashes(parse_dir, _authority_inputs(bool(local_pdf_hash))),
               'outputs': _authority_hashes(parse_dir, AUTHORITY_OUTPUTS)}
     if not all(record['inputs'].values()) or not all(record['outputs'].values()):
         (parse_dir / 'toc.decisions.json').unlink(missing_ok=True)
         return {'status': 'needs_review', 'problems': ['目录权威所需产物缺失']}
+    if local_pdf_hash:
+        record.update(method='local', pdf_sha256=local_pdf_hash)
     write_json(parse_dir / 'toc.authority.json', record)
     return record
 
@@ -397,7 +403,7 @@ def cmd_authority(args) -> int:
     parse_dir = _book_dir(args.parse_dir)
     pdf = Path(args.pdf) if args.pdf else _pdf_for(parse_dir)
     if pdf is None or not pdf.is_file() or not is_current(parse_dir, pdf):
-        print('⛔ 缺有效双源目录。请从 aifs prepare --until toc 生成；'
+        print('⛔ 缺有效双源目录。请从 aifs prepare --until prepare 生成；'
               '旧复核建议稿不能替代完整视觉目录。', file=sys.stderr)
         return 2
     if authority_is_current(parse_dir):

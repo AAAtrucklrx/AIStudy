@@ -35,7 +35,7 @@ def test_existing_catalog_cannot_hide_required_source_and_directory_rebuild(tmp_
     p=plan(request,load_registry(ws))
     assert p.requires_preparation is True
     assert p.resolved_scope is None, 'old catalog will be deleted, so it cannot fix the new scope'
-    assert {t.stage for t in p.preparation}=={'mineru','toc','structure','export','body'}
+    assert {t.stage for t in p.preparation}=={'parse', 'prepare'}
     assert _tree(ws.root)==before, 'plan must not prepare or update files'
 
 
@@ -43,7 +43,7 @@ def test_production_engine_defers_all_paid_unit_nodes_until_new_scope_exists(tmp
     ws,parse,request=stale_pdf_book(tmp_path)
     e=build_engine(request,ws,providers=Providers())
     assert e.plan.resolved_scope is None
-    assert e.graph.order()==('mineru','toc','structure','export','body')
+    assert e.graph.order()==('parse', 'prepare')
     assert not (ws.root/'data/books').exists()
 
 
@@ -138,7 +138,7 @@ def test_imported_pdf_declaration_uses_same_blocking_readiness_as_execution(tmp_
     request=_request('mini-book',kind=SelectorKind.UNITS,values=('CH01-S01',))
     p=plan(request,load_registry(ws))
     assert p.resolved_scope is None and p.requires_preparation
-    assert '导入目录声明了 PDF' in next(t.reason for t in p.preparation if t.stage=='toc')
+    assert '导入 PDF 指针' in next(t.reason for t in p.preparation if t.stage=='prepare')
 
 
 def test_smoke_does_not_claim_or_dispatch_pdf_preparation(tmp_path):
@@ -157,21 +157,21 @@ def test_real_preparation_prefix_checks_identity_before_lesson_dispatch(tmp_path
     produced. Here a small imported non-PDF book avoids a hosted TOC call while
     exercising the exact same engine boundary after its real preparation prefix.
     """
-    from aiforstudy.pipeline.engine import execute,_capture_scope_identity,_graph_for_plan
+    from aiforstudy.pipeline.engine import execute,_capture_scope_identity,graph_for_plan
     ws=_mini_book(tmp_path); parse=ws.root/'book/parse'
     request=_request('mini-book',kind=SelectorKind.UNITS,values=('CH01-S01',))
     from support.runner_v5 import TeachingTransport
     engine=build_engine(request,ws,providers=Providers(llm=TeachingTransport()),until='lesson')
     engine.scope_identity=_capture_scope_identity(request,engine.services.context)
     engine.plan=replace(engine.plan,resolved_scope=None,requires_preparation=True)
-    engine.graph=_graph_for_plan(engine.plan,engine.until)
+    engine.graph=graph_for_plan(engine.plan,engine.until)
     if changed_source:
         (parse/'original_text/CH01-S01.md').write_text('编号相同但内容已变为另一节。')
     before=_tree(parse)
     result,store=execute(engine)
     assert _tree(parse)==before
     assert all(store.node_states()[s].execution_state.value=='succeeded'
-               for s in ('mineru','toc','structure','export','body'))
+               for s in ('parse', 'prepare'))
     assert store.load_state()['requested_unit_identity']['units']['CH01-S01']['title']=='甲之一节'
     if changed_source:
         assert result.status=='blocked' and result.failure_stage=='scope'

@@ -27,7 +27,7 @@ import sys
 from . import __version__
 from .contracts.enums import DeliveryFormat, Goal, PreparePolicy, Profile, SelectorKind
 from .contracts.request import RunRequest, Selectors
-from .pipeline.graph import STAGE_BY_NAME
+from .pipeline.graph import PREPARATION_STAGES, STAGE_BY_NAME
 from .core.registry import load_registry
 from .core.workspace import ENV_WORKSPACE, open_workspace
 from .errors import AifsError, EXIT_OK, EXIT_USAGE
@@ -86,6 +86,7 @@ def _pretty(payload: dict) -> None:
         print(f"请求指纹：{payload['request_digest']}")
         print(f"目标 {payload['goal']}｜档位 {payload['profile']}｜准备策略 {payload['prepare_policy']}")
         print(f"选择：{payload['selectors']}")
+        print("阶段 " + " → ".join(payload["graph"]["stages"]))
         if payload["resolved_scope"] is None:
             print("范围：**尚未解析**（冷启动）——计划不虚构单元数")
         else:
@@ -185,6 +186,7 @@ def _selectors_from_args(args) -> Selectors:
 
 def cmd_plan(args) -> int:
     from .pipeline.planner import plan as build_plan
+    from .pipeline.engine import graph_for_plan, plan_graph_payload
 
     workspace = open_workspace(args.workspace)
     registry = load_registry(workspace)
@@ -206,6 +208,7 @@ def cmd_plan(args) -> int:
     payload["title"] = ctx.title
     payload["prepare_policy"] = request.prepare_policy.value
     payload["requests"] = request.as_dict()
+    payload["graph"] = plan_graph_payload(scope_plan, graph_for_plan(scope_plan, args.until))
     # 计划页要能把"为什么重跑/为什么复用"讲清楚：这里给出依据而不是结论
     payload["reuse_basis"] = {
         "catalog": payload.get("context_ref"),
@@ -266,6 +269,7 @@ def _print_run_result(result, store, as_json: bool) -> None:
     payload = dict(result.as_dict())
     payload["_meta"] = {"file_type": "run_view", "schema_version": "1.0"}
     payload["run_dir"] = str(store.root)
+    payload["graph_version"] = store.load_state()["graph_version"]
     payload["last_event_seq"] = store.events.last_seq
     if as_json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -411,6 +415,10 @@ def cmd_resume(args) -> int:
 
     workspace = open_workspace(args.workspace)
     book_id, run_dir = _find_run(workspace, args.run)
+    from .pipeline.resource_binding import assert_resumable
+    from .core.jsonio import read_json_soft
+    assert_resumable(state=read_json_soft(run_dir / "state.json"),
+                     plan=read_json_soft(run_dir / "plan.json"), run_id=args.run)
     request = RunRequest.from_dict(
         json.loads((run_dir / "request.json").read_text(encoding="utf-8")))
     with _run_cancellation() as cancel:
@@ -647,7 +655,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--prepare", choices=[pp.value for pp in PreparePolicy],
                    default=PreparePolicy.ENSURE.value)
     p.add_argument("--parallel", type=int, default=None, help="并行度；不写则按 profile 配置")
-    p.add_argument("--until", choices=tuple(STAGE_BY_NAME))
+    p.add_argument("--until", choices=PREPARATION_STAGES)
     p.set_defaults(func=cmd_prepare)
 
     p = _sub("preview", help="从已有产物生成诊断阅读页；不调用模型、不授予通过状态")

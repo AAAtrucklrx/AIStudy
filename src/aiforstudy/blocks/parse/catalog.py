@@ -298,6 +298,18 @@ def reconcile_with_lesson_units(catalog: Catalog, chapters: dict) -> dict:
 
 def _directory_review(parse_root: Path, toc: dict) -> tuple[ReviewApplication, dict]:
     """Prefer the new authority certificate without manufacturing a legacy review."""
+    authority_path = parse_root / 'toc.authority.json'
+    authority = _load_json(authority_path, '目录权威') if authority_path.is_file() else {}
+    if authority.get('method') == 'local':
+        from ...pipeline.stage_io import _legacy
+        cli = _legacy('blocks.parse.toc.cli')
+        current = cli.authority_is_current(parse_root)
+        reason = '目录已在本地核对' if current else '本地目录权威已过期'
+        pending = () if current else (NeedsReview(
+            kind='directory-local', subject='book', why=reason, arbiter='pending'),)
+        return ReviewApplication(stale=not current, pending=pending, reason=reason), {
+            'workflow': 'local', 'artifact_present': True, 'stale': not current,
+            'reason': reason, 'evidence': ['toc.authority.json']}
     manifest = parse_root / 'toc.dual-source.json'
     if manifest.is_file():
         from ...pipeline.stage_io import _legacy

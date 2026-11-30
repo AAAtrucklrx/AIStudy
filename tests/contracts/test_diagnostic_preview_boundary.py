@@ -21,14 +21,14 @@ def run_fixture(tmp_path):
     write_json_atomic(run/'state.json', {'book_id':'test-book','run_id':'run-test','status':'needs_review','scope_accepted':False})
     products = run/'work/products'
     def save(stage, payload): write_json_atomic(products/stage/'U.json', {'payload':payload})
-    save('lesson', {'content':c,'content_hash':digest_of(c)})
-    save('text_audit', {'approval':{'decision':'accepted','content_hash':digest_of(c),'reader_document_hash':digest_of(doc)},'review_document':doc})
+    save('lesson', {'content': c, 'content_hash': digest_of(c), 'review': {
+        'content_hash': digest_of(c), 'review_document': doc,
+        'review_outcome': {'status': 'skipped', 'issues': [], 'warnings': [], 'rounds': 0}}})
     text=c['body_markdown']
     request={'request_id':'R','kind':'drawing','caption':'可见图注','alt_text':'替代文本','serves':['G'],
         'placement':{'target_pointer':'/body_markdown','owner_id':'U','anchor_text':text,'span':[0,len(text)],'field_hash':digest_of(text),'position':'after'}}
     req={'content_hash':digest_of(c),'requests':[request],'decisions':[]}
-    save('media_plan',req)
-    save('figures', {'content_hash':digest_of(c),'requirements_hash':digest_of(req),
+    save('media', {'content_hash':digest_of(c), 'requirements':req, 'requirements_hash':digest_of(req),
         'requests':[{'request_id':'R','kind':'drawing','state':'needs_review','reason':'缺审核证据','resources':[]}]})
     return run
 
@@ -75,7 +75,7 @@ def test_diagnostic_unreviewed_svg_is_technical_preview_not_fake_approval(tmp_pa
     from aiforstudy.blocks.render.diagnostics import build_diagnostic_preview
     run=run_fixture(tmp_path); source=run/'work/media/R';source.mkdir(parents=True)
     file=source/'figure.svg';file.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="20"/></svg>')
-    p=run/'work/products/figures/U.json'; manifest=json.loads(p.read_text());row=manifest['payload']['requests'][0]
+    p=run/'work/products/media/U.json'; manifest=json.loads(p.read_text());row=manifest['payload']['requests'][0]
     row.update(source_dir=str(source),resources=[{'kind':'svg','relative_path':'figure.svg','sha256':digest_file(file)}])
     write_json_atomic(p,manifest)
     result=build_diagnostic_preview(run,unit_ids=['U'],out_dir=tmp_path/'preview')

@@ -54,7 +54,7 @@ def import_legacy_candidate(source: Path, work: Path, *, book_id: str, source_ru
             'candidate_path':str(path.resolve()),'media_attachment':str(attachment.resolve()),
             'content_approval_inherited':False,'media_approval_inherited':False,
             'historical_costs':'来源 run 历史费用保留在原账本；新 run 费用单独统计',
-            'next_stage':'lesson','required_review':'text_audit',
+            'next_stage':'lesson','required_review':'lesson',
             'schema_conversion':converted['migration_report']}
     if dry_run: return report
     write_json_atomic(attachment,attachments)

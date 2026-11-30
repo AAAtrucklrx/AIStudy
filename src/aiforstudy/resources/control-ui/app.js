@@ -3,17 +3,12 @@
 const $ = id => document.getElementById(id);
 const S = {token: null, book: null, chapters: new Set(), units: new Set(), runId: null,
   lastSeq: 0, timer: null, observation: 0, submitting: false, active: false, runState: null};
-/* 失败卡必须回答的八件事。**唯一一份定义**：服务端返回 labels，前端只按这个顺序摊开；
-   少一格就在卡上标出来（"缺"不许当成"通过"）。 */
-const CARD_FIELDS = [['blocker', '卡点'], ['method', '方法'], ['criterion', '标准'],
-  ['owner', '责任方'], ['current_version', '当前版本'], ['previous_failure', '前次失败'],
-  ['attempts', '已耗轮次'], ['stop_reason', '停下原因']];
 const MEDIA_PHASE_LABEL = {planning: '媒体规划', draft: '媒体 draft（草稿档）',
   check: '媒体检查（画面/关键帧）', final: '媒体 final（成片档）'};
 const ACTIVE = new Set(['queued', 'running', 'cancelling', 'stopping']);
 const STATUS = {queued: '等待启动', running: '执行中', cancelling: '正在取消', cancelled: '已取消',
   succeeded: '执行完成', needs_review: '执行完成，质量待复核', failed: '执行失败',
-  blocked: '执行受阻', stopping: '正在收尾', interrupted: '已中断，可恢复'};
+  blocked: '执行受阻', partial: '部分完成', budget_stopped: '已到执行限额', stopping: '正在收尾', interrupted: '已中断，可恢复'};
 
 function stored(key) { try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch (_) { return null; } }
 function save(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch (_) {} }
@@ -137,6 +132,7 @@ async function refreshHistory() {
 async function showPlan() {
   const data = await api('/api/plans', {method: 'POST', body: JSON.stringify(body())});
   $('plan-summary').textContent = '全书准备：' + ((data.preparation || []).map(row => row.stage + '：' + row.reason).join('；') || '已有准备，执行时核对输入')
+    + '\n阶段：' + (data.graph?.stages || []).join(' → ')
     + '\n所选范围：' + (data.target_count == null ? '目录形成后校验，数量待定' : data.target_count + ' 个教学单元');
   $('plan-out').textContent = JSON.stringify(data, null, 2);
   $('capabilities').textContent = '可用能力：' + (data.capabilities?.available || []).join('、');
@@ -186,7 +182,8 @@ function renderProgress(id, group = {}) {
     const row = document.createElement('p'); row.className = 'stage';
     const execution = {pending: '等待执行', running: '进行中', succeeded: '已完成', cached: '已复用',
       failed: '失败', blocked: '受阻', cancelled: '已取消', not_applicable: '不适用'};
-    row.textContent = node.node_id + ' · ' + (execution[node.execution_state] || node.execution_state)
+    row.textContent = (node.label || node.stage)
+      + (node.scope_key && node.node_id.includes(':') ? ' ' + node.scope_key : '') + ' · ' + (execution[node.execution_state] || node.execution_state)
       + (node.quality_state === 'needs_review' || node.quality_state === 'rejected' ? ' · 待复核' : '');
     if (node.error) row.textContent += ' · ' + (node.error.message || node.error.reason || JSON.stringify(node.error));
     $(id).append(row);
@@ -241,38 +238,24 @@ function renderFailureCards(cards) {
   if (!cards.length) { host.textContent = '当前没有未解决的问题记录。'; return; }
   cards.forEach(card => {
     const box = document.createElement('article');
-    box.className = 'failure-card' + (card.complete ? '' : ' incomplete');
-    box.dataset.unit = card.unit_id || ''; box.dataset.ticket = card.ticket_id || '';
+    box.className = 'failure-card';
     const head = document.createElement('h3');
-    head.textContent = (card.unit_id || '（未知单元）')
-      + (card.ticket_id ? ' · 工单 ' + String(card.ticket_id).slice(0, 8) : '')
-      + ' · ' + (card.severity || '严重度未标') + ' · ' + (card.status || '状态未标');
+    const status = {failed: '失败', blocked: '受阻'}[card.execution_state] || '待复核';
+    head.textContent = [card.label, card.scope_key, status, card.attempt && '尝试 ' + card.attempt + ' 次']
+      .filter(Boolean).join(' · ');
     box.append(head);
-    const list = document.createElement('dl');
-    CARD_FIELDS.forEach(([key, label]) => {
-      const term = document.createElement('dt'); term.textContent = label;
-      const value = document.createElement('dd'); value.dataset.field = key;
-      value.textContent = (card.fields && card.fields[key]) || '（未提供）';
-      if (!card.fields || !card.fields[key] || (card.missing || []).includes(key)) {
-        value.classList.add('missing');
-      }
-      list.append(term, value);
+    (card.messages || []).forEach(message => {
+      const detail = document.createElement('p');
+      detail.textContent = message;
+      box.append(detail);
     });
-    box.append(list);
-    if ((card.missing || []).length) {
-      const note = document.createElement('p'); note.className = 'hint';
-      note.textContent = '这张卡还缺：'
-        + card.missing.map(name => (CARD_FIELDS.find(row => row[0] === name) || [name, name])[1]).join('、')
-        + '。缺格不许当成通过。';
-      box.append(note);
-    }
     host.append(box);
   });
 }
 function renderMediaTimeline(rows) {
   const host = $('media-timeline');
   host.replaceChildren();
-  const interesting = rows.filter(row => row.media_phase || ['lesson','text_audit','media_plan','figures','audit','interaction','render','delivery'].includes(row.stage));
+  const interesting = rows.filter(row => row.media_phase || ['lesson','media','interaction','build'].includes(row.stage));
   if (!interesting.length) {
     host.textContent = '还没有内容审核或媒体阶段的事件（尚未运行到这些阶段）。';
     return;
@@ -348,7 +331,8 @@ async function poll(observation = S.observation, restore = false) {
     S.active = ACTIVE.has(state.status) || Boolean(state.book_active);
     $('run-summary').textContent = runId + ' · ' + (STATUS[state.status] || state.status || '状态待确认');
     $('cancel-btn').disabled = !state.live_worker || state.status === 'cancelling';
-    $('resume-btn').disabled = S.active || state.status === 'succeeded';
+    $('resume-btn').disabled = S.active || state.status === 'succeeded' || state.resume_allowed === false;
+    $('resume-btn').title = state.resume_note || '';
     $('run-btn').disabled = S.submitting || S.active;
     renderProgress('preparation-progress', state.progress?.preparation);
     renderProgress('selected-progress', state.progress?.selected); renderResult(state);

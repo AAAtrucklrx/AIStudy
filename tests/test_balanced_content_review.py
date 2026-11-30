@@ -91,7 +91,7 @@ def _rolling_run(tmp_path, *, first_status, selected, overlap=False, stop_after_
     from threading import Event
     from aiforstudy.contracts.stage import StageResult
     from aiforstudy.core.jsonio import read_json, write_json_atomic
-    from aiforstudy.pipeline.content_stages import lesson_stage, text_audit_stage
+    from aiforstudy.pipeline.content_stages import lesson_stage
     from aiforstudy.pipeline.engine import build_engine
     from aiforstudy.pipeline.graph import ExecutionGraph, PREPARATION_STAGES, build_graph
     from aiforstudy.pipeline.runner import Runner
@@ -152,7 +152,7 @@ def _rolling_run(tmp_path, *, first_status, selected, overlap=False, stop_after_
 
     def downstream(ctx):
         if overlap and ctx.node.scope_key == first:
-            if ctx.node.stage == 'figures':
+            if ctx.node.stage == 'media':
                 media_started.set()
                 assert next_author_started.wait(10) and interaction_started.wait(10)
             elif ctx.node.stage == 'interaction':
@@ -160,14 +160,13 @@ def _rolling_run(tmp_path, *, first_status, selected, overlap=False, stop_after_
         return StageResult.ok(ctx.node.stage)
 
     transport = Transport()
-    registry = StageRegistry({'lesson': lesson_stage, 'text_audit': text_audit_stage,
-        **dict.fromkeys(('media_plan', 'figures', 'audit', 'interaction'), downstream)})
+    registry = StageRegistry({'lesson': lesson_stage, 'media': downstream, 'interaction': downstream})
     engine = build_engine(replace(_request(), parallelism=3), workspace,
                           providers=Providers(llm=transport), stage_registry=registry)
     plan = replace(engine.plan, resolved_scope=selected)
     full = build_graph(plan, until='interaction')
     nodes = tuple(replace(node, requires=tuple(dep for dep in node.requires if dep not in PREPARATION_STAGES))
-                  for node in full.nodes if node.stage not in (*PREPARATION_STAGES, 'source_format'))
+                  for node in full.nodes if node.stage not in PREPARATION_STAGES)
     graph = ExecutionGraph(nodes, goal='deliver', profile='release')
     store = RunStore.create(tmp_path / 'runs', engine.request, plan, control=engine.services.control)
     engine.services.store = store
@@ -193,7 +192,7 @@ def test_rolling_author_only_reuses_accepted_prior_concepts(tmp_path, status):
         assert transport.author_concepts[second] == []
         assert not table.exists()
         expected = 'blocked' if status == 'fail' else 'succeeded'
-        assert runner.store.node_states()[f'media_plan:{first}'].execution_state.value == expected
+        assert runner.store.node_states()[f'media:{first}'].execution_state.value == expected
     else:
         [concept] = transport.author_concepts[second]
         assert (concept['label'], concept['unit_id'], concept['markdown']) == (
@@ -207,7 +206,7 @@ def test_rolling_author_only_reuses_accepted_prior_concepts(tmp_path, status):
 def test_first_media_and_interaction_start_while_next_lesson_is_writing(tmp_path):
     _, runner = _rolling_run(tmp_path, first_status='pass', selected=('CH01', 'CH01-S01'), overlap=True)
     states = runner.store.node_states()
-    for node in ('lesson:CH01-S01', 'figures:CH01', 'interaction:CH01'):
+    for node in ('lesson:CH01-S01', 'media:CH01', 'interaction:CH01'):
         assert states[node].execution_state.value == 'succeeded', states[node].error
 
 

@@ -24,7 +24,7 @@ from ..core.digest import digest_file, digest_of
 from ..providers.factory import configured_providers
 from ..providers.capabilities import probe
 from .execution_control import ExecutionControl, ExecutionPolicy, load_policy
-from .graph import GRAPH_VERSION, ExecutionGraph, build_graph, PARSE_STAGES
+from .graph import GRAPH_VERSION, ExecutionGraph, build_graph, PREPARATION_STAGES
 from .planner import plan as build_plan, read_catalog
 from .runner import RunResult, Runner
 from .services import CancelToken, Providers, Services, StageRegistry
@@ -51,9 +51,7 @@ class Engine:
         payload["title"] = self.services.context.title
         payload["prepare_policy"] = self.request.prepare_policy.value
         payload["requests"] = self.request.as_dict()
-        payload["graph"] = {"nodes": len(self.graph.nodes),
-                            "order": list(self.graph.order()),
-                            "truncated_at": self.graph.truncated_at}
+        payload["graph"] = plan_graph_payload(self.plan, self.graph)
         return payload
 
 
@@ -72,12 +70,24 @@ def default_stage_registry(request: RunRequest, workspace: Workspace) -> StageRe
     return release_registry()
 
 
-def _graph_for_plan(plan: ScopePlan, until: str | None) -> ExecutionGraph:
+def graph_for_plan(plan: ScopePlan, until: str | None) -> ExecutionGraph:
+    if until is not None:
+        from .graph import stage
+        stage(until)
     # An unresolved scope has only the book preparation prefix, never guessed units.
     if plan.resolved_scope is None:
         return build_graph(replace(plan, resolved_scope=()), until=(
-            until if until in PARSE_STAGES else 'body'))
+            until if until in PREPARATION_STAGES else PREPARATION_STAGES[-1]))
     return build_graph(plan, until=until)
+
+
+def plan_graph_payload(plan: ScopePlan, graph: ExecutionGraph) -> dict:
+    from .graph import CANONICAL_STAGES
+    names = [spec.name for spec in CANONICAL_STAGES
+             if plan.goal.value != 'prepare' or spec.in_prepare]
+    return {'graph_version': graph.graph_version, 'stages': names,
+            'nodes': len(graph.nodes), 'order': list(graph.order()),
+            'truncated_at': graph.truncated_at}
 
 
 def _source_tokens(text):
@@ -168,8 +178,16 @@ def build_engine(request: RunRequest, workspace: Workspace | str | Path | None =
         context = prepared_context(context)
     plan = build_plan(request, registry, context=context)
     # Unknown scope is preserved in the plan; the first graph contains book stages only.
-    graph = _graph_for_plan(plan, until)
+    graph = graph_for_plan(plan, until)
 
+    model_provider_factory = None
+    if providers is None:
+        prefix_only = request.goal.value == 'prepare' or until in PREPARATION_STAGES
+        if prefix_only and request.profile.value == 'release':
+            providers = Providers()
+            model_provider_factory = lambda: configured_providers(request, ws)
+        else:
+            providers = configured_providers(request, ws)
     services = Services(
         workspace=ws,
         registry=registry,
@@ -177,7 +195,8 @@ def build_engine(request: RunRequest, workspace: Workspace | str | Path | None =
         capabilities=probe(ws),
         control=ExecutionControl(policy_from(request, ws, parallelism)),
         cancel=cancel or CancelToken(),
-        providers=providers if providers is not None else configured_providers(request, ws),
+        providers=providers,
+        model_provider_factory=model_provider_factory,
         stages=stage_registry or default_stage_registry(request, ws),
     )
     identity = _capture_scope_identity(request, context) if plan.resolved_scope is None else {}
@@ -257,17 +276,6 @@ def _execute_locked(engine: Engine, *, resume_run=None,
     if resume_run:
         if store is not None and store.run_id != resume_run:
             raise ContractError('resume_run 与传入 store 不一致')
-        # ── T05 挂点 2：缺 graph_version 的旧 run **可读、不可原地 resume**（§6.3）。
-        #    判定必须在 `RunStore.open` **之前**做，而且只读（`read_json_soft`）——
-        #    `open` 会追加事件／落盘，于是"拒绝升级"这句话就不再是零改动。
-        from ..core.jsonio import read_json_soft
-        from .resource_binding import LegacyRunError, resume_guard
-        run_dir = root / resume_run
-        decision = resume_guard(state=read_json_soft(run_dir / "state.json"),
-                                plan=read_json_soft(run_dir / "plan.json"),
-                                run_id=resume_run)
-        if not decision.allowed:
-            raise LegacyRunError(decision)
         store = store or RunStore.open(root, resume_run)
         previous = store.load_state()
         engine.scope_identity = previous.get('requested_unit_identity', engine.scope_identity)
@@ -296,11 +304,11 @@ def _execute_locked(engine: Engine, *, resume_run=None,
                 raise ContractError('续跑准备上下文路径无效')
             engine.services.context = replace(engine.services.context, parse=parse)
             prefix_complete = all((previous.get('nodes', {}).get(stage) or {}).get('execution_state')
-                in SUCCESSFUL_EXECUTION_STATES for stage in PARSE_STAGES)
+                in SUCCESSFUL_EXECUTION_STATES for stage in PREPARATION_STAGES)
             plan = build_plan(engine.request, engine.services.registry, context=engine.services.context,
                               preparation_completed=prefix_complete)
             engine.plan = plan
-            engine.graph = _graph_for_plan(plan, engine.until)
+            engine.graph = graph_for_plan(plan, engine.until)
     if resume_run:
         if engine.plan.resolved_scope is not None:
             validate_scope_identity(engine.scope_identity, engine.services.context)
@@ -312,7 +320,7 @@ def _execute_locked(engine: Engine, *, resume_run=None,
                 # A rebuilt preparation copy may not have exported its catalog
                 # yet. Unknown scope is not evidence of a changed known scope.
                 # A completed prefix losing its catalog remains corruption.
-                prefix = PARSE_STAGES
+                prefix = PREPARATION_STAGES
                 previous_nodes = previous.get('nodes') or {}
                 incomplete = any((previous_nodes.get(stage) or {}).get('execution_state')
                                  not in SUCCESSFUL_EXECUTION_STATES for stage in prefix)
@@ -346,7 +354,7 @@ def _execute_locked(engine: Engine, *, resume_run=None,
     if ((set(result.failed_nodes) | set(result.blocked_nodes)) & prefix_nodes
             or result.status in {'cancelled', 'budget_stopped'}):
         return result, store
-    if engine.until in {'mineru', 'toc', 'structure', 'export'}:
+    if engine.until == 'parse':
         return result, store
     try:
         resolved = build_plan(engine.request, engine.services.registry,

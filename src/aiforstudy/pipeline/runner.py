@@ -41,7 +41,7 @@ from .events import (KIND_BUDGET_STOP, KIND_RUN_FINISHED, KIND_RUN_STARTED,
                      KIND_STAGE_FINISHED, KIND_STAGE_SKIPPED, KIND_STAGE_STARTED)
 from .events import KIND_NOTE
 from .network_gate import NETWORK_PAUSE_REASON
-from .graph import GRAPH_VERSION, ExecutionGraph, Node, dispatch_quality_gate, lesson_order_edge
+from .graph import GRAPH_VERSION, ExecutionGraph, Node, lesson_order_edge, stage
 from .execution_control import ExecutionScope
 from .services import Services, StageContext
 from .state import NodeState, RunStore
@@ -111,9 +111,8 @@ def _satisfies(node: Node, state: NodeState | None, *, consumer: Node | None = N
     if consumer is not None and lesson_order_edge(consumer, node.node_id):
         return state.execution_state in (ExecutionState.SUCCEEDED, ExecutionState.CACHED,
                                          ExecutionState.FAILED, ExecutionState.BLOCKED)
-    from .graph import stage
-    if (consumer is not None and consumer.stage == 'render'
-            and node.stage in stage('render').requires
+    if (consumer is not None and consumer.stage == 'build'
+            and node.stage in stage('build').requires
             and state.execution_state in (ExecutionState.FAILED, ExecutionState.BLOCKED)):
         # Terminal local failure is data for the reader's missing-object list.
         # It does not authorize generation from the failed content.
@@ -138,10 +137,12 @@ class Runner:
         self.store = store
         self.resume = resume
         recorded = store.load_state()
+        if recorded.get('graph_version') != GRAPH_VERSION:
+            raise ContractError(f"运行图版本 {recorded.get('graph_version') or '缺失'}；当前是 {GRAPH_VERSION}，请新建运行")
         if resume:
             self._validate_restored_paths(recorded)
         if 'review_enabled' not in recorded:
-            recorded = store.save_state({**recorded, 'review_enabled': review_enabled(services.workspace)})
+            recorded = store.save_state({**recorded, 'review_enabled': graph.profile != 'smoke' and review_enabled(services.workspace)})
         self._review_enabled = recorded['review_enabled']
         if type(self._review_enabled) is not bool:
             raise ContractError('run state requires a boolean review_enabled')
@@ -158,8 +159,6 @@ class Runner:
         #: 而它自己的阶段又把文件**重新生成回同样的字节**时，下游看到的输入与上次
         #: 完全一致，于是会被判为可复用 —— 但"上游刚刚真的重跑过"这件事本身
         #: 就是下游必须重新核验的理由（§9：最终证据不能掩盖变化的输入或产物）。
-        #: 实测抓到的就是这一条：改 `products/figures/<单元>.json` 之后 figures 自己
-        #: 重跑并写回原内容，audit 随即被判 `cached`（`assert 'cached' != 'cached'`）。
         self._rerun_nodes: set[str] = set()
         self._lock = threading.RLock()
         self._states: dict[str, NodeState] = {}
@@ -318,12 +317,11 @@ class Runner:
                        "roles": {role:(models.get("roles") or {}).get(role) for role in roles}}
                        if roles else {k:v for k,v in models.items() if k != "roles"}),
             "capabilities": (config("capabilities.json")
-                             if node.stage in ("media_plan","figures","audit","interaction","render") else {}),
+                             if node.stage in ("media", "interaction", "build") else {}),
             "repair_policy": (config("execution.json")
-                              if node.stage in ("lesson","text_audit","media_plan","figures","audit","interaction","render") else {})}
+                              if node.stage in ("prepare", "lesson", "media", "interaction", "build") else {})}
         snapshot["runtime"] = self._stage_runtime_identity(node.stage)
-        if node.stage in ('lesson', 'text_audit', 'media_plan', 'figures', 'audit',
-                          'interaction', 'render', 'delivery'):
+        if node.stage in ('lesson', 'media', 'interaction', 'build'):
             snapshot['configuration']['review_enabled'] = self._review_enabled
         from .runtime_dependencies import INTERACTION_CAPABILITY_CONSUMERS
         if node.stage in INTERACTION_CAPABILITY_CONSUMERS:
@@ -331,10 +329,10 @@ class Runner:
             capability_ctx = StageContext(node=node, request=self._request_obj, plan=self._plan_obj,
                 workspace=self.services.workspace, context=self.services.context, services=self.services)
             snapshot["interaction_runtime"] = interaction_runtime_inputs(capability_ctx)
-        if node.stage in ("lesson", "text_audit", "media_plan"):
+        if node.stage in ("lesson", "media", "interaction"):
             from ..blocks.content.content_policy import PROFILE_PATH
             snapshot["learner_profile_resource"] = self._tree_digest(PROFILE_PATH)
-        if node.stage in ('lesson', 'render'):
+        if node.stage in ('lesson', 'build'):
             units = []
             for author in self.graph.nodes:
                 if author.stage != 'lesson':
@@ -342,14 +340,10 @@ class Runner:
                 if node.stage == 'lesson' and author.scope_key == node.scope_key:
                     break
                 units.append(author.scope_key)
-            if node.stage == 'render':
-                chapter_units = [i for i, unit in enumerate(units) if unit.split('-', 1)[0] == node.scope_key]
-                units = units[:chapter_units[-1] + 1] if chapter_units else []
-            # Hash only the visible prefix. A later append must not evict any
-            # earlier lesson or chapter from the cache.
+            # A lesson only sees concepts registered by preceding lessons.
             registry = ConceptRegistry.load(self._store_root() / 'products' / FILENAME)
             snapshot['concept_registry'] = digest_of(registry.through(units))
-        if node.stage == "figures" and self.graph.graph_version == GRAPH_VERSION:
+        if node.stage == "media" and self.graph.profile != "smoke":
             snapshot["media_resources"] = self._media_resource_identities(node)
         return snapshot
 
@@ -361,21 +355,17 @@ class Runner:
         failed probe changes the input identity; the stage then reports its normal
         structured blocked result instead of inheriting yesterday's approval.
         """
-        from ..core.jsonio import read_json_soft
         from . import media_stages
         from .services import reraise_control_error
-        path = self._store_root() / "products/media_plan" / f"{node.scope_key}.json"
-        plan = (read_json_soft(path) or {}).get("payload") or {}
-        requests = plan.get("requests") or []
-        if not requests:
-            return {}
         ctx = StageContext(node=node, request=self._request_obj, plan=self._plan_obj,
                            workspace=self.services.workspace, context=self.services.context,
                            services=self.services)
         identities = {}
         try:
             capabilities = media_stages._capabilities(ctx)
-            for request in requests:
+            content, approval = media_stages._load_content(ctx)
+            requirements = media_stages._compile_requirements(ctx, content, approval, capabilities)
+            for request in requirements['requests']:
                 identities[request['request_id']] = media_stages.resource_dependencies(ctx, request, capabilities)
         except Exception as exc:
             reraise_control_error(exc)
@@ -401,7 +391,10 @@ class Runner:
             "runtime": self._runtime_identity(),
         }
 
-    def _cache_plan_identity(self) -> dict:
+    def _cache_plan_identity(self, node: Node) -> dict:
+        if node.scope_key == 'book':
+            # Cold preparation binds the catalog after these nodes run.
+            return {'book_id': self._plan_obj.book_id}
         identity = self._plan_obj.identity()
         # Preparation tasks describe remaining work, not generation inputs.
         for name in ('request_digest', 'requires_preparation', 'preparation'):
@@ -431,7 +424,7 @@ class Runner:
                                                 else self._tree_digest(Path(raw["path"])))}
                             for raw in state.outputs],
             }
-        plan_identity = self._cache_plan_identity()
+        plan_identity = self._cache_plan_identity(node)
         generation_request = self._request_obj.as_dict()
         for name in ("budget", "parallelism", "resume", "idempotency_key"):
             generation_request.pop(name, None)
@@ -517,13 +510,11 @@ class Runner:
         unit_order = {node.scope_key: index for index, node in enumerate(
             node for node in self.graph.nodes if node.stage == 'lesson')}
 
-        long_media = {'figures', 'interaction'}
+        long_media = {'media', 'interaction'}
 
         def dispatch_order(item):
             _, node = item
-            # Publish a review receipt and start local media as soon as possible.
-            priority = 0 if node.stage == 'text_audit' else (
-                1 if node.stage in {'media_plan', 'audit', 'render', 'delivery'} else 2)
+            priority = 0 if node.stage == 'lesson' else 1
             return (priority, unit_order.get(node.scope_key, -1), node.node_id)
 
         def ready(node: Node) -> bool:
@@ -537,17 +528,6 @@ class Runner:
                 if not _satisfies(nodes[dep], state, consumer=node):
                     why = (state.error or {}).get("reason") if state and state.error else "未完成"
                     return f"上游 {dep} 不满足（{why}）"
-                gate = dispatch_quality_gate(node.stage, nodes[dep].stage)
-                allowed_na = bool(state and state.execution_state == ExecutionState.NOT_APPLICABLE
-                                  and nodes[dep].allow_not_applicable)
-                if gate and not allowed_na and (state.quality_state.value if state else "") != gate:
-                    # **边级**质量门（§4.1）：只有显式声明了门的那条边才拦。
-                    # 为什么不是"上游全都必须 accepted"：教案 needs_review 时**应该**
-                    # 能进 text_audit（进得去才查得出问题），但图不能在未过正文门的
-                    # 教案上开画。声明式的门让这两种情况互不牵连。
-                    return (f"上游 {dep} 的质量态是 "
-                            f"{state.quality_state.value if state else '未完成'}，"
-                            f"而 {node.stage} 要求这条边达到 {gate}（边级质量门）")
             return None
 
         pool = ThreadPoolExecutor(max_workers=self.services.control.policy.parallelism)
@@ -604,7 +584,10 @@ class Runner:
                             and self.store.reusable(previous, inputs_digest=digest)):
                         if node.stage == 'lesson':
                             self._restore_cached_concepts(node, previous)
-                        self._mark(nid, node, ExecutionState.CACHED,
+                        cached_state = (ExecutionState.NOT_APPLICABLE if
+                                        previous.execution_state is ExecutionState.NOT_APPLICABLE
+                                        else ExecutionState.CACHED)
+                        self._mark(nid, node, cached_state,
                                    inputs_digest=digest,
                                    outputs=list(previous.outputs),
                                    quality_state=previous.quality_state,
@@ -621,7 +604,7 @@ class Runner:
                         break
                     policy = self.services.control.policy
                     parallelism = policy.parallelism
-                    text_stages = {'lesson', 'text_audit'}
+                    text_stages = {'lesson'}
                     if (node.stage in text_stages and policy.content_parallelism
                             and sum(n.stage in text_stages for _, n in running.values())
                                     >= policy.content_parallelism):
@@ -634,6 +617,10 @@ class Runner:
                         # attempts. Leave workers for pending text (including
                         # repairs), then release them when all text is finished.
                         continue
+                    if node.stage == 'lesson' and previous is not None:
+                        registry = ConceptRegistry.load(self._store_root() / 'products' / FILENAME)
+                        registry.discard_units(unit for unit, index in unit_order.items()
+                                               if index >= unit_order[node.scope_key])
                     future = pool.submit(copy_context().run, self._execute, node, digest)
                     running[future] = (nid, node)
                     in_flight.add(nid)
@@ -727,10 +714,7 @@ class Runner:
                            services=self.services)
         impl = self.services.stages.get(node.stage)
         try:
-            # Source formatting fans out by material inside its own stage.
-            scope = (ExecutionScope(self.store.run_id) if node.stage == 'source_format'
-                     and node.scope_key == 'book' else
-                     ExecutionScope(self.store.run_id, node.scope_key, node.stage))
+            scope = ExecutionScope(self.store.run_id, node.scope_key, node.stage)
             with self.services.control.work_scope(scope):
                 result = impl(ctx)
         except BudgetExceeded as exc:
@@ -747,6 +731,9 @@ class Runner:
                 f"{type(result).__name__}）—— 阶段结果必须结构化，不能只回一个布尔值")
         result.started_at = result.started_at or started
         result.finish()
+        findings = list(result.findings)
+        if result.execution_state is ExecutionState.NOT_APPLICABLE:
+            findings.append({'code': 'not-applicable', 'policy': result.policy, 'evidence': result.evidence})
 
         with self._lock:
             state = NodeState(node_id=node.node_id, stage=node.stage, scope_key=node.scope_key,
@@ -755,7 +742,7 @@ class Runner:
                               attempt=self._states[node.node_id].attempt + 1 if node.node_id in self._states else 1,
                               inputs_digest=digest,
                               outputs=[o.as_dict() for o in result.outputs],
-                              error=result.error, findings=list(result.findings),
+                              error=result.error, findings=findings,
                               usage_ref=result.usage_ref or "",
                               started_at=result.started_at, finished_at=result.finished_at)
             self._mark(node.node_id, node, state.execution_state, quality_state=state.quality_state,
@@ -801,32 +788,25 @@ class Runner:
         except Exception:                                    # noqa: BLE001
             pass  # Status telemetry never stops a run.
 
-    def _body_acceptance(self, nodes, failed, blocked, incomplete):
-        """修改计划（用户 2026-10-20）：只看正文——lesson 全部完成、各页浏览器检查没报正文显示问题。"""
+    def _build_summary(self):
         from ..core.jsonio import read_json_soft
-        lessons = [n for n in self.graph.nodes if n.stage == 'lesson']
-        renders = [n for n in self.graph.nodes if n.stage == 'render']
-        if (not lessons or not renders
-                or any(nodes[nid].stage in ('text_audit', 'figures') for nid in failed)):
-            return False, []
-        if any(not (self._states.get(n.node_id) and self._states[n.node_id].finished_ok()) for n in lessons + renders):
-            return False, []
-        notes = []
-        for node in renders:
-            receipt = read_json_soft(self.store.work / 'products' / 'render' / f'{node.scope_key}.json') or {}
-            report = (receipt.get('payload') or {}).get('browser_report') or {}
-            if report.get('status') == 'failed':
-                return False, []                               # 页面正文显示有问题
-            if report.get('status') == 'blocked':
-                notes.append(f'{node.scope_key} 未能做浏览器核对')
-        others = [nid for nid in (*failed, *blocked, *incomplete) if nodes[nid].stage not in ('lesson', 'render')]
-        if others:
-            notes.append(f'{len(others)} 个非正文阶段未完成（如 {others[:3]}）')
-        needs = [s.node_id for s in self._states.values()
-                 if s.finished_ok() and s.quality_state is not QualityState.ACCEPTED]
-        if needs:
-            notes.append(f'{len(needs)} 个阶段待复核或未核实')
-        return True, notes
+        build = self._states.get('build')
+        if not build or not build.finished_ok():
+            return {}
+        for raw in build.outputs:
+            if raw.get('kind') == 'delivery.scope':
+                return (read_json_soft(Path(raw['path'])) or {}).get('payload') or {}
+        return {}
+
+    def _body_acceptance(self, delivery):
+        """Evaluate body coverage and browser execution independently of media review."""
+        receipts = list((delivery.get('stage_receipts') or {}).values())
+        if not receipts:
+            return False
+        return all(receipt['units'] == receipt['rendered_units']
+                   and receipt['browser_report'].get('status') == 'accepted'
+                   for receipt in receipts) and all(
+                       state.finished_ok() for state in self._states.values() if state.stage == 'lesson')
 
     def _load_plan(self):
         from ..contracts.scope import ScopePlan
@@ -899,34 +879,16 @@ class Runner:
             # Frozen generation/receipt checks do not decide substantive quality.
             # Missing actual text, media or page review remains unresolved.
             not_accepted = [nid for nid in not_accepted
-                if nodes[nid].stage in ('text_audit', 'audit', 'render')
+                if nodes[nid].stage in ('lesson', 'media', 'build')
                 or self._states[nid].quality_state in (QualityState.NEEDS_REVIEW, QualityState.REJECTED)]
 
-        # Distinguish quality-gate propagation from an execution failure. Every
-        # blocked descendant must trace to a completed but unaccepted upstream.
-        quality_blocked = set()
-        for node in self.graph.nodes:
-            if node.node_id not in blocked:
-                continue
-            state = self._states[node.node_id]
-            if str((state.error or {}).get("reason", "")).startswith("上游 ") and any(
-                dep in quality_blocked or (
-                    dep in self._states and
-                    self._states[dep].execution_state in (ExecutionState.SUCCEEDED, ExecutionState.CACHED) and
-                    self._states[dep].quality_state != QualityState.ACCEPTED and
-                    dispatch_quality_gate(node.stage, nodes[dep].stage))
-                for dep in node.requires):
-                quality_blocked.add(node.node_id)
-
+        delivery = self._build_summary()
         preview_available = any(
-            s.finished_ok() and any(o.get('kind') == 'render.html' and Path(o.get('path') or '').is_file()
-                                    for o in s.outputs)
-            for s in self._states.values() if s.stage == 'render')
-        partial = preview_available and bool(failed or blocked or incomplete)
-        # 用户 2026-10-20 定：按正文判定验收——全部正文已生成、页面正文能正常显示即算通过；
-        # 媒体缺失、审核未核实等技术问题只在提示与运行记录里列出，不影响退出码。
-        body_ok, body_notes = (self._body_acceptance(nodes, failed, blocked, incomplete)
-                               if review and not cancelled and not self._budget_stop_reason else (False, []))
+            state.finished_ok() and any(o.get('kind') == 'render.html' for o in state.outputs)
+            for state in self._states.values() if state.stage == 'build')
+        partial = preview_available and bool(delivery.get('partial') or failed or blocked or incomplete)
+        body_ok = (review and not cancelled and not self._budget_stop_reason
+                   and self._body_acceptance(delivery))
         if self._budget_stop_reason:
             status, exit_code = "budget_stopped", EXIT_BUDGET
         elif cancelled:
@@ -935,9 +897,9 @@ class Runner:
             status, exit_code = "succeeded", EXIT_OK
         elif partial:
             status, exit_code = 'partial', EXIT_QUALITY
-        elif failed or (set(blocked) - quality_blocked) or incomplete:
+        elif failed or blocked or incomplete:
             status, exit_code = "failed", EXIT_USAGE
-        elif (not_accepted or quality_blocked) and review:
+        elif not_accepted and review:
             status, exit_code = "needs_review", EXIT_QUALITY
         else:
             status, exit_code = "succeeded", EXIT_OK
@@ -963,8 +925,7 @@ class Runner:
         elif cancelled:
             hint = f"运行已取消。用 `aifs resume --run {self.store.run_id}` 从已完成处继续。"
         elif body_ok:
-            hint = ('正文已全部生成，页面正文显示正常（按正文判定通过）。'
-                    + ('其余记录在案的技术问题：' + '；'.join(body_notes) if body_notes else ''))
+            hint = '正文已全部生成，章节页面通过浏览器检查。'
         elif partial:
             hint = '已生成可用部分的 HTML；缺失及自动处理未决对象保留在运行记录中，本次自动运行已结束。'
         elif failed:
@@ -973,6 +934,8 @@ class Runner:
             hint = f"有 {len(blocked)} 个节点因上游不满足被阻断（**没有**拿旧输出接着跑）。"
         elif incomplete:
             hint = f"有 {len(incomplete)} 个节点未开始：{incomplete[:3]}。"
+        elif self.graph.profile == 'smoke':
+            hint = '离线合成流程已完成；教材质量未核验。'
         elif review:
             hint = ('本轮实质审核仍有未解决或未核实问题；保留已有产物和问题记录。'
                     if not_accepted else '本轮实质审核已完成。')
@@ -990,7 +953,7 @@ class Runner:
             failure_stage=failure_stage, recovery_hint=hint,
             review_enabled=self._review_enabled,
             review_status=(('needs_review' if not_accepted or failed or blocked or incomplete else
-                            'passed' if any(n.stage in ('text_audit','audit','render')
+                            'passed' if any(n.stage in ('lesson', 'media', 'build')
                                 and nid in self._states for nid,n in nodes.items()) else 'not_run')
                            if review else 'not_run'),
             elapsed_seconds=self.services.wall_clock() - started,
@@ -999,6 +962,7 @@ class Runner:
                               scope_accepted=scope_accepted, failure_stage=failure_stage,
                               quality_overrides={},
                               preview_available=preview_available, partial=partial,
+                              review_status=result.review_status,
                               stop_reason=(self._budget_stop_reason or
                                            (NETWORK_PAUSE_REASON if network_paused
                                             else self.services.control.stop_reason)),

@@ -15,7 +15,7 @@ def bound_control(tmp_path, parallelism=4):
     return control
 
 
-def acquire(control, name, stage='figures', cancel=None):
+def acquire(control, name, stage='media', cancel=None):
     return control.acquire_call(ExecutionScope('media-concurrency', 'U', stage, name),
                                 fingerprint=name, cancel=cancel)
 

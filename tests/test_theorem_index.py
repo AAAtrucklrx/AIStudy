@@ -6,13 +6,13 @@ import pytest
 from aiforstudy.blocks.content.theorem_index import build_theorem_index, available_theorem_explanations, load_theorem_rows
 from aiforstudy.blocks.content.reader_document import project_reader, _anchor
 from aiforstudy.blocks.content.json_only import normalize_author_output
-from aiforstudy.blocks.content.review_outcome import content_identity
+from aiforstudy.blocks.content.review_outcome import content_identity, outcome
 from aiforstudy.blocks.media.media_requirements import content_hash
 from aiforstudy.core.review_mode import review_override
 from support.content_case import teaching_case
 
 
-def row(unit='A', cid='C-A', name='实虚部分别收敛判据', status='verified'):
+def row(unit='A', cid='C-A', name='实虚部分别收敛判据', status='pass'):
     _, source=teaching_case()
     source.update(unit_id=unit, unit={**source.get('unit',{}),'unit_id':unit})
     source['reference_catalog']={'schema_version':'FrozenReferenceCatalogV1','entries':[
@@ -79,33 +79,35 @@ def test_shared_explanation_id_cannot_mix_distinct_theorem_proofs(other_kind):
     assert not build_theorem_index([a])['by_unit']
 
 
-def save(run,r,audit_status='verified',audit_hash=None):
+def save(run,r,audit_status='pass',audit_hash=None):
     content=r['content'];unit=content['unit_id'];ch=content_hash(content)
     with review_override(True):
         identity=content_identity(content,r['reference_catalog'],policy_digest='test-policy')
-    lesson={'content':content,'content_hash':ch,'content_identity':identity}
-    audit={'content_hash':audit_hash or ch,'content_identity':deepcopy(identity),'review_outcome':{'status':audit_status}}
-    for kind,payload in [('lesson',lesson),('text_audit',audit)]:
-        p=run/'work/products'/kind/(unit+'.json');p.parent.mkdir(parents=True,exist_ok=True)
-        p.write_text(json.dumps({'payload':payload}))
+    audit = {'content_hash': audit_hash or ch, 'content_identity': deepcopy(identity),
+             'review_outcome': outcome(audit_status)}
+    lesson = {'content': content, 'content_hash': ch, 'content_identity': identity, 'review': audit}
+    path = product_path(run, 'lesson', unit)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({'payload': lesson}))
 
 
 def product_path(run,stage,unit='A'):
     return run/'work/products'/stage/(unit+'.json')
 
 
-@pytest.mark.parametrize('stage', ['lesson', 'text_audit'])
+@pytest.mark.parametrize('stage', ['lesson', 'review'])
 def test_changed_catalog_identity_cannot_certify_reusable_teaching(tmp_path,stage):
     save(tmp_path,row())
-    path=product_path(tmp_path,stage)
+    path = product_path(tmp_path, 'lesson')
     record=json.loads(path.read_text())
-    record['payload']['content_identity']['reference_catalog']['entries'][0]['markdown']='未绑定审核的另一条结论。'
+    payload = record['payload'] if stage == 'lesson' else record['payload']['review']
+    payload['content_identity']['reference_catalog']['entries'][0]['markdown']='未绑定审核的另一条结论。'
     path.write_text(json.dumps(record))
     with review_override(True):
         assert available_theorem_explanations(tmp_path,'B',unit_order=['A','B'])==[]
         rows=load_theorem_rows(tmp_path)
-    if stage=='text_audit':
-        assert len(rows)==1 and rows[0]['review_outcome']['status']=='unverified'
+    if stage=='review':
+        assert len(rows)==1 and rows[0]['review_outcome']['status']=='skipped'
     else:
         assert rows==[]
 
@@ -152,8 +154,7 @@ def test_current_head_and_immutable_revision_control_reuse(tmp_path,corruption):
         assert load_theorem_rows(tmp_path)==[]
 
 
-@pytest.mark.parametrize('relative', ['lesson/A.json', 'text_audit/A.json',
-                                     'content/A/current.json', 'figures/A.json', 'audit/A.json'])
+@pytest.mark.parametrize('relative', ['lesson/A.json', 'content/A/current.json'])
 def test_damaged_optional_reuse_input_does_not_interrupt_the_next_author(tmp_path,relative):
     save(tmp_path,row())
     path=tmp_path/'work/products'/relative;path.parent.mkdir(parents=True,exist_ok=True)
@@ -162,42 +163,13 @@ def test_damaged_optional_reuse_input_does_not_interrupt_the_next_author(tmp_pat
         assert available_theorem_explanations(tmp_path,'B',unit_order=['A','B'])==[]
 
 
-@pytest.mark.parametrize('stage', ['figures', 'audit'])
-@pytest.mark.parametrize('finding', ['current', 'stale', 'closed', 'other-rule'])
-def test_media_content_findings_override_text_approval_only_for_current_open_error(tmp_path,stage,finding):
-    from support.static_ticket_case import technical_ticket
-    a=row();save(tmp_path,a)
-    ticket=technical_ticket(unit_id='A',artifact_id='lesson:A',
-        artifact_hash='old-hash' if finding=='stale' else content_hash(a['content']),
-        problem='共轭变号的正文结论错误。',source='共轭变号的正文结论错误。',
-        owner='lesson',kind='text_content',allowed_paths=('/body_markdown',),
-        action='修正正文中的符号。',expected='正文与正确的共轭运算一致。',
-        rule='STATIC_LAYOUT' if finding=='other-rule' else 'POST_MEDIA_CONTENT').as_dict()
-    if finding=='closed':
-        ticket['status']='closed'
-    path=product_path(tmp_path,stage);path.parent.mkdir(parents=True,exist_ok=True)
-    path.write_text(json.dumps({'payload':{'tickets':[ticket]}}))
-    with review_override(True):
-        rows=load_theorem_rows(tmp_path)
-        available=available_theorem_explanations(tmp_path,'B',unit_order=['A','B'])
-    assert len(rows)==1
-    if finding=='current':
-        assert rows[0]['review_outcome']['status']=='known_error'
-        assert ticket['problem'] in rows[0]['review_outcome']['reasons']
-        assert rows[0]['review_outcome']['upstream'][0]['status']=='verified'
-        assert available==[]
-    else:
-        assert rows[0]['review_outcome']['status']=='verified'
-        assert len(available)==1
-
-
 def test_author_support_only_uses_completed_verified_earlier_units(tmp_path):
-    save(tmp_path,row('A','C-A'));save(tmp_path,row('B','C-B'),audit_status='known_error');save(tmp_path,row('D','C-D'))
+    save(tmp_path,row('A','C-A'));save(tmp_path,row('B','C-B'),audit_status='fail');save(tmp_path,row('D','C-D'))
     with review_override(True):
         entries=available_theorem_explanations(tmp_path,'C',unit_order=['A','B','C','D'])
     assert [(e['unit_id'],e['concept_id']) for e in entries]==[('A','C-A')]
     assert entries[0]['steps'][1]['markdown']=='完整第二步。'
-    assert entries[0]['review_outcome']['status']=='verified'
+    assert entries[0]['review_outcome']['status']=='pass'
 
 
 def test_stale_audit_and_unknown_reading_order_do_not_claim_completed_support(tmp_path):

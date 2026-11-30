@@ -1,20 +1,8 @@
-"""Historical lesson writer positives retired by Q10.
-
-Exact retired-case inventory and current equivalents: Q10-test-migration.md.
-Historical files remain readable; current production must never execute them.
-"""
+"""Transport and replay still require explicit credentials and recorded responses."""
 import pytest
-from legacy_graph_support import assert_read_only_run
-
-
-@pytest.mark.parametrize('version',['3.0','4.0'])
-def test_historical_lesson_writer_is_read_only_and_resume_writes_nothing(tmp_path,version):
-    assert_read_only_run(tmp_path,version,stage='lesson')
-
 import socket
 import urllib.request
-from aiforstudy.errors import BudgetExceeded, CapabilityError, ConfigError
-from aiforstudy.core.usage import UsageLedger
+from aiforstudy.errors import CapabilityError, ConfigError
 from aiforstudy.pipeline.execution_control import ExecutionControl, ExecutionPolicy
 from aiforstudy.providers.gateway import CallRequest, Gateway, replay_transport
 from aiforstudy.providers.transport import RealTransport

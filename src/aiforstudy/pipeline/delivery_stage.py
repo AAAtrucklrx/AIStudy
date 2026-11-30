@@ -1,25 +1,19 @@
-"""Package current graph output only after the complete receipt chain validates."""
-from __future__ import annotations
+"""Render chapter and book readers, then check and package the selected scope."""
 from pathlib import Path
+import re
+import shutil
+
+from ..blocks.content.review_outcome import aggregate_outcomes, outcome
 from ..contracts.artifact import ArtifactRef
 from ..contracts.enums import QualityState
-from ..contracts.stage import StageResult
-from ..errors import ContractError
-from ..core.jsonio import read_json_soft
-from ..core.digest import digest_file, digest_of
-from ..core.review_mode import unreviewed, review_enabled
 from ..contracts.review import REVIEW_PASSED
-from ..blocks.content.review_outcome import aggregate_outcomes, outcome
-from .services import StageContext, reraise_control_error
-from .stage_io import _store_root,_emit
-def _rendered_chapters(ctx: StageContext) -> tuple[Path, ...]:
-    root = _store_root(ctx) / "legacy" / "render"
-    selected = ctx.plan.resolved_scope or ()
-    catalog = read_json_soft(Path(ctx.context.parse) / "chapters.json") or {}
-    by_unit = {str(u.get("unit_id")): str(u.get("chapter") or "")
-               for u in catalog.get("lesson_units") or []}
-    names = list(dict.fromkeys(by_unit.get(unit, "") for unit in selected))
-    return tuple(root / name for name in names if name)
+from ..contracts.stage import StageResult
+from ..core.digest import digest_file, digest_of
+from ..core.jsonio import read_json, write_json_atomic
+from ..core.review_mode import review_enabled, unreviewed
+from ..errors import ContractError
+from .services import reraise_control_error
+from .stage_io import _emit, _store_root
 
 
 def reader_dependency_problems(export_dir):
@@ -49,173 +43,180 @@ def reader_dependency_problems(export_dir):
     return problems
 
 
-def validate_reader_delivery(ctx, *, chapter_key=None):
-    """Verify the actual immutable projection and exported bytes, not fake approvals."""
-    from ..blocks.render.diagnostics import _existing_snapshot, validate_snapshot_dependencies, processing_record
+def _render_reader_projection(ctx, *, key, units, chapter_units):
+    """Export one current reader scope; chapters and the book use identical code."""
+    ctx.services.cancel.checkpoint()
+    ctx.services.control.check()
+    from ..blocks.render.diagnostics import build_reader_snapshot, annotate_reader_check
+    from ..checks.offline import check_browser_execution
+    check_page=review_enabled()
+    run=_store_root(ctx).parent
+    snapshot=build_reader_snapshot(run,unit_ids=list(units),out_dir=_store_root(ctx)/'reader-snapshots'/key,
+        parse_root=Path(ctx.context.parse),require_complete_units=True)
+    source=Path(snapshot['output_dir'])
+    out=_store_root(ctx)/'legacy/render'/key
+    if out.is_symlink(): raise ContractError('reader output must not be symlink')
+    if out.exists(): shutil.rmtree(out)
+    shutil.copytree(source,out)
+    browser_report={'status':'not_run','ok':None,'detail':'未执行实质审核','review_enabled':False}
+    if check_page:
+        browser_report=check_browser_execution(out,node=shutil.which('node'),workspace_root=Path(ctx.workspace.root)).as_dict()
+        annotate_reader_check(out,browser_report)
+    write_json_atomic(out/'browser-report.json',browser_report)
+    from ..blocks.media.composition import reader_projection_binding, reader_projection_status
+    state,partial=reader_projection_status(snapshot,browser_report)
+    members={str(p.relative_to(out)):digest_file(p) for p in sorted(out.rglob('*')) if p.is_file()}
+    projection=digest_of({'snapshot_hash':snapshot['snapshot_hash'],'members':members})
+    return {'schema_version':'ReaderProjectionV1','chapter':key,'units':list(units),
+        'rendered_units':snapshot['rendered_units'],
+        'not_in_scope':[u for u in chapter_units if u not in units],
+        'pages':[name for name in members if name.endswith('.html')],'out_dir':str(out),
+        'reader_snapshot':snapshot,'reader_projection_hash':projection,'members':members,
+        'composition':reader_projection_binding(snapshot),
+        'review_outcome':state,'partial':partial,
+        'browser_report':browser_report,'report':{'problems':snapshot['problems']}}
+
+
+def validate_reader_delivery(ctx, projections):
+    """Confirm the assembled chapters cover the frozen scope and exported bytes."""
+    from ..blocks.media.composition import reader_projection_binding, reader_projection_status
+    from ..blocks.render.diagnostics import (_existing_snapshot, processing_record,
+        reader_check_html, validate_snapshot_dependencies)
     from ..blocks.render.snapshot_sources import validate_snapshot_sources
-    work=_store_root(ctx); run=work.parent
-    evidence={}
-    for chapter in _rendered_chapters(ctx):
-        if chapter_key is not None and chapter.name!=str(chapter_key): continue
-        row=(read_json_soft(work/'products/render'/(chapter.name+'.json')) or {}).get('payload') or {}
-        if row.get('schema_version')!='ReaderProjectionV1' or row.get('out_dir')!=str(chapter):
-            raise ContractError('缺当前 ReaderProjectionV1：'+chapter.name)
-        snapshot=row.get('reader_snapshot') or {}; source=Path(snapshot.get('output_dir') or '')
-        rendered=snapshot.get('rendered_units') or []
-        if (snapshot.get('render_mode')!='teaching' or snapshot.get('preview_only') is not False
-                or row.get('rendered_units')!=rendered or row.get('units')!=snapshot.get('units')
-                or len(rendered)!=len(set(rendered)) or not set(rendered)<=set(row.get('units') or [])):
-            raise ContractError('交付须使用教学快照；诊断快照不能充当教学产物')
-        if not source.resolve().is_relative_to((work/'reader-snapshots').resolve()):
-            raise ContractError('reader snapshot outside current run')
-        if _existing_snapshot(source,snapshot.get('snapshot_hash'))!=snapshot:
-            raise ContractError('reader snapshot report changed')
+
+    work = _store_root(ctx)
+    chapters = [row for row in projections if row['chapter'] != 'book']
+    selected = list(ctx.plan.resolved_scope)
+    requested = [unit for chapter in chapters for unit in chapter['units']]
+    if sorted(requested) != sorted(selected):
+        raise ContractError('交付章未逐项覆盖已固定范围')
+    state = read_json(work.parent / 'state.json')
+    evidence = {}
+    for row in projections:
+        exported = Path(row['out_dir'])
+        snapshot = row['reader_snapshot']
+        source = Path(snapshot['output_dir'])
+        if (snapshot.get('render_mode') != 'teaching' or snapshot.get('preview_only') is not False
+                or not source.resolve().is_relative_to((work / 'reader-snapshots').resolve())
+                or _existing_snapshot(source, snapshot['snapshot_hash']) != snapshot
+                or row['units'] != snapshot['units'] or row['rendered_units'] != snapshot['rendered_units']):
+            raise ContractError('交付快照缺失或与已渲染范围不一致')
+        expected_processing = {unit: digest_of(processing_record(state, unit))
+                               for unit in snapshot['units']}
+        if snapshot['processing_state_hashes'] != expected_processing:
+            raise ContractError('reader processing record changed')
         validate_snapshot_dependencies(snapshot)
-        state=read_json_soft(run/'state.json') or {}
-        if snapshot.get('processing_state_hashes')!={unit:digest_of(processing_record(state,unit)) for unit in snapshot['units']}:
-            raise ContractError('reader automatic processing record changed')
-        validate_snapshot_sources(snapshot, run, ctx.context.parse)
-        # 修改计划 F2：缺播放器依赖只记警告、不拒绝交付（不是正文显示问题；用户 2026-10-20 定：技术检查放宽）。
-        dependency_warnings=reader_dependency_problems(chapter)
-        actual={str(p.relative_to(chapter)):digest_file(p) for p in chapter.rglob('*') if p.is_file()}
-        if actual!=row.get('members') or digest_of({'snapshot_hash':snapshot['snapshot_hash'],'members':actual})!=row.get('reader_projection_hash'):
-            raise ContractError('reader export bytes changed: '+chapter.name)
-        from ..blocks.media.composition import validate_reader_export, reader_projection_status
-        # D8: only frozen hashes/member bytes, never independent layout replay.
-        validate_reader_export(snapshot,row.get('composition'),exported=chapter,
-            browser_report=row.get('browser_report') or {})
-        review,partial=reader_projection_status(snapshot,row.get('browser_report') or {})
-        if row.get('review_outcome')!=review or row.get('partial') is not partial:
-            raise ContractError('reader projection status differs from current evidence')
-        missing=[unit for unit in row['units'] if unit not in rendered]
-        if missing:
-            review=aggregate_outcomes([review,outcome('fail',['单元未渲染：'+', '.join(missing)])])
-        evidence[chapter.name]={'reader_projection_hash':row['reader_projection_hash'],
-            'snapshot_hash':snapshot['snapshot_hash'],'review_outcome':review,
-            'partial':bool(partial or missing),'units':rendered,
-            'requested_units':row['units'],'missing_units':missing,'coverage_complete':not missing,
-            'composition':row['composition'],'dependency_warnings':dependency_warnings}
-    if not evidence: raise ContractError('交付范围没有当前阅读器产物')
-    covered=[unit for row in evidence.values() for unit in row['units']]
-    expected=list(ctx.plan.resolved_scope or ())
-    if chapter_key is not None:
-        catalog=read_json_soft(Path(ctx.context.parse)/'chapters.json') or {}
-        members={str(unit['unit_id']) for unit in catalog.get('lesson_units',[]) if str(unit.get('chapter'))==str(chapter_key)}
-        expected=[unit for unit in expected if unit in members]
-    requested=[unit for row in evidence.values() for unit in row['requested_units']]
-    if (sorted(requested)!=sorted(expected) or len(covered)!=len(set(covered))
-            or not set(covered)<=set(expected)):
-        raise ContractError('reader delivery omits or duplicates selected units')
+        validate_snapshot_sources(snapshot, work.parent, ctx.context.parse)
+        members = {file.relative_to(exported).as_posix(): digest_file(file)
+                   for file in exported.rglob('*') if file.is_file()}
+        if (members != row['members'] or row['composition'] != reader_projection_binding(snapshot)
+                or row['reader_projection_hash'] != digest_of({'snapshot_hash': snapshot['snapshot_hash'],
+                                                             'members': members})):
+            raise ContractError('阅读器导出文件或绑定记录已变化')
+        for resource in snapshot['resources']:
+            name = resource['path']
+            if name == 'index.html' and review_enabled():
+                expected_html = reader_check_html((source / name).read_text(encoding='utf-8'),
+                                                  row['browser_report'])
+                if (exported / name).read_text(encoding='utf-8') != expected_html:
+                    raise ContractError('exported HTML differs from the snapshot')
+            elif members.get(name) != resource['sha256']:
+                raise ContractError('reader export resource differs from the snapshot: ' + name)
+        review, partial = reader_projection_status(snapshot, row['browser_report'])
+        if row['review_outcome'] != review or row['partial'] != partial:
+            raise ContractError('构建审核状态与当前证据不一致')
+        if row['chapter'] == 'book' and row['units'] != selected:
+            raise ContractError('整书入口未覆盖已固定范围')
+        missing = [unit for unit in row['units'] if unit not in row['rendered_units']]
+        evidence[row['chapter']] = {'units': row['rendered_units'], 'requested_units': row['units'],
+            'missing_units': missing, 'coverage_complete': not missing,
+            'composition': row['composition'], 'review_outcome': review}
     return evidence
 
 
-def _book_reader(ctx, chapters):
-    """The optional unified view cannot discard already delivered chapter pages."""
-    if len(chapters)<2:
-        return None, (), None
-    from .media_stages import _render_reader_projection
-    import shutil
-    work=_store_root(ctx)
-    receipt_path=work/'products/render/book.json'
-    out=work/'legacy/render/book'
-    def clear_export():
-        # Only the current run's replaceable export/receipt; immutable snapshots
-        # and all per-chapter pages remain untouched, even when rebuilding fails.
-        receipt_path.unlink(missing_ok=True)
-        if out.is_symlink() or out.is_file(): out.unlink()
-        elif out.exists(): shutil.rmtree(out)
-    try:
-        clear_export()
-        catalog_path=Path(ctx.context.parse)/'chapters.json'
-        catalog=read_json_soft(catalog_path) or {}
-        units=list(ctx.plan.resolved_scope or ())
-        known=[str(row['unit_id']) for row in catalog.get('lesson_units',[])]
-        if not units or set(units)-set(known):
-            raise ContractError('全书阅读入口须使用冻结且仍在目录中的完整选择范围')
-        row=_render_reader_projection(ctx,key='book',units=units,chapter_units=known)
-        row=dict(row,dependency_warnings=reader_dependency_problems(out))  # 修改计划 F2：只记警告
-        ref=_emit(ctx,name='render',kind='render.book',file_type='render.book',payload=row,
-            inputs={'reader_projection_hash':row['reader_projection_hash'],
-                    'chapters':digest_file(catalog_path)},path=receipt_path)
-        resources=tuple(ArtifactRef(book_id=ctx.context.book_id,
-            kind='render.html' if path.suffix=='.html' else 'render.resource',
-            logical_key='render:book/'+path.relative_to(out).as_posix(),path=path,
-            producer_stage=ctx.node.stage,producer_version='reader-projection-v1',
-            dependency_digest=row['reader_projection_hash']).with_content()
-            for path in sorted(out.rglob('*')) if path.is_file())
-        return row,(ref,*resources),None
-    except Exception as exc:
-        reraise_control_error(exc)
-        clear_export()
-        return None,(),f'{type(exc).__name__}: {exc}'
+def build_stage(ctx):
+    """Assemble and check the reader once all selected unit work has settled."""
+    work = _store_root(ctx)
+    catalog_path = Path(ctx.context.parse) / 'chapters.json'
+    catalog = read_json(catalog_path)
+    selected = ctx.plan.resolved_scope
+    by_chapter = {row['id']: [] for row in catalog.get('chapters', [])}
+    for row in catalog['lesson_units']:
+        by_chapter.setdefault(row['chapter'], []).append(str(row['unit_id']))
+    chosen = set(selected or ())
+    known = {unit for units in by_chapter.values() for unit in units}
+    if not chosen or chosen - known:
+        return StageResult.blocked('build', '交付须使用仍在当前目录中的固定单元范围')
 
+    chapters = {}
+    for key, units in by_chapter.items():
+        picked = [unit for unit in selected if unit in units]
+        if picked:
+            if not re.fullmatch(r'[A-Za-z0-9_-]+', key):
+                raise ContractError('交付章标识格式无效：' + key)
+            chapters[key] = _render_reader_projection(ctx, key=key, units=picked, chapter_units=units)
+    book_reader = None
+    book_error = None
+    book_export = work / 'legacy/render/book'
+    if len(chapters) > 1:
+        try:
+            book_reader = _render_reader_projection(ctx, key='book', units=list(selected),
+                                                    chapter_units=[unit for units in by_chapter.values() for unit in units])
+        except Exception as exc:
+            reraise_control_error(exc)
+            book_error = f'{type(exc).__name__}: {exc}'
+    if not book_reader and book_export.is_dir() and not book_export.is_symlink():
+        shutil.rmtree(book_export)
 
-def delivery_stage(ctx: StageContext) -> StageResult:
-    """`delivery`：把已渲染的章装成范围交付，并跑**离线验收**（§12 / A23 / A24）。
+    projections = [*chapters.values(), *([book_reader] if book_reader else [])]
+    validate_reader_delivery(ctx, projections)
+    findings = [{'code': 'book-reader', 'why': book_error}] if book_error else []
+    for row in projections:
+        findings.extend({'code': 'reader-partial', 'why': str(problem)}
+                        for problem in row['report']['problems'])
+        findings.extend({'code': 'reader-dependency', 'why': problem}
+                        for problem in reader_dependency_problems(row['out_dir']))
 
-    只构建与验收，**不切发布指针**（理由见本节开头第 3 条）。产物里记下待发布的
-    release 标识与验收结论，供最终切换阶段使用。
-    """
-    ctx.services.cancel.checkpoint()
-    chapters=_rendered_chapters(ctx)
-    if not chapters or any(not (chapter/'index.html').is_file() for chapter in chapters):
-        return StageResult.blocked(ctx.node.stage,'尚无实际生成的章节 HTML。')
-    book_reader,book_outputs,book_error=_book_reader(ctx,chapters)
-    render_dirs=(*chapters, *((Path(book_reader['out_dir']),) if book_reader else ()))
-    entrypoint=str((Path(book_reader['out_dir']) if book_reader else chapters[0])/'index.html')
-    book_fields={'entrypoint':entrypoint,'book_reader':book_reader,'book_reader_error':book_error}
-    book_findings=[{'code':'book-reader','why':book_error}] if book_error else []
-    if review_enabled():
-        # Rendering already ran the browser against these exported files. Carry
-        # that result, rather than re-running every old delivery gate or browser.
-        receipts={chapter.name:(read_json_soft(_store_root(ctx)/'products/render'/(chapter.name+'.json')) or {}).get('payload') or {}
-                  for chapter in chapters}
-        checks=[row.get('browser_report') or {'status':'not_run','ok':None,'detail':'缺页面实际检查结果'}
-                for row in receipts.values()]
-        reviews=[row.get('review_outcome') or outcome('skipped',['缺章节审核结果']) for row in receipts.values()]
-        if book_reader:
-            checks.append(book_reader['browser_report'])
-            reviews.append(book_reader['review_outcome'])
+    checks = [row['browser_report'] for row in projections] if review_enabled() else []
+    partial = bool(book_error or any(row['partial'] for row in projections))
+    review = unreviewed()
+    enabled = review_enabled()
+    if enabled:
+        reviews = [row['review_outcome'] for row in projections]
         if book_error:
-            checks.append({'status':'failed','ok':False,'detail':book_error})
-            reviews.append(outcome('fail',['全书阅读入口未生成：'+book_error]))
+            checks.append({'status': 'failed', 'ok': False, 'detail': book_error})
+            reviews.append(outcome('fail', ['全书阅读入口未生成：' + book_error]))
         for check in checks:
-            if check.get('status')!='accepted':
-                reviews.append(outcome('fail' if check.get('status')=='failed' else 'skipped',
-                    [check.get('detail') or '页面尚未核实']))
-        review=aggregate_outcomes(reviews)
-        tree=_store_root(ctx)/'legacy/render'
-        members={page.relative_to(tree).as_posix():digest_file(page)
-                 for chapter in render_dirs for page in sorted(chapter.rglob('*')) if page.is_file()}
-        partial=bool(book_error or (book_reader or {}).get('partial') or any(row.get('partial',False) for row in receipts.values()))
-        ref=_emit(ctx,name='delivery',kind='delivery.scope',file_type='delivery.scope',
-            payload={**book_fields,'scope_kind':str(ctx.node.scope_key),'chapters':[c.name for c in chapters],
-                'members':members,'stage_receipts':receipts,'preview_available':True,
-                'formally_published':False,'partial':partial,'review_enabled':True,
-                'review_status':'passed' if review['status'] in REVIEW_PASSED else 'needs_review',
-                'review_outcome':review,'offline_acceptance':{
-                    'passed':all(c.get('status')=='accepted' for c in checks),
-                    'blocked':any(c.get('status') in ('blocked','not_run') for c in checks),
-                    'checks':checks,'review_enabled':True}},
-            inputs={'chapters':[c.name for c in chapters],'member_digests':members},findings=book_findings)
-        return StageResult.ok(ctx.node.stage,outputs=(ref,*book_outputs),findings=tuple(book_findings),
-            quality_state=QualityState.ACCEPTED if review['status'] in REVIEW_PASSED else QualityState.NEEDS_REVIEW)
-    tree = _store_root(ctx)/'legacy/render'
-    members = {page.relative_to(tree).as_posix(): digest_file(page)
-               for chapter in render_dirs for page in sorted(chapter.rglob('*')) if page.is_file()}
-    ref = _emit(ctx, name='delivery', kind='delivery.scope', file_type='delivery.scope',
-        payload={**book_fields,'scope_kind': str(ctx.node.scope_key), 'chapters': [c.name for c in chapters],
-            'members': members, 'stage_receipts': {}, 'preview_available': True,
-            'formally_published': False, 'partial': bool(book_error or (book_reader or {}).get('partial')), 'review_enabled': False,
-            'review_status': 'not_run', 'review_outcome': unreviewed(),
-            'offline_acceptance': {'status': 'not_run', 'passed': None, 'blocked': False,
-                                   'checks': [], 'review_enabled': False}},
-        inputs={'chapters': [c.name for c in chapters], 'member_digests': members},findings=book_findings)
-    return StageResult.ok(ctx.node.stage, outputs=(ref,*book_outputs), findings=tuple(book_findings),quality_state=QualityState.NOT_CHECKED)
-
-
-def _kind_of(path: Path) -> str:
-    """按扩展名判资源种类。认不出的当 `data`（**不丢**，也不假装它是图）。"""
-    return {".svg": "svg", ".png": "png", ".jpg": "png", ".jpeg": "png", ".glb": "glb",
-            ".css": "css", ".js": "js", ".woff": "font", ".woff2": "font",
-            ".ttf": "font"}.get(path.suffix.lower(), "data")
+            if check['status'] != 'accepted':
+                status = 'fail' if check['status'] == 'failed' else 'skipped'
+                reviews.append(outcome(status, [check.get('detail') or '页面尚未核实']))
+        review = aggregate_outcomes(reviews)
+    accepted = enabled and not partial and review['status'] in REVIEW_PASSED
+    entry = book_reader or next(iter(chapters.values()))
+    tree = work / 'legacy/render'
+    members = {f"{row['chapter']}/{name}": sha for row in projections
+               for name, sha in row['members'].items()}
+    ref = _emit(ctx, name='build', kind='delivery.scope', file_type='delivery.scope',
+        payload={'entrypoint': str(Path(entry['out_dir']) / 'index.html'),
+                 'book_reader': book_reader, 'book_reader_error': book_error,
+                 'scope_kind': ctx.request.selectors.kind.value, 'chapters': list(chapters),
+                 'members': members, 'stage_receipts': chapters, 'preview_available': True,
+                 'formally_published': False, 'partial': partial, 'review_enabled': enabled,
+                 'review_status': ('passed' if accepted else 'needs_review') if enabled else 'not_run',
+                 'review_outcome': review,
+                 'offline_acceptance': {'status': ('accepted' if accepted else 'needs_review') if enabled else 'not_run',
+                    'passed': all(c['status'] == 'accepted' for c in checks) if enabled else None,
+                    'blocked': any(c['status'] in ('blocked', 'not_run') for c in checks),
+                    'checks': checks, 'review_enabled': enabled}},
+        inputs={'chapters': list(chapters), 'member_digests': members}, findings=findings)
+    outputs = tuple(ArtifactRef(book_id=ctx.context.book_id,
+        kind='render.html' if name.endswith('.html') else 'render.resource',
+        logical_key=f'build:{name}', path=tree / name, producer_stage='build',
+        producer_version='reader-projection-v1', dependency_digest=sha).with_content()
+        for name, sha in members.items())
+    files = dict.fromkeys((str(catalog_path), *(str(work.parent / name)
+        for row in projections for name in row['reader_snapshot']['source_hashes'])))
+    quality = QualityState.ACCEPTED if accepted else (
+        QualityState.NEEDS_REVIEW if enabled else QualityState.NOT_CHECKED)
+    return StageResult.ok('build', outputs=(ref, *outputs), findings=findings,
+                          quality_state=quality, input_files=tuple(files))
