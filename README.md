@@ -1,70 +1,82 @@
 # AIStudy
 
-把教材 PDF 转成带讲解、图片、动画、交互和可追溯来源的离线学习页面。Python CLI 与本地工作台共用同一引擎，前端使用原生 JS/CSS，无需打包器；Node 用于验收。
+把教材 PDF 转换成带讲解、配图、动画、交互练习和原文溯源的离线学习网页。CLI 和本地网页工作台共用一套引擎；前端是原生 JS/CSS，不需要打包；Node 仅用于前端与浏览器验收。
+
+## 工作流
 
 ```text
-PDF → MinerU → 目录与正文来源 → 全书概念索引
-    → 正文与媒体需求 → 正文审核/返修 → 媒体制作/成片审核
-    → 交互验证 → 阅读器 → 交付验收
+PDF → MinerU 解析 → 目录与原文来源 → 全书概念索引
+    → 正文与媒体需求 → 正文审核/返修 → 绘图/Manim 制作与审核
+    → 交互验证 → 阅读器打包 → 交付验收
 ```
 
-阶段与依赖以 [graph.py](src/aiforstudy/pipeline/graph.py) 为准。课程资料、视频解析和视频证据是可选功能。
+阶段定义见 [graph.py](src/aiforstudy/pipeline/graph.py)。课程资料库、视频解析和视频证据均为可选功能。
 
-## 启动与制作
+## 快速启动
 
-需要 Python 3.12；在项目根目录执行：
+需要 **Python 3.12**。在项目根目录运行：
 
 ```sh
 python3.12 -m venv .venv-linux
 ./.venv-linux/bin/python -m pip install -r requirements-python.txt
 ./.venv-linux/bin/python -m pip install --no-build-isolation -e .
-./aifs books --json
-./aifs ui --port 8765 --open
+
+./aifs books --json                 # 查看书架（干净目录为空）
+./aifs capabilities --json          # 检查本地依赖和渲染能力
+./aifs ui --port 8765 --open        # 启动本地工作台
 ```
 
-首次书籍列表为空。在 UI 选择 PDF，点击“导入并登记”，再以“全本 / 仅准备教材”取得目录，随后选择生成范围。源码不附教材、历史运行、账号、模型权重或原生环境。
-
-默认模型账户桥与本地 Qwen3-TTS 需要额外的 macOS 原生环境；新 PDF 解析需要 MinerU 凭据，媒体与浏览器验收也有独立依赖。UI 能启动不代表制作能力已就绪。先按 [首次运行说明](docs/workspace-first-run.md) 配置，再检查能力：
+**常用制作命令：**
 
 ```sh
-./aifs capabilities --json
+# 1. 在 UI 中导入 PDF 并登记，首次先选“全本 / 仅准备教材”解析目录
+# 2. 确认计划（只读，不花钱）
 ./aifs plan --book BOOK_ID --all --json
+# 3. 正式运行（会调用真实模型与渲染）
 ./aifs run --book BOOK_ID --all --profile release --prepare ensure --parallel 1 --delivery chapter-html --json
+# 4. 中断后续跑 / 单节预览
 ./aifs resume --run RUN_ID --json
 ./aifs preview --run RUN_ID --units UNIT_ID --json
 ```
 
-替换示例中的书籍、运行和单元 ID。`plan` 只读；`release` 可调用真实服务；`replay` 仅复用可验证缓存，缺项阻断；`smoke` 使用受控替身。后两者不代表正式交付。
+> 运行模式：`release` 走真实模型；`replay` 只复用本地有效缓存；`smoke` 仅用本地替身跑流程。  
+> 默认审核模式为 `balanced`（见 `config/review_mode.json`），执行与预算策略见 `config/execution.json`。
 
-默认审核模式为 `balanced`。生成完成、可预览、审核通过和 `release_ready` 是不同状态；退出码 0 不等于正式发布。返修耗尽后可以保留问题交付预览，不能把 `fail/unknown` 改成通过。内容标准见 [内容规范](AIforStudy-内容规范.md)，模型与执行策略分别以 `config/models.json`、`config/execution.json` 为准。
+## 代码地图
 
-## 开发入口
-
-| 要修改的内容 | 主要入口（未注明时相对 `src/aiforstudy/`） |
+| 想改什么 | 位置（未注明均在 `src/aiforstudy/` 下） |
 |---|---|
-| 命令、工作台 | `cli.py`、`ui/`、`resources/control-ui/` |
-| 阶段、调度、恢复与缓存 | `pipeline/`；工作区与来源身份在 `core/` |
-| 正文、审核、数学、媒体与交互 | `blocks/` 下对应模块 |
-| 学习阅读器 | 根目录 `blocks/render/`，以及 `src/aiforstudy/blocks/render/` |
-| 模型与外部服务 | `providers/`、根目录 `config/` |
-| 交付与书架 | `delivery/`、`shelf/`、`resources/shelf/` |
-| 兼容适配与原生 worker | 根目录 `blocks/`、`lib/`、`tools/`，仍有运行或测试消费者 |
+| CLI 与本地工作台 | `cli.py`、`ui/`、`resources/control-ui/` |
+| 流程编排、调度、缓存与恢复 | `pipeline/`、`core/` |
+| 正文生成、审核、数学、媒体与交互 | `blocks/` |
+| 离线学习阅读器 | 根目录 `blocks/render/` 与 `src/aiforstudy/blocks/render/` |
+| 模型与外部服务接入 | `providers/`、根目录 `config/` |
+| 交付打包与书架 | `delivery/`、`shelf/`、`resources/shelf/` |
+| 兼容适配与 Manim 渲染 worker | 根目录 `blocks/`、`lib/`、`tools/`（仍有调用，勿盲删） |
 
-从 [AGENTS.md](AGENTS.md) 读取协作约定和开发 prompt 格式，再按任务查专题：[工作区](docs/workspace-first-run.md)、[模型账户](docs/account-runtime.md)、[配音](docs/narration-providers.md)、[课程资料](docs/course-material-library.md)、[视频解析](docs/video-analysis.md)、[视频证据](docs/video-evidence.md)。
-
-## 验证
+## 常用测试
 
 ```sh
-# 内容与媒体协议回归
+# 内容与媒体核心回归（推荐每次改动先跑）
 ./.venv-linux/bin/python -m pytest tests/test_author_media_requirements.py tests/test_content_prompt_v4.py tests/test_media_plan_stage.py -q
-# Python 回归（conftest 提供进程内网络保护）
+
+# 全量 Python 回归
 ./.venv-linux/bin/python -m pytest -q
-# Node 测试：先 npm ci，并准备所需浏览器
-node --test tests/ui/*.test.cjs
-# 构建到工作区外
+
+# Node UI 测试（需先 npm ci）
+node --test tests/ui/teaching_projection.test.cjs tests/ui/reader_toc_hierarchy.test.cjs
+
+# 构建 wheel 到工作区外
 ./.venv-linux/bin/python setup.py build --build-base /tmp/aifs-build bdist_wheel -d /tmp/aifs-wheel
 ```
 
-按改动选相关测试；离线替身只能验证程序行为，不能证明真实模型教学质量。原生/浏览器用例可能缺依赖或夹具，须分别记录失败、跳过和未运行。`tools/verify_code_media_e2e.py` 的默认 drawing 夹具仍用已不支持的新生成 matplotlib，不能以其单测代替整链验收；`--live-media` 会调用真实模型。
+## 专题文档
 
-依赖安装与历史锁文件含义见首次运行说明。阅读器依赖 `examples/text-led-multiplication/multiplication.js`；第三方许可在 `THIRD_PARTY_NOTICES/`，均须随分发保留。
+- [AGENTS.md](AGENTS.md)：AI 协作规则与开发红线
+- [内容规范](AIforStudy-内容规范.md)：讲解、媒体、审核与返修标准
+- [环境与工作区](docs/workspace-first-run.md)：Python、Manim、Chromium、凭据和数据目录说明
+- [模型配置](docs/account-runtime.md)：DeepSeek API / 本地兼容服务 / macOS 账户桥
+- [配音配置](docs/narration-providers.md)：配音开关与各 TTS 后端配置
+- 可选扩展：[课程资料导入](docs/course-material-library.md) | [视频解析](docs/video-analysis.md) | [本地视频证据](docs/video-evidence.md)
+
+> 打包与分发须保留 `examples/text-led-multiplication/multiplication.js` 和 `THIRD_PARTY_NOTICES/`。

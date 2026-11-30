@@ -1,11 +1,39 @@
-# 模型账户配置
+# 模型配置
 
-`config/models.json` 默认使用 `deepseek-account`：作者与视觉角色为 Flash，正文审核为 Pro。具体模型、思考强度、输出额度和重试设置以配置为准。源码不含已鉴权账户；离线测试不能证明远端额度、可用性或真实制作已通过。
+模型与角色分配统一写在 [config/models.json](../config/models.json)（各角色可独立覆盖顶层配置）。缺凭据或服务不可达时会直接报错，不会自动切换模型或供应商。
 
-账户桥需要 macOS、用户安装的 DeepSeek Harness 和自行授权的账号。`account_home` 默认 `.secrets/deepseek-account`，`harness_app` 默认 `/Applications/DeepSeek Harness.app`，两者均可按角色覆盖。不会从 `~/.dsh`、继承的 `DSH_HOME` 或其他目录自动选择/复制登录态。缺少运行环境或鉴权会明确失败，不切换账户、供应商或返回模拟结果；SDK 升级后应重跑契约检查。
+## 1. DeepSeek API（当前默认）
 
-API 用户可选择 `provider: deepseek`，配置自己的 `base_url` 和 `api_key_ref: env:NAME`；可用 `secrets_file` 指定凭据文件。环境变量、角色覆盖与工作区路径规则见 [首次运行说明](workspace-first-run.md)。`AIFORSTUDY_MODEL_BASE_URL` 是 deepseek HTTP 的全局覆盖，诊断会标明来源；需要各工作区独立 URL 时不要设置它。历史 HTTP 配置样例保留在 `tests/fixtures/legacy-models-http.json`，不含密钥。
+适用于 Linux / macOS 通用环境：
 
-本地兼容服务须显式选择 `provider: local-compatible`、真实模型名和 `base_url`；匿名访问只允许 loopback。端点未启动会失败。
+```json
+{
+  "provider": "deepseek",
+  "base_url": "https://api.deepseek.com",
+  "api_key_ref": "env:DEEPSEEK_API_KEY",
+  "secrets_file": ".secrets/deepseek.env"
+}
+```
 
-凭据值不进入日志和缓存身份；工作区及配置引用摘要参与传输身份，阻止跨工作区误用缓存。实际调用记录供应商用量与终止状态。新构建需要自身的审核记录，不能沿用旧交付的通过结论。
+- 密钥优先读环境变量 `DEEPSEEK_API_KEY`，未设置时读工作区 `.secrets/deepseek.env`。
+- 如需全局覆盖接口地址，可设环境变量 `AIFORSTUDY_MODEL_BASE_URL`（仅作用于 `deepseek` 路由）。
+- 默认角色分工：正文审核 `text_judge` 使用 `deepseek-v4-pro`，其余生成与视觉审核角色使用 `deepseek-flash`。
+
+## 2. 本地兼容服务（`local-compatible`）
+
+对接本地 OpenAI 兼容接口时，在 `models.json` 顶层或指定角色里配置：
+- `"provider": "local-compatible"`
+- 显式填写 `"base_url"` 与真实 `"model"` 名称
+- 匿名无密钥访问仅允许本机回环地址（`127.0.0.1` / `localhost`）
+
+## 3. macOS 账户桥（`deepseek-account`）
+
+仅在装有 macOS `DeepSeek Harness.app` 的机器上可用：
+- `"provider": "deepseek-account"`
+- `"account_home"` 默认 `.secrets/deepseek-account`（不会自动读取 `~/.dsh`）
+- `"harness_app"` 默认 `/Applications/DeepSeek Harness.app`
+
+## 安全与缓存说明
+
+- 密钥值不会写入日志、缓存键或交付物。
+- 工作区路径和配置摘要参与缓存身份计算，不同工作区不会串用缓存。
