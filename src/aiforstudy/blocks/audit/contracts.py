@@ -1091,68 +1091,13 @@ class PatchOutcome:
 # --------------------------------------------------------------------------- #
 # 调度指令（纯数据）
 # --------------------------------------------------------------------------- #
-_DIRECTIVE_FIELDS = frozenset({"unit_id", "ticket_ids", "artifact_hashes", "owner",
-                               "reason", "kind", "verdict_content"})
-
-
-@dataclass(frozen=True)
-class RepairDirective:
-    """阶段交给协调器的**纯数据**请求（§4.2.1）。
-
-    它只说"哪些工单、针对哪几个哈希、期望谁去修、为什么"，
-    **不夹带可执行代码** —— 否则"阶段自己偷偷跑别的阶段"就从结构上又回来了。
-
-    `kind` 是 §T04 的最低字段之外的补充，而且是**必要**的：协调器要按类别分账
-    （内容批次 vs 证据修复），如果靠解析 `reason` 里的自由文本去猜，那"每个单元两批"
-    就会因为一句提示词写法变化而失效。`kind` 为空时协调器会拒绝该 directive，
-    而不是替它猜一个。
-    """
-    unit_id: str
-    ticket_ids: tuple[str, ...]
-    owner: str
-    reason: str = ""
-    artifact_hashes: dict[str, str] = field(default_factory=dict)
-    kind: str = ""
-    verdict_content: dict = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        _require_text(self.unit_id, "unit_id", where="RepairDirective")
-        _require(self.owner in OWNERS,
-                 f"RepairDirective.owner 必须是 {list(OWNERS)}，实际 {self.owner!r}")
-        _require(self.ticket_ids, "RepairDirective 必须指向至少一个工单")
-        _require_text(self.reason, "reason", where="RepairDirective")
-        if self.kind:
-            _require(self.kind in KINDS,
-                     f"RepairDirective.kind 必须是 {list(KINDS)} 之一，实际 {self.kind!r}")
-        object.__setattr__(self, "ticket_ids", tuple(self.ticket_ids))
-        object.__setattr__(self, "artifact_hashes", dict(self.artifact_hashes or {}))
-        _require(isinstance(self.verdict_content, dict), "RepairDirective.verdict_content 必须为对象")
-        object.__setattr__(self, "verdict_content", normalize_verdict_content(self.verdict_content))
-
-    def as_dict(self) -> dict:
-        return {"unit_id": self.unit_id, "ticket_ids": list(self.ticket_ids),
-                "owner": self.owner, "artifact_hashes": dict(self.artifact_hashes),
-                "reason": self.reason, "kind": self.kind, "verdict_content": self.verdict_content}
-
-    @classmethod
-    def from_dict(cls, data: dict) -> "RepairDirective":
-        _reject_unknown(data, _DIRECTIVE_FIELDS, "RepairDirective")
-        raw = data.get("ticket_ids")
-        ticket_ids = (raw,) if isinstance(raw, str) else tuple(raw or ())
-        return cls(unit_id=str(data.get("unit_id") or ""), ticket_ids=ticket_ids,
-                   owner=str(data.get("owner") or ""),
-                   artifact_hashes=dict(data.get("artifact_hashes") or {}),
-                   reason=str(data.get("reason") or ""), kind=str(data.get("kind") or ""),
-                   verdict_content=dict(data.get("verdict_content") or {}))
-
-
 __all__ = [
     "SCHEMA_VERSION", "KINDS", "OWNERS", "STATUSES", "SEVERITIES",
     "BLOCKING_SEVERITIES", "METHODS", "EVIDENCE_TYPES", "VERDICT_STATUSES",
     "VERIFIER_ROLES", "PATCH_OPS", "TICKET_NAMESPACE",
     "EvidenceSpan", "Criterion", "CriterionVerdict", "ArtifactRevision",
     "RevisionLedger", "RepairTicket", "PatchOperation", "PatchSet", "PatchOutcome",
-    "Rejection", "RepairDirective", "EvidenceResolution", "ClosureDecision",
+    "Rejection", "EvidenceResolution", "ClosureDecision",
     "RESOLUTION_STATUSES",
     "make_ticket_id", "target_location_key", "verdict_identity", "criteria_versions",
     "assert_criteria_unchanged", "validate_ticket", "legacy_finding_to_ticket",

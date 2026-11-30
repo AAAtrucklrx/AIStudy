@@ -10,30 +10,10 @@ from aiforstudy.core.review_mode import review_enabled
 from aiforstudy.pipeline.engine import build_engine
 from aiforstudy.pipeline.execution_control import ExecutionControl, ExecutionPolicy
 from aiforstudy.pipeline.graph import ExecutionGraph, Node
-from aiforstudy.pipeline.repair import RepairCoordinator, RepairDirective, RepairBatch, StopDecision, UnitRepairState
 from aiforstudy.pipeline.runner import Runner
 from aiforstudy.pipeline.services import Providers, StageRegistry
 from aiforstudy.pipeline.state import RunStore
 from support.runner_v5 import setup_book, _request, UNIT
-
-
-def test_new_policy_stops_after_two_repairs_and_keeps_old_six_round_policy(tmp_path):
-    coordinator = RepairCoordinator(ExecutionPolicy())
-    state = UnitRepairState(unit_id=UNIT)
-    directive = RepairDirective(unit_id=UNIT, ticket_ids=('open-issue',), owner='lesson',
-        kind='text_content', reason='答案错误', artifact_hashes={'lesson:'+UNIT:'sha256:'+'a'*64})
-    for count in (0, 1):
-        state.content_rounds_by_artifact['lesson:'+UNIT] = count
-        assert isinstance(coordinator.plan([directive], state), RepairBatch)
-    state.content_rounds_by_artifact['lesson:'+UNIT] = 2
-    stopped = coordinator.plan([directive], state)
-    assert isinstance(stopped, StopDecision) and stopped.stopped_by == 'content_rounds_exhausted'
-    assert stopped.unresolved == ('open-issue',)
-    old_policy = ExecutionPolicy(content_repair_rounds_per_object=6)
-    ExecutionControl(old_policy).bind(tmp_path/'execution.json', run_id='old')
-    restored = ExecutionControl(ExecutionPolicy(**old_policy.as_dict()))
-    restored.bind(tmp_path/'execution.json', run_id='old', require_existing=True)
-    assert isinstance(RepairCoordinator(restored.policy).plan([directive], state), RepairBatch)
 
 
 def _runner(tmp_path, audit_quality, enabled=True):

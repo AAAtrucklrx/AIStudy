@@ -8,20 +8,12 @@
    AST 白名单。这里用 14 个逃逸/危险写法逐条钉住；
 3. **承诺交互必须可验** —— 参数动一下，可观测量得跟着变。
 
-方案 §6/§9 的两件事：
-
-4. **有界返修**：轮次不可超，独立验收失败**消耗同一轮次池**（不许隐藏追加）；
-5. **交互消费最终教案版本**：教案改过而交互没重生成，页面会拿旧正文的交互去渲染，
-   而它看起来完全正常 —— 所以是硬断言。
 """
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
-from aiforstudy.blocks.audit.loop import (DEFAULT_MAX_REPAIR_ROUNDS,
-                                          DOWNSTREAM_ON_BODY_CHANGE, SEV_P0, SEV_P1, SEV_P2,
-                                          TICKET_WONTFIX, Finding, Ticket, run_bounded_loop)
 from aiforstudy.blocks.figures.request import (FigureLedger, FigureRequest, FigureResource,
                                                FigureResult, choose_backend, spec_digest)
 from aiforstudy.blocks.figures.safe_eval import (MAX_ABS_VALUE, compile_expression, evaluate,
@@ -201,94 +193,6 @@ def test_backend_is_chosen_only_from_what_is_actually_installed():
     assert choose_backend("画一个向量加法的几何图", ("vector",)) == "vector"
     assert choose_backend("画一个向量加法的几何图", ("plot",)) is None
     assert choose_backend("画函数的图像", ("plot", "vector")) == "plot"
-
-
-# ────────────────────────────────────────── 有界返修
-
-def finding(code, severity=SEV_P0, unit="CH01-S01") -> Finding:
-    return Finding(code=code, severity=severity, unit_key=unit, why=f"{code} 有问题")
-
-
-def test_loop_stops_at_the_bound_and_reports_needs_review():
-    """§6：达到返修上限仍未通过则 needs_review，**不发布**。"""
-    state = {"round": 0}
-
-    def repair(index, open_tickets):
-        state["round"] = index
-        return True                      # 每轮都"改了"，但问题没解决
-
-    outcome = run_bounded_loop(unit_key="CH01-S01", initial_findings=(finding("X"),),
-                               repair_fn=repair, verify_fn=lambda: (finding("X"),),
-                               max_rounds=2)
-    assert outcome.max_rounds_used == 2, "轮次不许超过上限"
-    assert outcome.quality_state.value == "needs_review"
-    assert outcome.execution_state.value == "succeeded"
-    assert outcome.can_freeze is False
-    assert outcome.blocking_open and len(outcome.blocking_open) == 1
-
-
-def test_loop_passes_when_the_finding_is_actually_gone():
-    state = {"fixed": False}
-
-    def repair(index, open_tickets):
-        state["fixed"] = True
-        return True
-
-    outcome = run_bounded_loop(unit_key="U", initial_findings=(finding("X"),),
-                               repair_fn=repair,
-                               verify_fn=lambda: () if state["fixed"] else (finding("X"),))
-    assert outcome.quality_state.value == "accepted"
-    assert outcome.can_freeze is True and outcome.frozen_report
-    assert outcome.max_rounds_used == 1
-
-
-def test_no_findings_means_no_repair_rounds_wasted():
-    """§6：审核是**有界循环**，但没发现问题就该直接过，不为"跑满"而返修。"""
-    outcome = run_bounded_loop(unit_key="U", initial_findings=(),
-                               repair_fn=lambda i, t: pytest.fail("不该返修"),
-                               verify_fn=lambda: ())
-    assert outcome.max_rounds_used == 0
-    assert outcome.quality_state.value == "accepted"
-    assert outcome.rounds[0].note == "发现阶段没有 P0/P1"
-
-
-def test_independent_acceptance_failure_consumes_the_same_round_pool():
-    """§6：**独立验收失败所引起的修订也消耗剩余轮次，不允许隐藏追加**。"""
-    outcome = run_bounded_loop(
-        unit_key="U", initial_findings=(finding("X"),),
-        repair_fn=lambda i, t: True, verify_fn=lambda: (),
-        accept_fn=lambda: (False, "独立验收：讲解深度不足"),
-        max_rounds=1)
-    assert outcome.quality_state.value == "needs_review"
-    assert outcome.max_rounds_used == 1, "独立验收不许另开一轮"
-    assert "不允许隐藏追加" in outcome.reason
-    assert "1/1" in outcome.reason
-
-
-def test_body_change_invalidates_downstream():
-    """§6：交互检查要求改正文 → 回到内容循环并**使下游失效**。"""
-    outcome = run_bounded_loop(unit_key="U", initial_findings=(finding("X"),),
-                               repair_fn=lambda i, t: True, verify_fn=lambda: ())
-    assert outcome.downstream_invalidated == DOWNSTREAM_ON_BODY_CHANGE
-    assert "lesson" in outcome.downstream_invalidated
-
-
-def test_wontfix_must_state_a_reason():
-    """§6：`wontfix` 与"忘了改"在数据上必须可区分。"""
-    with pytest.raises(ContractError, match="必须写理由"):
-        Ticket(finding=finding("X"), state=TICKET_WONTFIX, reason="")
-
-
-def test_a_no_op_round_stops_instead_of_burning_budget():
-    outcome = run_bounded_loop(unit_key="U", initial_findings=(finding("X"),),
-                               repair_fn=lambda i, t: False,
-                               verify_fn=lambda: (finding("X"),), max_rounds=2)
-    assert outcome.max_rounds_used == 1
-    assert "没有产生任何变化" in outcome.rounds[-1].note
-
-
-def test_default_repair_rounds_is_two():
-    assert DEFAULT_MAX_REPAIR_ROUNDS == 2
 
 
 # ────────────────────────────────────────── 交互

@@ -390,137 +390,37 @@ BALANCED_CRITERIA = (
 BALANCED_REVIEW_ID = 'CONTENT-SUBSTANTIVE'
 
 
-def _review_balanced(content, source_context, client, *, response_sink=None,
-                     exchange_sink=None, repair_context=None, correction_journal=None,
-                     author_media=None, available_theorem_names=None, available_theorem_explanations=None):
-    """One complete-unit review, with only the answer envelope corrected locally."""
-    from pathlib import Path
-    from ...core.jsonio import read_json
+def review_content(content, reader_document, source_context, items, math_report, client,
+                   *, response_sink=None, correction_journal=None, author_media=None,
+                   available_theorem_names=None, issues=(), shared_concept_corrections=()):
+    """Review the complete candidate once, with bounded JSON format corrections."""
+    from ...contracts.review import parse_review_result, review_result
+    from ...core.review_mode import review_enabled, unreviewed
     from .content_policy import load_content_policy
-    from .generation_corrections import LocalCorrectionRequired, run_local_generation
+    from ...pipeline.services import reraise_control_error
+    from .generation_corrections import run_local_generation
     from .prompt import build_content_messages
 
-    c, context = _row(content), _row(source_context)
-    policy = load_content_policy(context.get('learner_profile'))
-    criteria = [dict(criterion_id=key, version=1, rule_id=key,
-        subject_id='unit:'+context['unit_id'], expected=expected, required=True,
-        applicable=True) for key, expected in BALANCED_CRITERIA]
-    request = {'material_notes':{
-                   # 修改计划 B2：教材原文片段与卡片现值的区别写进审核材料本身。
-                   'source_excerpt':'教材原文，可能含 OCR 旧字，不是卡片现值；卡片以 concept_index 当前值为准。',
-                   'ticket_responses':'candidate_content.ticket_responses 是作者对上一轮工单的说明，须逐条回应。'},
-               'source_context':context, 'candidate_content':c, 'criteria':criteria,
-               'author_media':deepcopy(author_media),
-               'repair_context':deepcopy(repair_context or {})}
-    if available_theorem_names is not None:
-        request['available_theorem_names'] = deepcopy(available_theorem_names)
-    # Retain only for replay of requests frozen before names-only inputs.
-    if available_theorem_explanations is not None:
-        request['available_theorem_explanations'] = deepcopy(available_theorem_explanations)
-    messages = build_content_messages('reviewer', request, policy)
-    responses, exchanges, valid, warnings = [], [], [], []
-
-    def record(raw, *, fresh=True):
-        responses.append(deepcopy(raw))
-        exchange = {'schema_version':'ContentReviewExchangeV1',
-            'binding':{'content_hash':content_digest(c),
-                'source_context_hash':context.get('source_context_hash') or content_digest(context),
-                'policy_digest':policy.digest, 'batch_index':0},
-            'criteria':deepcopy(criteria), 'response':deepcopy(raw)}
-        exchanges.append(exchange)
-        if fresh and response_sink is not None:
-            response_sink(deepcopy(raw))
-        if fresh and exchange_sink is not None:
-            exchange_sink(deepcopy(exchange))
-
-    if correction_journal is not None and Path(correction_journal).is_file():
-        for attempt in read_json(correction_journal).get('attempts', []):
-            if 'response' in attempt:
-                record(attempt['response'], fresh=False)
-
-    def readable(row):
-        return (isinstance(row, dict) and isinstance(row.get('status'), str) and row['status'] in STATUSES
-                and isinstance(row.get('reason'), str) and bool(row['reason'].strip()))
-
-    # 修改计划 A6：第一份可读答复的判词是基准。格式纠正只补被指出的坏行；
-    # 改变已可读判词的状态或新增判词记为 format_correction_drift 留证，不生效。
-    baseline, drift = [], []
-
-    def validate(response):
-        errors = []
-        if isinstance(response, list) and response and all(readable(row) for row in response):
-            response = {'verdicts': response}      # 裸判词数组：本地包装，不调模型
-        if not isinstance(response, dict) or not isinstance(response.get('verdicts'), list):
-            errors.append({'path':'/verdicts', 'code':'review_format',
-                'fix':'返回 JSON 对象，其中 verdicts 为判词数组；不要改正文。',
-                'passing_criterion':'可读取的 verdicts 数组；无法判断用 unknown。'})
-        else:
-            rows = response['verdicts']
-            first = not baseline
-            pending = set(range(len(rows))) if first else {i for i, row in enumerate(baseline) if row is None}
-            if first:
-                baseline.extend([None] * len(rows))
-            for index, row in enumerate(rows):
-                if index in pending:
-                    if readable(row):
-                        baseline[index] = deepcopy(row)
-                    continue
-                if not readable(row):
-                    continue                        # 纠正时弄坏的已读判词不影响基准
-                if index >= len(baseline) or baseline[index] is False:
-                    drift.append({'index':index, 'kind':'added', 'after':deepcopy(row)})
-                elif row['status'] != baseline[index]['status']:
-                    drift.append({'index':index, 'kind':'status_changed',
-                                  'before':deepcopy(baseline[index]), 'after':deepcopy(row)})
-            for index in sorted(i for i in pending if baseline[i] is None and i >= len(rows)):
-                baseline[index] = False             # 纠正答复删去了原坏行：它本无可读判词，视为撤回
-            for index in sorted(i for i in pending if baseline[i] is None):
-                errors.append({'path':f'/verdicts/{index}', 'code':'review_format',
-                    'fix':'保留原有实质判断，填写 status 与 reason；无法判断用 unknown，不修改正文。',
-                    'passing_criterion':'status 为 pass/fail/unknown/not_applicable/not_run，reason 为非空文本。'})
-        if errors:
-            raise LocalCorrectionRequired('正文审核答复格式无法读取', errors=errors,
-                                          allowed_paths=['/verdicts'], kind='fields')
-        return response
-
-    failure = {}
-    try:
-        run_local_generation(messages, client, validate,
-            tag=f"content-review:{context['unit_id']}:0",
-            correction_tag=f"content-review-correction:{context['unit_id']}",
-            response_sink=record, correction_journal=correction_journal,
-            max_corrections=2, correction_guard=False)
-    except ContractError as exc:
-        # Only exhausted local syntax/answer corrections become an unverified
-        # review. Transport, journal and file failures retain their real errors.
-        if not isinstance(exc.__cause__, LocalCorrectionRequired):
-            raise
-        failure = {'kind':'protocol', 'reason':str(exc)}
-    # IDs and optional evidence are not admission rules; repeated rows collapse.
-    for row in baseline:
-        if row and row not in valid:
-            valid.append(row)
-    if drift:
-        warnings.append(f'格式纠正改变或新增了 {len(drift)} 条判词（格式纠正漂移），已留证但不生效。')
-    verdicts = valid or [{'status':'unknown', 'reason':'本次未获得可用的实质审核判词。'}]
-    failures = [row for row in verdicts if row['status'] == 'fail']
-    accepted = not failure and all(row['status'] in ('pass', 'not_applicable') for row in verdicts)
-    return ReviewReport({'schema_version':'ReviewReportV2', 'review_enabled':True,
-        'review_items':criteria, 'verdicts':verdicts, 'blocking_issues':failures,
-        'warnings':list(dict.fromkeys(warnings)), 'responses':responses, 'exchanges':exchanges,
-        'evidence_catalog':{}, 'review_failure':failure, 'format_correction_drift':drift,
-        'decision':'accepted' if accepted else 'needs_review'})
-
-
-def review_content(content, reader_document, source_context, items, math_report, client,
-                   *, response_sink=None, exchange_sink=None, repair_context=None,
-                   correction_journal=None, author_media=None, available_theorem_names=None,
-                   available_theorem_explanations=None):
-    from ...core.review_mode import review_enabled, unreviewed
     if not review_enabled():
         return ReviewReport(unreviewed())
-    return _review_balanced(content, source_context, client, response_sink=response_sink,
-        exchange_sink=exchange_sink, repair_context=repair_context,
-        correction_journal=correction_journal, author_media=author_media,
-        available_theorem_names=available_theorem_names,
-        available_theorem_explanations=available_theorem_explanations)
+    context = _row(source_context)
+    request = {
+        'source_context': context, 'candidate_content': _row(content),
+        'criteria': [{'criterion_id': key, 'expected': expected} for key, expected in BALANCED_CRITERIA],
+        'author_media': author_media, 'previous_issues': list(issues),
+        'available_theorem_names': available_theorem_names or [],
+        'shared_concept_corrections': list(shared_concept_corrections),
+    }
+    messages = build_content_messages('reviewer', request, load_content_policy(context.get('learner_profile')))
+    unit = context['unit_id']
+    retained = {}
+    try:
+        result = run_local_generation(messages, client, lambda raw: parse_review_result(raw, retained=retained),
+            tag=f'content-review:{unit}:0', correction_tag=f'content-review-correction:{unit}',
+            response_sink=response_sink, correction_journal=correction_journal, max_corrections=2, correction_guard=False)
+    except Exception as exc:
+        reraise_control_error(exc)
+        if not retained.get('blocking_issues'):
+            raise
+        result = review_result('fail', retained['blocking_issues'], warnings=retained.get('warnings', []))
+    return ReviewReport(result)

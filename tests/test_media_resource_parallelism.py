@@ -7,6 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from aiforstudy.contracts.review import review_result
+from aiforstudy.core.digest import digest_file
 from aiforstudy.core.review_mode import review_enabled, review_override
 from aiforstudy.errors import BudgetExceeded, Cancelled, ContractError
 from aiforstudy.pipeline.services import CancelToken
@@ -20,8 +22,9 @@ def stage_case(tmp_path, monkeypatch, ids, *, parallelism=3):
     plan = deepcopy(stages._load(context, 'media_plan'))
     plan['requests'] = [{**deepcopy(request), 'request_id': rid, 'request_key': rid} for rid in ids]
     monkeypatch.setattr(stages, '_load', lambda *_: plan)
+    monkeypatch.setattr(stages, 'plan_media_requirements', lambda *a, **k: plan)
     monkeypatch.setattr(stages, '_client', lambda *_, **__: SimpleNamespace(resource_id=''))
-    context.services.control.policy = SimpleNamespace(media_resource_parallelism=parallelism)
+    context.services.control.policy = SimpleNamespace(media_resource_parallelism=parallelism, content_repair_rounds_per_object=2)
     context.services.cancel = CancelToken()
     emits = []
     original_emit = stages._emit
@@ -35,10 +38,13 @@ def stage_case(tmp_path, monkeypatch, ids, *, parallelism=3):
 
 
 def resource_row(request, out_dir):
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / 'figure.png'
+    path.write_bytes(b'offline image fixture')
     return {'request_id': request['request_id'], 'kind': request['kind'],
             'request': deepcopy(request), 'state': 'fulfilled', 'source_dir': str(out_dir),
-            'resources': [{'kind': 'image', 'relative_path': 'figure.png', 'sha256': 'offline'}],
-            'validation': {'ok': True, 'decision': 'accepted', 'issues': [], 'verdicts': []}}
+            'resources': [{'kind': 'image', 'relative_path': path.name, 'sha256': digest_file(path)}],
+            'review_outcome': review_result('pass' if review_enabled() else 'skipped')}
 
 
 def manifest(stages, context):
@@ -191,12 +197,11 @@ def test_resource_error_keeps_other_resources_and_original_plan_order(tmp_path, 
     monkeypatch.setattr(code_execution, 'execute_code', execute)
     with review_override(True):
         result = stages.figures_stage(context)
-    # 用户 2026-10-20 定放宽：个别媒体失败只记为缺失，媒体阶段不再整体判阻塞。
-    assert result.execution_state.value == 'succeeded' and result.quality_state.value == 'needs_review'
-    assert [f['request_id'] for f in result.findings if f.get('code') == 'MEDIA_MISSING'] == ['B']
+    assert result.execution_state.value == 'failed' and result.quality_state.value == 'rejected'
+    assert any('offline renderer failed' in issue['message'] for issue in result.findings)
     rows = manifest(stages, context)['requests']
     assert [row['request_id'] for row in rows] == ['A', 'B', 'C']
-    assert [row['state'] for row in rows] == ['fulfilled', 'needs_review', 'fulfilled']
+    assert [row['state'] for row in rows] == ['fulfilled', 'failed', 'fulfilled']
     assert 'offline renderer failed' in rows[1]['reason']
     assert emits == [get_ident()]
 
@@ -222,35 +227,10 @@ def test_parallel_resources_retain_separate_three_attempt_budgets_on_resume(tmp_
     with review_override(True):
         initial = stages.figures_stage(context)
         resumed = stages.figures_stage(context)
-    assert initial.execution_state.value == resumed.execution_state.value == 'succeeded'  # 放宽：只记缺失
+    assert initial.execution_state.value == resumed.execution_state.value == 'failed'
     assert calls == Counter(A=3, B=3, C=3)
     for rid in calls:
         saved = json.loads((tmp_path / 'media' / 'U' / rid / 'result.json').read_text())
         assert saved['request_id'] == rid
         assert [attempt['index'] for attempt in saved['code_attempts']] == [1, 2, 3]
     assert all(len(row['code_attempts']) == 3 for row in manifest(stages, context)['requests'])
-
-
-def test_parallel_prose_findings_use_one_existing_lesson_repair_route(tmp_path, monkeypatch):
-    from aiforstudy.blocks.media import code_execution
-    stages, context, emits = stage_case(tmp_path, monkeypatch, ['A', 'B', 'C'])
-    barrier = Barrier(3, timeout=2)
-
-    def execute(request, *, out_dir, **kwargs):
-        barrier.wait()
-        row = resource_row(request, out_dir)
-        row['validation']['review_problems'] = [{'target_artifact_kind': 'content',
-            'status': 'fail', 'reason': '请补充正文条件：'+request['request_id']}]
-        return row
-
-    monkeypatch.setattr(code_execution, 'execute_code', execute)
-    with review_override(True):
-        result = stages.figures_stage(context)
-    assert result.execution_state.value == 'succeeded', result.error
-    assert len(result.repair_requests) == len(result.repair_routes) == 1
-    assert result.repair_requests[0].owner == 'lesson'
-    payload = manifest(stages, context)
-    assert len(payload['tickets']) == 1
-    assert payload['tickets'][0]['problem'] == '；'.join('请补充正文条件：'+rid for rid in ['A', 'B', 'C'])
-    assert all(row['review_outcome']['status'] == 'verified' for row in payload['requests'])
-    assert emits == [get_ident()]

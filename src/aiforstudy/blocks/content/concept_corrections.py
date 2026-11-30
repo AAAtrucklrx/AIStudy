@@ -153,9 +153,9 @@ def overlay_context(context, revisions):
     return result
 
 
-def publish_corrections(products, proposals, *, content, reviewed_context, report, tickets=()):
+def publish_corrections(products, proposals, *, content, reviewed_context, report):
     """Commit accepted review evidence with entry-local compare-and-swap."""
-    if not proposals or report.get('decision') != 'accepted':
+    if not proposals or report.get('status') not in ('pass', 'warn'):
         return [], []
     with _LOCK:
         revisions = load_corrections(products)
@@ -172,7 +172,7 @@ def publish_corrections(products, proposals, *, content, reviewed_context, repor
                 continue
             row = {**deepcopy(proposal), 'origin_unit':content['unit_id'],
                    'content_hash':content_digest(content), 'source_context_hash':reviewed_context['source_context_hash'],
-                   'review_report':deepcopy(report), 'repair_tickets':deepcopy(list(tickets))}
+                   'review_report':deepcopy(report)}
             row['reviewed_version'] = proposal['version']
             row['entry'] = deepcopy(entries.get(proposal['concept_id'],proposal['entry']))
             row['entry'][proposal['field']] = proposal['after']
@@ -195,7 +195,6 @@ def project_current_catalog(products, catalog, *, read=None):
 def catalog_review_outcome(content, catalog, audit, previous):
     """An old pass cannot certify a changed reference that the reader can open."""
     from .reader_document import project_reader
-    from .review_outcome import outcome
     reviewed = (audit.get('content_identity') or {}).get('reference_catalog') or {}
     old = {row.get('id'):row for row in reviewed.get('entries', []) if row.get('kind') == 'CONCEPT'}
     reader = project_reader(content, catalog).as_dict()
@@ -203,8 +202,8 @@ def catalog_review_outcome(content, catalog, audit, previous):
     changed_entries = [row for row in catalog.get('entries', []) if row.get('kind') == 'CONCEPT'
         and row['id'] in used and row != old.get(row['id'])]
     changed = [row['id'] for row in changed_entries]
-    if changed and previous.get('status') == 'verified':
-        return outcome('unverified', ['公共概念已修正，旧正文审核不证明新版引用已核实：'+', '.join(changed)], upstream=[previous])
+    if changed and previous.get('status') in ('pass', 'warn'):
+        return {**previous, 'status': 'skipped', 'issues': [{'message': '公共概念已修正，当前正文引用待核对：' + ', '.join(changed)}]}
     return deepcopy(previous)
 
 

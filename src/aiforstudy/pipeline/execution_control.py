@@ -93,9 +93,9 @@ class ExecutionPolicy:
                 or not 1 <= self.attempt_limits['transport'] <= 2):
             raise ConfigError('transport 必须为 1..2；内容返修按对象单独计数')
         if (type(self.content_repair_rounds_per_object) is not int
-                or self.content_repair_rounds_per_object not in (2, 6)
+                or self.content_repair_rounds_per_object < 0
                 or self.evidence_repairs_per_verdict != 1):
-            raise ConfigError('内容返修最多2轮（兼容旧运行6轮）；单判词证据修复最多1轮')
+            raise ConfigError('内容返修轮次必须为非负整数；单判词证据修复最多1轮')
         self.render={**DEFAULT_RENDER_LIMITS,**self.render}
 
     def as_dict(self):
@@ -132,9 +132,6 @@ def load_policy(workspace, profile, goal='deliver'):
     if profile not in profiles: raise ConfigError(f'执行配置缺档位 {profile!r}')
     values={key:value for key,value in cfg.items() if key in ExecutionPolicy.__dataclass_fields__}
     values.update(profiles[profile])
-    from ..core.review_mode import review_enabled
-    if review_enabled(workspace):
-        values['content_repair_rounds_per_object'] = 2
     return ExecutionPolicy(**values,policy_source=str(workspace.config/'execution.json'))
 
 

@@ -8,6 +8,7 @@ from ..errors import ContractError
 from ..core.jsonio import read_json_soft
 from ..core.digest import digest_file, digest_of
 from ..core.review_mode import unreviewed, review_enabled
+from ..contracts.review import REVIEW_PASSED
 from ..blocks.content.review_outcome import aggregate_outcomes, outcome
 from .services import StageContext, reraise_control_error
 from .stage_io import _store_root,_emit
@@ -88,7 +89,7 @@ def validate_reader_delivery(ctx, *, chapter_key=None):
             raise ContractError('reader projection status differs from current evidence')
         missing=[unit for unit in row['units'] if unit not in rendered]
         if missing:
-            review=aggregate_outcomes([review,outcome('missing',['单元未渲染：'+', '.join(missing)])])
+            review=aggregate_outcomes([review,outcome('fail',['单元未渲染：'+', '.join(missing)])])
         evidence[chapter.name]={'reader_projection_hash':row['reader_projection_hash'],
             'snapshot_hash':snapshot['snapshot_hash'],'review_outcome':review,
             'partial':bool(partial or missing),'units':rendered,
@@ -171,16 +172,16 @@ def delivery_stage(ctx: StageContext) -> StageResult:
                   for chapter in chapters}
         checks=[row.get('browser_report') or {'status':'not_run','ok':None,'detail':'缺页面实际检查结果'}
                 for row in receipts.values()]
-        reviews=[row.get('review_outcome') or outcome('unverified',['缺章节审核结果']) for row in receipts.values()]
+        reviews=[row.get('review_outcome') or outcome('skipped',['缺章节审核结果']) for row in receipts.values()]
         if book_reader:
             checks.append(book_reader['browser_report'])
             reviews.append(book_reader['review_outcome'])
         if book_error:
             checks.append({'status':'failed','ok':False,'detail':book_error})
-            reviews.append(outcome('missing',['全书阅读入口未生成：'+book_error]))
+            reviews.append(outcome('fail',['全书阅读入口未生成：'+book_error]))
         for check in checks:
             if check.get('status')!='accepted':
-                reviews.append(outcome('missing' if check.get('status')=='failed' else 'unverified',
+                reviews.append(outcome('fail' if check.get('status')=='failed' else 'skipped',
                     [check.get('detail') or '页面尚未核实']))
         review=aggregate_outcomes(reviews)
         tree=_store_root(ctx)/'legacy/render'
@@ -191,14 +192,14 @@ def delivery_stage(ctx: StageContext) -> StageResult:
             payload={**book_fields,'scope_kind':str(ctx.node.scope_key),'chapters':[c.name for c in chapters],
                 'members':members,'stage_receipts':receipts,'preview_available':True,
                 'formally_published':False,'partial':partial,'review_enabled':True,
-                'review_status':'passed' if review['status']=='verified' else 'needs_review',
+                'review_status':'passed' if review['status'] in REVIEW_PASSED else 'needs_review',
                 'review_outcome':review,'offline_acceptance':{
                     'passed':all(c.get('status')=='accepted' for c in checks),
                     'blocked':any(c.get('status') in ('blocked','not_run') for c in checks),
                     'checks':checks,'review_enabled':True}},
             inputs={'chapters':[c.name for c in chapters],'member_digests':members},findings=book_findings)
         return StageResult.ok(ctx.node.stage,outputs=(ref,*book_outputs),findings=tuple(book_findings),
-            quality_state=QualityState.ACCEPTED if review['status']=='verified' else QualityState.NEEDS_REVIEW)
+            quality_state=QualityState.ACCEPTED if review['status'] in REVIEW_PASSED else QualityState.NEEDS_REVIEW)
     tree = _store_root(ctx)/'legacy/render'
     members = {page.relative_to(tree).as_posix(): digest_file(page)
                for chapter in render_dirs for page in sorted(chapter.rglob('*')) if page.is_file()}

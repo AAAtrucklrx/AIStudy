@@ -13,21 +13,14 @@ from ...errors import ContractError, ConfigError
 from ..content.reader_document import project_reader
 from ..media.media_requirements import content_hash
 from .layout import layout_from_reader_media
+from ...contracts.review import REVIEW_PASSED, REVIEW_STATUSES
 from ..content.review_outcome import outcome, inherit_outcome, aggregate_outcomes, media_outcome
 
 
 def processing_record(state, unit):
     from .readiness import lesson_failure_records
-    repair=(state.get('repair_states') or {}).get(unit) or {}
-    record={key:deepcopy(value) for key,value in repair.items()
-            if key in {'content_rounds_used','content_rounds_by_artifact','content_attempts_by_artifact',
-                       'evidence_attempts_by_verdict','history','stopped_reason'}}
-    failures=lesson_failure_records(state,unit)
-    if failures:
-        # These causes are displayed in the page, so delivery/resume must also
-        # invalidate their old snapshot when the unit's actual cause changes.
-        record['lesson_failures']=failures
-    return record
+    failures = lesson_failure_records(state, unit)
+    return {'lesson_failures': failures} if failures else {}
 
 
 def _input(run: Path, relative: str, sources: dict, *, optional=False) -> dict:
@@ -291,9 +284,9 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
                 reason='媒体产物无法读取：'+str(exc)
                 problem={'unit_id':unit,'kind':stage,'reason':reason}
                 problems.append(problem);missing.append(deepcopy(problem))
-                media_input_outcomes.append(outcome('missing',[reason]))
+                media_input_outcomes.append(outcome('fail',[reason]))
                 return {}
-        content_state = outcome('missing', ['尚无当前正文'])
+        content_state = outcome('fail', ['尚无当前正文'])
         try:
             lesson=product('lesson'); content=lesson.get('content') or {}
             ch=content_hash(content)
@@ -311,13 +304,13 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
                     raise ContractError('正文审核记录对应旧版或未记录版本；当前正文尚未核实')
                 reviewed=audit.get('review_document') or {}
                 if not isinstance(reviewed,dict): raise ContractError('正文审核文档必须是对象')
-                content_state=deepcopy(audit.get('review_outcome') or outcome('unverified', ['尚无完整正文审核证据']))
-                if not isinstance(content_state,dict) or content_state.get('status') not in {'verified','unverified','known_error','missing'}:
+                content_state=deepcopy(audit.get('review_outcome') or outcome('skipped', ['尚无完整正文审核证据']))
+                if not isinstance(content_state,dict) or content_state.get('status') not in REVIEW_STATUSES:
                     raise ContractError('正文审核状态无效')
             except (ContractError,ConfigError,OSError,ValueError,TypeError,KeyError,AttributeError) as exc:
                 reason='正文审核证据不可用：'+str(exc)
                 problems.append({'unit_id':unit,'kind':'text_audit','reason':reason})
-                content_state=outcome('unverified',[reason])
+                content_state=outcome('skipped',[reason])
                 audit={};reviewed={}
             body = content.get('body_markdown')
             if not isinstance(body, str) or not body.strip():
@@ -337,7 +330,7 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
         except (ContractError,ConfigError,OSError,ValueError,TypeError,KeyError,AttributeError) as exc:
             problem={'unit_id':unit,'kind':'content','reason':str(exc)};problems.append(problem)
             missing.append(deepcopy(problem))
-            content_state=outcome('missing',[str(exc)],upstream=[content_state],attempts=content_state.get('attempts'))
+            content_state=outcome('fail',[str(exc)])
             outcomes.append(content_state)
             data['units'][unit]={'unit_id':unit,'title':unit,'body_markdown':'本单元无法生成诊断正文，请查看输入问题。',
                                 'review_outcome':content_state,'diagnostic_problems':[problem]}
@@ -352,11 +345,11 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
             # 不该记成"缺产物"，否则整章 partial=True、生产验收被否，
             # 而读者其实拿到的是"已渲染的正文 + 明确未核实"（正是 R9 要的）。
             # 只有"正文已过审却没有媒体计划"才算缺产物。
-            content_passed = content_state.get('status')=='verified'
+            content_passed = content_state.get('status') in REVIEW_PASSED
             if content_passed:
                 reason='媒体计划缺失或未绑定当前正文；相关媒体和交互不可用'
                 problem={'unit_id':unit,'kind':'media_plan','reason':reason}
-                problems.append(problem);missing.append(deepcopy(problem));unit_outcomes.append(outcome('missing',[reason]))
+                problems.append(problem);missing.append(deepcopy(problem));unit_outcomes.append(outcome('fail',[reason]))
             reqs={};manifest={}
         rows={r['request_id']:r for r in manifest.get('requests') or [] if isinstance(r,dict) and r.get('request_id')}
         for request in reqs.get('requests') or []:
@@ -376,21 +369,20 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
                     position='before' if p.get('position')=='before' else 'after')
             except (ContractError,KeyError,TypeError) as exc:
                 problem={'unit_id':unit,'request_id':rid,'kind':'placement','reason':str(exc)}
-                problems.append(problem);missing.append(deepcopy(problem));unit_outcomes.append(outcome('missing',[str(exc)]))
+                problems.append(problem);missing.append(deepcopy(problem));unit_outcomes.append(outcome('fail',[str(exc)]))
                 continue
-            own_media_review=(row.get('review_outcome') or media_outcome(row)) if review else media_outcome(row)
+            own_media_review=media_outcome(row)
             media_state=unreviewed() if not review else inherit_outcome(own_media_review,content_state)
             p['anchor_id']='media-'+digest_of({'request_id':rid,'placement':request['placement']})[7:27]
-            if review and media_state.get('status')=='verified':
-                from .readiness import MEDIA_VERIFIED_SCOPE
-                media_state={**media_state,'warnings':list(dict.fromkeys([*media_state.get('warnings',[]),MEDIA_VERIFIED_SCOPE]))}
             entry={'request_id':rid,'kind':request['kind'],'figure_id':None,'caption':request.get('caption',''),
                    'alt_text':request.get('alt_text',''),'placement':p,
                    'source_hash':digest_of({'manifest':sources.get(f'work/products/figures/{unit}.json'), 'request_id':rid}),
                    'review_outcome':media_state,
-                   'diagnostic_status':media_state['status'],'diagnostic_reason':'；'.join(media_state.get('reasons',[]))}
+                   'diagnostic_reason':'；'.join(issue['message'] for issue in media_state['issues'])}
+            if review and media_state['status'] == 'fail':
+                entry['diagnostic_status'] = '审核失败'
             resource_paths={}; invalid=[]
-            display_resources = [] if not review and media_state['status'] in {'known_error','missing'} else row.get('resources') or []
+            display_resources = [] if not review and own_media_review['status'] == 'fail' else row.get('resources') or []
             for resource in display_resources:
                 try:
                     path=_resource(run,row,resource,sources)
@@ -433,17 +425,17 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
             if not has_media or invalid:
                 reason='; '.join(invalid) or entry['diagnostic_reason'] or '没有可安全展示的媒体文件'
                 missing.append({'unit_id':unit,'request_id':rid,'reason':reason})
-                entry['review_outcome']=outcome('missing',[reason],upstream=[media_state])
+                entry['review_outcome']=outcome('fail',[reason])
                 entry['diagnostic_status']='missing'
             if invalid:
                 entry['diagnostic_reason'] += '；'+'; '.join(invalid)
-            if (review and media_state['status']!='verified') or invalid:
+            if (review and media_state['status'] not in REVIEW_PASSED) or invalid:
                 from .readiness import media_dimensions, media_doubt_tier
-                problems.append({'unit_id':unit,'request_id':rid,'state':entry['diagnostic_status'],'reason':entry['diagnostic_reason'],'resource_errors':invalid,
+                problems.append({'unit_id':unit,'request_id':rid,'state':entry.get('diagnostic_status', media_state['status']),'reason':entry['diagnostic_reason'],'resource_errors':invalid,
                                  'tier':media_doubt_tier(row),'dimensions':media_dimensions(row)})
             media.append(entry)
             unit_outcomes.append(entry['review_outcome'])
-            placements.append({'unit_id':unit,'request_id':rid,'kind':request['kind'],'placement':p,'state':entry['diagnostic_status'],
+            placements.append({'unit_id':unit,'request_id':rid,'kind':request['kind'],'placement':p,'state':entry.get('diagnostic_status', media_state['status']),
                                'resources':[{'kind':resource['kind'],'path':str(resource_paths[resource['relative_path']].relative_to(run)),
                                    'sha256':resource['sha256']} for resource in row.get('resources') or []
                                    if resource['relative_path'] in resource_paths]})
@@ -451,18 +443,14 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
         if any(d.get('handled_by')=='interaction' for d in reqs.get('decisions') or []):
             try:
                 interaction=product('interaction',True)
-                interaction_state=unreviewed()
-                if interaction_state['status'] in {'missing','known_error'}:
-                    raise ContractError('；'.join(interaction_state.get('reasons') or ['交互不可用']))
                 from ..interaction.placements import bind_interaction_placements
                 interaction_mounts=bind_interaction_placements(content,reqs,interaction,structural=True)
-                unit_outcomes.append(interaction_state)
                 for model in interaction.get('models') or []:
                     identity=unit+'.'+model['id']; data['models'][identity]={**model,'id':identity,'unit_id':unit}
             except (ImportError,ContractError,ConfigError,OSError,ValueError) as exc:
                 problems.append({'unit_id':unit,'kind':'interaction','reason':str(exc)})
                 missing.append({'unit_id':unit,'kind':'interaction','reason':str(exc)})
-                unit_outcomes.append(outcome('missing',[str(exc)]))
+                unit_outcomes.append(outcome('fail',[str(exc)]))
         layout=layout_from_reader_media(reader,media,interaction_mounts=interaction_mounts)
         presentation = None
         declarations = content.get('teaching_evidence') or []
@@ -478,7 +466,7 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
             except (ContractError,KeyError,TypeError,ValueError,AttributeError) as exc:
                 reason='教学展示声明无效：'+str(exc)
                 problems.append({'unit_id':unit,'kind':'teaching_presentation','reason':reason})
-                unit_outcomes.append(outcome('known_error',[reason]))
+                unit_outcomes.append(outcome('fail',[reason]))
         title = content.get('title') or unit
         data['units'][unit]={'unit_id':unit,'title':title,'reader_document':reader,'reader_layout':layout,
                             'reader_media':media,'teaching_presentation':presentation,'concepts':[],'figures':[],'crumb':'教学正文' if require_complete_units else '诊断预览',
@@ -509,7 +497,7 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
             missing.append(deepcopy(problem)); problems.append(problem)
             unit_row=data['units'][model['unit_id']]
             unit_row['diagnostic_problems'].append(problem)
-            runtime_outcome=outcome('missing',[reason])
+            runtime_outcome=outcome('fail',[reason])
             unit_row['review_outcome']=aggregate_outcomes([unit_row['review_outcome'],runtime_outcome])
             outcomes.append(runtime_outcome)
     from .readiness import reader_problem_summary
@@ -601,7 +589,7 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
         report={'schema_version':'DiagnosticPreviewV1','preview_only':not require_complete_units,
                 'production_accepted':data['production_accepted'],
                 'review_enabled':review_enabled(),
-                'review_status':('passed' if overall['status']=='verified' else 'needs_review') if review else 'not_run',
+                'review_status':('passed' if overall['status'] in REVIEW_PASSED else 'needs_review') if review else 'not_run',
                 'render_mode':render_mode,'rendered_units':rendered_units,
                 'source_run_id':state.get('run_id') or run.name,'source_hashes':sources,'units':list(unit_ids),
                 'snapshot_hash':identity,'dependencies':dependencies,'missing':missing,'problems':problems,

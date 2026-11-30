@@ -32,7 +32,6 @@ from aiforstudy.blocks.audit.contracts import (  # noqa: E402
     EvidenceSpan,
     PatchOperation,
     PatchSet,
-    RepairDirective,
     RepairTicket,
     RevisionLedger,
     assert_criteria_unchanged,
@@ -378,29 +377,6 @@ def test_patchset_only_allows_test_replace_insert_after():
         PatchOperation(op="replace", path="/x", start=3, end=3, text="")   # 空替换等于没改
 
 
-def test_repair_directive_is_data_only():
-    """§4.2.1：directive 指向工单与哈希，**不夹带可执行代码**。"""
-    directive = RepairDirective(unit_id="CH04-S01", ticket_ids=["t-1"], owner="lesson",
-                                artifact_hashes={"lesson:CH04-S01": "sha256:" + "a" * 64},
-                                reason="正文返修", kind="text_content")
-    payload = json.loads(json.dumps(directive.as_dict()))
-    assert set(payload) == {"unit_id", "ticket_ids", "owner", "artifact_hashes", "reason",
-                            "kind", "verdict_content"}
-    assert "code" not in json.dumps(payload)
-    assert payload["kind"] == "text_content", (
-        "返修类别必须显式携带：它决定这条工单算不算消耗内容批次，不许靠解析 reason 猜")
-    with pytest.raises(ContractError):
-        RepairDirective(unit_id="", ticket_ids=[], owner="lesson")
-    with pytest.raises(ContractError):
-        RepairDirective(unit_id="u", ticket_ids=["t"], owner="nobody")
-    with pytest.raises(ContractError):
-        RepairDirective(unit_id="u", ticket_ids=["t"], owner="lesson", reason="r",
-                        kind="乱写的类别")
-
-
-# --------------------------------------------------------------------------- #
-# 旧 Finding → 候选工单：只读适配，缺信息标 needs_evidence，不编造标准
-# --------------------------------------------------------------------------- #
 def test_legacy_finding_adapter_marks_needs_evidence_when_evidence_was_squeezed():
     """旧链路把教材依据挤成了 `required_condition`；适配时**不许**把它当成依据。
 

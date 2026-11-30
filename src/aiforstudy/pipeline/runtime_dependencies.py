@@ -13,7 +13,7 @@ TRANSPORT_COMPONENTS = ('providers/transport.py','providers/http_worker.py',
     'providers/dsh_account.py','providers/dsh_bridge.cjs')
 
 COMMON = ('contracts','core/digest.py','core/jsonio.py','core/document_fields.py','pipeline/services.py',
-          'core/prompt_assets.py','core/source.py','core/process_io.py','pipeline/execution_control.py',
+          'core/prompt_assets.py','core/review_mode.py','core/source.py','core/process_io.py','pipeline/execution_control.py',
           'pipeline/stage_io.py','pipeline/work_paths.py','pipeline/graph.py',
           'pipeline/gateway_client.py','providers/gateway.py','providers/llm.py','providers/review_failures.py',
           'providers/response.py','providers/response_evidence.py') + TRANSPORT_COMPONENTS
@@ -21,13 +21,11 @@ PREPARATION = ('vendor','pipeline/preparation.py','pipeline/preparation_checks.p
                'core/identity.py','core/source_materials.py','core/source_boundaries.py',
                'blocks/parse','blocks/concepts','providers/mineru.py','providers/http_exchange.py')
 MATH = ('blocks/math',)
-AUDIT = ('blocks/audit/__init__.py','blocks/audit/contracts.py','blocks/audit/evidence.py',
-         'blocks/audit/loop.py','pipeline/diagnostics.py','pipeline/repair.py')
 CONTENT = ('core/source_boundaries.py','core/video_evidence.py','core/course_library.py','blocks/content',
            'blocks/media/author_requirements.py','blocks/media/author_diagnostics.py','blocks/media/media_requirements.py',
-           'pipeline/content_stages.py','pipeline/content_revalidation.py','resources/teaching_profiles.json') + MATH + AUDIT
+           'pipeline/content_stages.py','resources/teaching_profiles.json') + MATH
 MEDIA = ('blocks/media','core/resource_files.py','pipeline/media_stages.py','pipeline/media.py','pipeline/resource_binding.py',
-         'pipeline/media_review_recovery.py','blocks/figures','blocks/visual','providers/capabilities.py','providers/runtime_paths.py') + MATH + AUDIT
+         'blocks/figures','blocks/visual','providers/capabilities.py','providers/runtime_paths.py') + MATH
 READER = ('blocks/render','core/source_materials.py','core/exam_analysis.py')
 LIBRARY_ADAPTER_COMPONENTS = ('blocks/figures/__init__.py','blocks/figures/library.py',
     'blocks/figures/spec.py','blocks/figures/spec_extra.py','blocks/figures/verify_svg.py','blocks/figures/backends')
@@ -71,7 +69,7 @@ STAGE_PACKAGE_PATHS['delivery'] = tuple(dict.fromkeys(
     STAGE_PACKAGE_PATHS['delivery'] + STAGE_PACKAGE_PATHS['render']))
 STAGE_ROLES = {
     'source_format':('lesson',),
-    'concepts':('concepts',),'lesson':('lesson',),
+    'concepts':('concepts',),'lesson':('lesson','text_judge'),
     'text_audit':('text_judge',),'media_plan':('figures','judge'),'figures':('figures','judge'),
     'audit':('judge',),'interaction':('interaction',),'toc':('toc_review',),'body':('source_repair',),
 }
@@ -113,7 +111,7 @@ CODE_WORKER_COMPONENTS = (
 STATIC_REVIEW_COMPONENTS = (
     'blocks/media/prompts/review-balanced.md','providers/runtime_paths.py',
     'core/prompt_assets.py','core/resource_files.py','blocks/media/svg_safety.py','blocks/render/display_policy.py',
-    'blocks/media/validation.py','blocks/media/display_probe.cjs','blocks/media/evidence_digest.py','blocks/media/review_policy.py',
+    'blocks/media/validation.py','contracts/review.py','blocks/media/display_probe.cjs','blocks/media/evidence_digest.py','blocks/media/review_policy.py',
     'blocks/media/media_manifest.py','blocks/media/media_requirements.py','blocks/media/criteria.py',
     'blocks/media/presentation_policy.py','blocks/content/reader_document.py','blocks/content/reader_fields.py',
 )

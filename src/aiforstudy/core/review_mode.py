@@ -41,4 +41,4 @@ def review_override(enabled: bool):
 
 
 def unreviewed():
-    return {'status': 'unverified', 'review_status': 'not_run', 'reasons': ['本阶段未执行实质审核。']}
+    return {'status': 'skipped', 'issues': [], 'warnings': [], 'rounds': 0}

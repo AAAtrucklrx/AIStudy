@@ -273,7 +273,7 @@ def test_production_adapter_preserves_v2_binding_renders_both_profiles_and_reuse
     assert calls==['draft','final'] and len(probes)==2
     # A physical resource ticket restores the frozen scene, never pays the
     # planner to rewrite a scene whose original semantic checks already passed.
-    from aiforstudy.pipeline.diagnostics import technical_ticket
+    from support.static_ticket_case import technical_ticket
     ticket=technical_ticket(unit_id='U',artifact_id='media:'+request['request_id'],
         artifact_hash=digest_of(row['visual_spec']),problem='video bytes corrupt',
         source=data['content']['body_markdown'],owner='visual_renderer',kind='visual_math',

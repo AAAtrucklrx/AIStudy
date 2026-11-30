@@ -132,7 +132,7 @@ def test_interrupted_pair_publication_can_retry_identical_unpublished_revision(t
         C._publish_revision(ctx,c,frozen,author_media=envelope(c)['media_requirements'],author_response_hash='raw')
     monkeypatch.setattr(C,'write_json_atomic',real)
     content,head,refs=C._publish_revision(ctx,c,frozen,author_media=envelope(c)['media_requirements'],author_response_hash='raw')
-    assert head['content_revision']==1 and C.load_author_media(ctx,content)['status']=='unverified'
+    assert head['content_revision']==1 and C.load_author_media(ctx,content)['status']=='skipped'
 
 
 def test_author_binding_code_change_invalidates_lesson_runtime(tmp_path,monkeypatch):

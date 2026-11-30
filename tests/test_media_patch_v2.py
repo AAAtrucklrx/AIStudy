@@ -4,7 +4,7 @@ import pytest
 from aiforstudy.errors import ContractError
 from aiforstudy.core.digest import digest_of
 from test_semantic_static_media import context_case,geom_spec,vector
-from aiforstudy.pipeline.diagnostics import technical_ticket
+from support.static_ticket_case import technical_ticket
 
 
 def inputs():

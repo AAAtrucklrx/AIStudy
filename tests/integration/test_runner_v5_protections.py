@@ -13,11 +13,11 @@ def test_current_runner_persists_every_actual_model_attempt_without_usage_ledger
     rows=json.loads((store.root/'execution.json').read_text())['attempts']
     assert len(rows)==len(transport.calls)
     assert all(r['scope']['run_id']==store.run_id and r['scope']['unit_id']==UNIT for r in rows)
-    assert {r['scope']['stage'] for r in rows}=={'lesson','text_audit'}
+    assert {r['scope']['stage'] for r in rows}=={'lesson'}
     assert all(r['attempt']==1 and r['state']=='response_received' for r in rows)
     assert not (store.root/'usage.jsonl').exists()
-    receipt=json.loads((store.work/f'products/text_audit/{UNIT}.json').read_text())['payload']['approval']
-    assert receipt['schema_version']=='ContentApprovalV2'
+    receipt=json.loads((store.work/f'products/text_audit/{UNIT}.json').read_text())['payload']['review_outcome']
+    assert receipt == {'status': 'pass', 'issues': [], 'warnings': [], 'rounds': 0}
 
 
 def test_current_runner_resume_reuses_unchanged_candidate_and_review(tmp_path):
@@ -32,32 +32,23 @@ def test_current_runner_resume_reuses_unchanged_candidate_and_review(tmp_path):
     assert (store.work/f'products/content/{UNIT}/current.json').read_bytes()==current
 
 
-@pytest.mark.parametrize('refuse',[False,True])
-def test_current_runner_repairs_original_ticket_with_persistent_object_rounds(tmp_path,refuse):
-    transport=TeachingTransport(reject_first=True,refuse_repair=refuse)
-    result,store,engine,transport=run_book(tmp_path,transport=transport)
-    audit=json.loads((store.work/f'products/text_audit/{UNIT}.json').read_text())['payload']
-    repairs=store.load_state()['repair_states'][UNIT]
-    assert transport.author_calls==1
-    assert 1<=transport.patch_calls<=2
-    assert repairs['content_rounds_by_artifact']['lesson:'+UNIT]==transport.patch_calls
-    if refuse:
-        assert not audit.get('approval')
-        assert result.status!='succeeded' or result.quality_counts.get('needs_review',0)>0
-        assert audit['tickets']
-    else:
-        assert result.status=='succeeded',result.recovery_hint
-        assert audit['approval']['schema_version']=='ContentApprovalV2'
-        assert audit['closed_ticket_ids']
+@pytest.mark.parametrize('refuse', [False, True])
+def test_current_runner_repairs_with_persistent_object_rounds(tmp_path, refuse):
+    transport = TeachingTransport(reject_first=True, refuse_repair=refuse)
+    result, store, _, transport = run_book(tmp_path, transport=transport)
+    audit = json.loads((store.work/f'products/text_audit/{UNIT}.json').read_text())['payload']['review_outcome']
+    assert transport.author_calls == 1
+    assert transport.content_repairs == audit['rounds'] == (2 if refuse else 1)
+    assert audit['status'] == ('fail' if refuse else 'pass')
+    assert (result.status != 'succeeded') if refuse else (result.status == 'succeeded')
 
 
 def test_current_runner_protocol_repair_does_not_reauthor(tmp_path):
     result,store,_,transport=run_book(tmp_path,transport=TeachingTransport(fail_protocol=True))
     assert result.status=='succeeded',result.recovery_hint
     assert transport.author_calls==1 and transport.patch_calls==0
-    audit=json.loads((store.work/f'products/text_audit/{UNIT}.json').read_text())['payload']
-    assert audit['approval']['schema_version']=='ContentApprovalV2'
-    assert audit['closed_ticket_ids']
+    audit=json.loads((store.work/f'products/text_audit/{UNIT}.json').read_text())['payload']['review_outcome']
+    assert audit['status']=='pass' and audit['rounds']==0
 
 
 def test_current_runner_cancelled_run_cannot_call_author(tmp_path):
@@ -66,21 +57,6 @@ def test_current_runner_cancelled_run_cannot_call_author(tmp_path):
     result,store=execute(engine)
     assert result.status=='cancelled'
     assert transport.calls==[]
-
-
-@pytest.mark.parametrize('case',['missing','duplicate','orphan'])
-def test_runner_requires_an_exact_unique_route_for_each_repair_ticket(case):
-    from types import SimpleNamespace
-    from aiforstudy.blocks.audit.contracts import RepairDirective
-    from aiforstudy.contracts.stage import StageResult
-    from aiforstudy.pipeline.runner import Runner
-    runner=object.__new__(Runner);runner.graph=SimpleNamespace(graph_version='7.0');runner._repair_routes={}
-    node=SimpleNamespace(stage='text_audit')
-    route={'schema_version':'RepairRouteV1','ticket_id':'T','origin_stage':'text_audit','target_artifact_kind':'content','target_artifact_id':'lesson:U'}
-    directive=RepairDirective(ticket_ids=('T',),owner='lesson',unit_id='U',reason='正文条件返修',kind='text_content',artifact_hashes={'lesson:U':'sha256:'+'a'*64})
-    with pytest.raises(ContractError,match='RepairRouteV1|repair_routes'):
-        result=StageResult.ok('text_audit',repair_requests=() if case=='orphan' else (directive,),repair_routes=() if case=='missing' else ((route,route) if case=='duplicate' else (route,)))
-        runner._handle_repair_requests(node,result,{})
 
 
 def test_resume_refuses_silent_attempt_policy_increase(tmp_path):

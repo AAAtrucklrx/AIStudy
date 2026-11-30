@@ -1,50 +1,26 @@
 """Content identity, review evidence and displayability are separate contracts."""
-from copy import deepcopy
-
+from ...contracts.review import REVIEW_STATUSES, review_result
 from ...core.digest import digest_of
 from ...errors import ContractError
 from .content_contracts import as_dict, content_digest, parse_content
 from .reader_document import project_reader
 
-STATUSES = frozenset({'verified', 'unverified', 'known_error', 'missing'})
-
-
-def outcome(status, reasons=(), *, upstream=(), warnings=(), attempts=None):
-    if status not in STATUSES:
-        raise ContractError('unknown review outcome: '+str(status))
-    result = {'status': status, 'reasons': list(dict.fromkeys(str(r) for r in reasons if r)),
-              'upstream': deepcopy(list(upstream)), 'warnings': deepcopy(list(warnings))}
-    if attempts is not None:
-        result['attempts'] = deepcopy(attempts)
-    return result
-
-
-def inherit_outcome(own, upstream):
-    """A downstream pass cannot certify an upstream candidate."""
-    parent = deepcopy(upstream or outcome('unverified', ['上游核实状态缺失']))
-    own = deepcopy(own)
-    if parent.get('status') != 'verified' and own['status'] == 'verified':
-        own['status'] = 'unverified'
-        own.setdefault('reasons', []).append('依赖内容尚未核实')
-    own.setdefault('upstream', []).append(parent)
-    return own
+def outcome(status, reasons=()):
+    return review_result(status, [{'message': reason} for reason in reasons if reason])
 
 
 def aggregate_outcomes(rows):
     rows = list(rows)
-    if not rows:
-        return outcome('unverified', ['没有可核实对象'])
-    from ...core.review_mode import review_enabled
-    if review_enabled():
-        # Limited review keeps existing work visible even when it has errors.
-        # Reserve missing for absent work, not a negative review of real bytes.
-        status = ('missing' if any(r.get('status') == 'missing' for r in rows)
-                  else 'known_error' if any(r.get('status') == 'known_error' for r in rows)
-                  else 'unverified' if any(r.get('status') != 'verified' for r in rows) else 'verified')
-    else:
-        status = ('missing' if any(r.get('status') in {'known_error', 'missing'} for r in rows)
-                  else 'unverified' if any(r.get('status') != 'verified' for r in rows) else 'verified')
-    return outcome(status, [reason for row in rows for reason in row.get('reasons', [])], upstream=rows)
+    statuses = {row.get('status') for row in rows}
+    status = next((value for value in ('fail', 'skipped', 'warn', 'pass') if value in statuses), 'skipped')
+    return review_result(status,
+        [issue for row in rows for issue in row.get('issues', [])],
+        warnings=[warning for row in rows for warning in row.get('warnings', [])],
+        rounds=max((row.get('rounds', 0) for row in rows), default=0))
+
+
+def inherit_outcome(own, upstream):
+    return aggregate_outcomes([own, upstream])
 
 
 def content_identity(content, reference_catalog, *, policy_digest):
@@ -89,28 +65,9 @@ def verify_content_audit(content, audit):
 
 
 def media_outcome(row):
-    """Only bound definite findings establish an error; absent evidence stays unknown."""
-    explicit = row.get('review_outcome') or {}
-    if explicit.get('status') in {'known_error', 'missing'}:
-        return deepcopy(explicit)
-    report = row.get('validation') or {}
-    issues = report.get('issues') or []
-    reasons = [i.get('message', '') for i in issues] or [row.get('reason', '')]
-    codes = {i.get('code') for i in issues}
-    if not row.get('resources') or codes & {'MEDIA_RESOURCE_INVALID', 'RESOURCE_INVALID', 'MEDIA_DECODE'}:
-        return outcome('missing', reasons or ['缺可展示资源'])
-    protocol_bad = any(str(code).startswith('MEDIA_REVIEW_') for code in codes)
-    definite = (codes & {'MEDIA_FUNCTIONAL', 'MEDIA_LABEL_CLIPPED'} or
-                (not protocol_bad and any(v.get('status') == 'fail' for v in report.get('verdicts', []))))
-    product=row.get('static_product') or {}
-    definite=definite or (product.get('technical_report') or {}).get('mathematical_status')=='fail' or any(
-        relation.get('status')=='fail' for relation in product.get('relations',[]))
-    if protocol_bad and report.get('review_items'):
-        from ..media.validation import actionable_media_failures, result_digest
-        if report.get('result_hash')==result_digest(row):
-            definite=definite or bool(actionable_media_failures(report,items=report['review_items']))
-    if definite:
-        return outcome('known_error', reasons)
-    if report.get('ok') is True and report.get('decision') == 'accepted' and not issues:
-        return outcome('verified', warnings=report.get('warnings', []))
-    return outcome('unverified', reasons or ['审核尚未核实'], warnings=report.get('warnings', []))
+    summary = row.get('review_outcome') or {}
+    if summary.get('status') in REVIEW_STATUSES:
+        return summary
+    if not row.get('resources'):
+        return outcome('fail', [row.get('reason') or '缺可展示资源'])
+    return outcome('skipped', ['尚无当前画面审核结果'])

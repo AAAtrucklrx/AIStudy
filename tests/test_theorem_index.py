@@ -165,7 +165,7 @@ def test_damaged_optional_reuse_input_does_not_interrupt_the_next_author(tmp_pat
 @pytest.mark.parametrize('stage', ['figures', 'audit'])
 @pytest.mark.parametrize('finding', ['current', 'stale', 'closed', 'other-rule'])
 def test_media_content_findings_override_text_approval_only_for_current_open_error(tmp_path,stage,finding):
-    from aiforstudy.pipeline.diagnostics import technical_ticket
+    from support.static_ticket_case import technical_ticket
     a=row();save(tmp_path,a)
     ticket=technical_ticket(unit_id='A',artifact_id='lesson:A',
         artifact_hash='old-hash' if finding=='stale' else content_hash(a['content']),

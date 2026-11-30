@@ -13,11 +13,12 @@ from pathlib import Path
 import re
 import subprocess
 
+from ...contracts.review import REVIEW_PASSED, parse_review_result, review_result
 from ...core.digest import digest_file, digest_of, digest_text
 from ...core.review_mode import unreviewed, review_enabled
 from ...errors import CapabilityError, ContractError
 from .svg_safety import safe_svg as _safe_svg
-from ...core.resource_files import verified_resource_file as _safe_file
+from ...core.resource_files import relocated_source_dir, verified_resource_file as _safe_file
 from .evidence_digest import manifest_digest
 from .media_requirements import validate_criteria
 from .review_policy import (DEFAULT_DISPLAY_PROFILES, code_review_criteria,
@@ -102,16 +103,17 @@ def _code_math_report(result,*,accepted,input_ok,verdicts):
 
 def media_review_identity(request, result):
     """Bind every receipt and correction journal to the current host authority."""
+    from ...core.prompt_assets import compose_prompt_assets
     from ...core.review_mode import review_enabled
-    return digest_of({'schema_version': 'MediaReviewIdentityV2',
+    return digest_of({'schema_version': 'MediaReviewIdentityV3',
         'request_hash': digest_of(request), 'math_context_digest': result.get('math_context_digest'),
         'approved_reader_document_hash': result.get('approved_reader_document_hash'),
         'generation_identity': result.get('code_generation_identity'),
         'review_dependency_hash': result.get('review_dependency_hash'),
         'review_enabled': review_enabled(), 'resources': result.get('resources') or [],
         'render_profile': result.get('render_profile'), 'spec_hash': result.get('spec_hash'),
-        'repair_tickets': result.get('repair_tickets') or [],
         'policy': media_review_policy(request['kind']),
+        'review_prompt': digest_text(compose_prompt_assets('media/review-balanced.md').text),
         'display_profiles': list(DEFAULT_DISPLAY_PROFILES)},check=False)
 
 
@@ -214,24 +216,6 @@ def _replay_report_verdicts(report, items, *, require_groups=False):
     return checked
 
 
-def actionable_media_failures(report, *, items, include_needs_review=False):
-    if review_enabled():
-        # Rule 2026-10-16: a needs_review verdict is repairable only when the
-        # reviewer gave a concrete fix in `action`; pure uncertainty stays recorded.
-        def repairable(row):
-            if row.get('status') == 'fail':
-                return True
-            return (include_needs_review and row.get('status') == 'needs_review'
-                    and isinstance(row.get('action'), str) and row['action'].strip() != '')
-        return [deepcopy(row) for row in report.get('verdicts', [])
-                if isinstance(row, dict) and repairable(row)
-                and _verdict_reason(row) and row.get('target_artifact_kind') != 'content']
-    return []
-
-
-
-
-
 def display_runtime(workspace_root=None):
     """Only declared workspace dependencies, PATH or explicit environment overrides."""
     from ...checks.offline import _browser_executable, _browser_node
@@ -292,56 +276,6 @@ def capture_preflight(out_dir, *, workspace_root=None):
     from .review_policy import DEFAULT_DISPLAY_PROFILES
     return capture_display(sample,profiles=list(DEFAULT_DISPLAY_PROFILES)[:1],out_dir=out_dir/'display',
                            workspace_root=workspace_root)
-
-
-def _verdict_reason(row):
-    return next((row[key] for key in ('reason', 'why', 'problem')
-                 if isinstance(row.get(key), str) and row[key].strip()), '')
-
-
-def _substantive_verdicts(response):
-    """Read semantic conclusions without binding their wording to host IDs."""
-    from ..content.generation_corrections import LocalCorrectionRequired
-    rows = response.get('verdicts') if isinstance(response, dict) else None
-    problems = response.get('problems', []) if isinstance(response, dict) else []
-    problem_rows = [p for p in problems if isinstance(p, dict) and _verdict_reason(p)] if isinstance(problems, list) else []
-    usable = [r for r in rows if isinstance(r, dict) and r.get('status') in
-              ('pass', 'fail', 'needs_review', 'unknown')] if isinstance(rows, list) else []
-    if not usable and not problem_rows:
-        raise LocalCorrectionRequired('审核答复缺可理解的实质结论', kind='schema', allowed_paths=['/'],
-            errors=[{'path': '/verdicts', 'code': 'review_response',
-                     'fix': '返回 verdicts 数组，每项写 status=pass/fail/needs_review 和 reason；'
-                            '明确问题写出画面位置、原因和修改要求，不改判词为通过。'}])
-    # A discovered prose error belongs to the lesson repair route. It cannot
-    # turn an otherwise correct image into a known visual error.
-    media_rows = [r for r in usable if r.get('target_artifact_kind') != 'content']
-    media_problems = [p for p in problems if isinstance(p, dict) and
-                      p.get('target_artifact_kind') != 'content'] if isinstance(problems, list) else []
-    issues = []
-    for row in media_rows:
-        if row['status'] != 'pass':
-            reason = _verdict_reason(row)
-            issues.append({'code': 'MEDIA_CRITERION_UNRESOLVED', 'stage': 'figures',
-                           'owner': 'visual_planner', 'message': reason or '审核未说明可理解的具体问题。'})
-    # Preserve partial responses and expose their uncertainty, never discard a
-    # concrete failure because another row has an unfamiliar shape.
-    if isinstance(rows, list) and len(usable) != len(rows):
-        issues.append({'code': 'MEDIA_REVIEW_UNKNOWN', 'message': '部分审核答复无法理解，原判词已保留。'})
-    for problem in media_problems:
-        if problem.get('status') != 'pass':
-            issues.append({'code': 'MEDIA_CRITERION_UNRESOLVED',
-                           'message': _verdict_reason(problem) or '审核提出待处理问题。'})
-    if not media_rows and not media_problems:
-        issues.append({'code': 'MEDIA_REVIEW_UNKNOWN', 'message': '审核仅指出正文问题，未给出媒体本身的结论。'})
-    definite = any(r['status'] == 'fail' and _verdict_reason(r) for r in media_rows)
-    definite = definite or any(p.get('status') not in ('unknown','needs_review','pass') and _verdict_reason(p)
-                               for p in media_problems)
-    status = 'known_error' if definite else 'unverified' if issues else 'verified'
-    return {'ok': not issues, 'decision': 'needs_review' if issues else 'accepted',
-            'verdicts': deepcopy(usable), 'raw_verdicts': deepcopy(rows), 'issues': issues,
-            'review_problems': deepcopy(problems if isinstance(problems,list) else []), 'review_outcome': {
-                'status': status, 'reasons': [i['message'] for i in issues],
-                'review_enabled': True, 'review_status': 'completed'}}
 
 
 def _substantive_targets(request, result, base, workspace_root):
@@ -421,11 +355,9 @@ def _validate_substantive_media(request, result, *, content, client, workspace_r
     report = {'schema_version': 'MediaValidationV2', 'request_id': request.get('request_id'),
               'result_hash': result_digest(result), 'review_identity': media_review_identity(request, result), 'review_enabled': True,
               'display_profiles': deepcopy(list(DEFAULT_DISPLAY_PROFILES)),
-              'evidence_catalog': {}, 'technical_checks': [], 'verdicts': [], 'raw_verdicts': [],
-              'review_problems': [], 'issues': [], 'warnings': [], 'review_failure': {},
-              'ok': None, 'decision': 'needs_review'}
+              'evidence_catalog': {}, 'technical_checks': [], 'review_failure': {}, 'ok': None}
     phase='resources'
-    journal=None
+    retained = {}
     try:
         targets, checks = _substantive_targets(request, result, base, workspace_root)
         report['technical_checks'] = checks
@@ -481,33 +413,21 @@ def _validate_substantive_media(request, result, *, content, client, workspace_r
                     if not _accepts_protocol_errors(client, option):
                         kwargs.pop(option, None)
                 return client.chat_json(messages, images=images, **kwargs)
-        def remember(raw):
-            report['raw_verdicts'] = deepcopy(raw.get('verdicts')) if isinstance(raw, dict) else deepcopy(raw)
-        checked = run_local_generation(messages, ImageReviewClient(), _substantive_verdicts,
+        checked = run_local_generation(messages, ImageReviewClient(), lambda raw: parse_review_result(raw, retained=retained),
             tag='media-validation:' + request['request_id'],
             correction_tag='media-review-format:' + request['request_id'], max_corrections=2,
-            correction_journal=journal, response_sink=remember, correction_guard=False)
-        report.update(checked)
+            correction_journal=journal, correction_guard=False)
+        report.update(ok=checked['status'] in REVIEW_PASSED, review_outcome=checked)
     except Exception as exc:
         reraise_control_error(exc)
         from ...providers.review_failures import classify_review_failure
         report['review_failure'] = {'kind': classify_review_failure(exc) if phase=='review' else phase,
                                     'reason': type(exc).__name__ + ': ' + str(exc)}
         code='MEDIA_RESOURCE_INVALID' if phase=='resources' else 'MEDIA_CAPTURE_FAILED' if phase=='capture' else 'MEDIA_CALL_FAILED'
-        report['issues'].append({'code': code, 'message': report['review_failure']['reason']})
-        if phase=='resources':
-            report.update(ok=False,decision='blocked')
-        if phase=='capture':
-            # 修改计划 D5：截图环境失败不是画错，不触发重画；恢复时只补截图与审核。
-            report.update(ok=False,decision='blocked',capture_failed=True)
-        if journal is not None and journal.is_file():
-            from ...core.jsonio import read_json_soft
-            attempts=(read_json_soft(journal) or {}).get('attempts',[])
-            if attempts and 'response' in attempts[-1]:
-                raw=attempts[-1]['response']
-                report['raw_verdicts']=deepcopy(raw.get('verdicts')) if isinstance(raw,dict) else deepcopy(raw)
-        report['review_outcome'] = {'status': 'unverified', 'reasons': [i['message'] for i in report['issues']],
-                                    'review_enabled': True, 'review_status': 'incomplete'}
+        blocking = retained.get('blocking_issues', [])
+        report.update(ok=False, review_outcome=review_result('fail' if phase=='resources' or blocking else 'skipped',
+            blocking or [{'code': code, 'message': report['review_failure']['reason']}],
+            warnings=retained.get('warnings', [])))
     write_json_atomic(base / '.validation' / 'substantive-review.json', report)
     return report
 
@@ -515,8 +435,7 @@ def _validate_substantive_media(request, result, *, content, client, workspace_r
 def validate_media(request,result,*,policy=None,display_profiles=None,client=None,workspace_root=None,content=None):
     if review_enabled():
         return _validate_substantive_media(request, result, content=content, client=client, workspace_root=workspace_root)
-    return {**unreviewed(),'ok':None,'decision':'unverified','verdicts':[],'issues':[],
-            'review_problems':[],'skipped':True}
+    return {'review_outcome': unreviewed(), 'ok': None}
 
 
 def verify_frame_pixels(video,frame,at,out_dir):
@@ -555,4 +474,8 @@ def validate_media_report(request, result, report, *, policy=None, display_profi
             or report.get('review_identity') != media_review_identity(request, result)
             or report.get('result_hash') != result_digest(result)):
         raise ContractError('成品审核记录与当前请求或资源不一致')
+    for item in (report.get('evidence_catalog') or {}).values():
+        if item.get('path'):
+            path = Path(item['path'])
+            _safe_file(relocated_source_dir(path.parent), {'relative_path': path.name, 'sha256': item.get('sha256')})
     return report

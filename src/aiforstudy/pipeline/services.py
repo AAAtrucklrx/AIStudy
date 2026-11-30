@@ -129,14 +129,6 @@ class StageContext:
     services: "Services"
     #: 上一次该节点的输出（恢复时给阶段判断能不能增量），不是权威输入
     previous_outputs: tuple[ArtifactRef, ...] = ()
-    #: §4.2.2：本次运行是**协调器排出的返修批次**的一部分时，把批次交给阶段。
-    #: 阶段据此知道"为什么又跑了一遍、要关哪些工单、哪些内容不许动"。
-    #: 类型是 `pipeline.repair.RepairBatch`；这里不导入它，避免 services 依赖 repair。
-    repair_batch: object | None = None
-    #: Host validation of the previous rejected patch; consumes the same repair rounds.
-    repair_feedback: dict | None = None
-    #: Runner 核验完整旧产物和生成依赖后，才可要求政策重检冻结候选。
-
     @property
     def scope_key(self) -> str:
         return self.node.scope_key

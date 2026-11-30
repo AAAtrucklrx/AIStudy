@@ -32,7 +32,7 @@ def mod():
 
 
 def context(tmp_path, stage="lesson"):
-    from aiforstudy.pipeline import stage_io as T
+    from aiforstudy.pipeline.execution_control import ExecutionPolicy
 
     parse = tmp_path / "parse"
     parse.mkdir(exist_ok=True)
@@ -55,8 +55,8 @@ def context(tmp_path, stage="lesson"):
         services=SimpleNamespace(
             store=SimpleNamespace(work=tmp_path / "work", run_id="run"),
             cancel=SimpleNamespace(checkpoint=lambda: None),
+            control=SimpleNamespace(policy=ExecutionPolicy(), check=lambda: None),
         ),
-        repair_batch=None,
         log=lambda *a, **k: None,
     )
 

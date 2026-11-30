@@ -221,18 +221,16 @@ class Gateway:
                                   ensure_ascii=False), encoding="utf-8")
         tmp.replace(path)                  # 原子：半写的缓存会被当成没有
 
-    def _response_failure(self, scope, lease, *, text, metadata, max_tokens, problem, recovery, usage=None):
+    def _response_failure(self, scope, lease, *, text, metadata, max_tokens, problem, usage=None):
         try:
             path = preserve_response(self.control, scope, lease, text=text, metadata=metadata,
                                      max_tokens=max_tokens, problem=problem, usage=usage)
         except Exception as exc:
             error = f'模型失败响应无法留证（{type(exc).__name__}）；禁止自动重发'
             lease.finish('failed',error=error)
-            if recovery is not None: recovery.finished('blocked',error=error)
             raise ContractError(error) from exc
         error = problem + '; response_record=' + str(path)
         lease.finish('protocol_failed',error=error)
-        if recovery is not None: recovery.finished('transport_failed',error=error)
         return error
 
     def _wait_network_retry(self):
@@ -308,8 +306,6 @@ class Gateway:
                     error='capacity_failure: finish_reason=length; 未配置更大容量，禁止按原额度重发; response_record='+str(prior_path),
                     kind=KIND_CALL,fingerprint=fingerprint,failure_kind="truncation")
             max_tokens = retry_max_tokens
-        recovery = getattr(self,'media_review_recovery',None)
-        if recovery is not None: recovery.begin(fingerprint,used,batch_size=limit)
         last_error = ''
         failure_kind = 'internal'
         # Plan N: with a probe, network failures wait for connectivity and spend
@@ -330,7 +326,6 @@ class Gateway:
             self._observe('started', call_observation)
             observed_start = time.monotonic()
             try:
-                if recovery is not None: recovery.started(lease)
                 response = transport(model=model,effort=effort,messages=request.messages,
                     images=list(request.images) or None,max_tokens=max_tokens,timeout=lease.timeout_seconds())
                 text, _usage = response
@@ -346,12 +341,10 @@ class Gateway:
                     rate_limited = details.get('http_status') == 429
                     if not rate_limited and not gate.probe_now():
                         lease.finish(NETWORK_WAIT,error=last_error)
-                        if recovery is not None: recovery.finished(NETWORK_WAIT,error=last_error)
                         gate.enter_outage(last_error)
                         gate.wait_until_healthy(self._network_checkpoint)
                         continue
                     lease.finish(NETWORK_RETRY,error=last_error)
-                    if recovery is not None: recovery.finished(NETWORK_WAIT,error=last_error)
                     failures = self.control.request_network_failures(scope,fingerprint)
                     if failures >= REQUEST_FAILURE_LIMIT:
                         return CallResult(ok=False,attempts=attempt,kind=KIND_CALL,fingerprint=fingerprint,
@@ -362,7 +355,6 @@ class Gateway:
                     gate.wait_request_retry(delay, self._network_checkpoint)
                     continue
                 lease.finish('transport_failed',error=last_error)
-                if recovery is not None: recovery.finished('transport_failed',error=last_error)
                 if attempt < limit:
                     self._wait_network_retry()
                 continue
@@ -370,27 +362,23 @@ class Gateway:
                 self._observe('failed', call_observation, error_type=type(exc).__name__,
                               wall_seconds=time.monotonic()-observed_start, usage=None)
                 lease.finish('cancelled' if isinstance(exc,Cancelled) else 'blocked',error=str(exc))
-                if recovery is not None: recovery.finished('transport_failed' if isinstance(exc,Cancelled) else 'blocked',error=str(exc))
                 raise
             except Exception as exc:
                 self._observe('failed', call_observation, error_type=type(exc).__name__,
                               wall_seconds=time.monotonic()-observed_start, usage=None)
                 lease.finish('failed',error=f'{type(exc).__name__}: {exc}')
-                if recovery is not None: recovery.finished('blocked',error=str(exc))
                 return CallResult(ok=False,attempts=attempt,error=f"{type(exc).__name__}: {exc}",
                     kind=KIND_CALL,fingerprint=fingerprint,failure_kind=classify_review_failure(exc))
             except BaseException as exc:
                 self._observe('failed', call_observation, error_type=type(exc).__name__,
                               wall_seconds=time.monotonic()-observed_start, usage=None)
                 lease.finish('interrupted')
-                if recovery is not None: recovery.finished('transport_failed',error='process interrupted')
                 raise
             self._observe('response', call_observation,
                           wall_seconds=time.monotonic()-observed_start, usage=_usage)
             if metadata.get('finish_reason') == 'length':
                 last_error = self._response_failure(scope,lease,text=text,metadata=metadata,
-                    max_tokens=max_tokens,problem='capacity_failure: finish_reason=length; 模型输出达到容量上限',
-                    recovery=recovery)
+                    max_tokens=max_tokens,problem='capacity_failure: finish_reason=length; 模型输出达到容量上限')
                 if retry_max_tokens > max_tokens and attempt < limit:
                     max_tokens = retry_max_tokens
                     continue
@@ -400,7 +388,7 @@ class Gateway:
                 # 修改计划 A2：只有推理、没有可见输出。留证（含 usage），归为 empty_response；
                 # 不送语法纠正，也不叫网络失败。
                 last_error = self._response_failure(scope,lease,text=text,metadata=metadata,
-                    max_tokens=max_tokens,recovery=recovery,usage=_usage,
+                    max_tokens=max_tokens,usage=_usage,
                     problem='empty_response: 可见内容为空（finish_reason=%s）' % (metadata.get('finish_reason') or '未给出'))
                 failure_kind = 'empty_response'
                 if request.protocol_errors:
@@ -413,7 +401,7 @@ class Gateway:
                 payload = loads_json_syntax(text)
             except (ValueError,TypeError) as exc:
                 last_error = self._response_failure(scope,lease,text=text,metadata=metadata,
-                    max_tokens=max_tokens,problem=f'bad-json: {exc}',recovery=recovery)
+                    max_tokens=max_tokens,problem=f'bad-json: {exc}')
                 failure_kind = 'protocol'
                 if request.protocol_errors:
                     # 交付物协议坏掉时重发同一份提示词不会产生新信息；把原文交回调用方，
@@ -424,7 +412,6 @@ class Gateway:
                                       failure_kind='unparsed')
                 continue
             lease.finish('response_received')
-            if recovery is not None: recovery.finished('response_received',payload=payload)
             self._cache_write(fingerprint,text,metadata=metadata,
                               capacity_policy=capacity_policy,max_tokens=max_tokens)
             return CallResult(ok=True,payload=payload,text=text,attempts=attempt,

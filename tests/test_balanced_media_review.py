@@ -43,8 +43,31 @@ class Maker:
 
 
 def verdict(status):
-    return {'verdicts': [{'status': status, 'reason': '箭头终点画成 (1,2)，与正文 (2,1) 不符，请交换坐标。'
-                         if status == 'fail' else '实际画面与正文对应。' if status == 'pass' else '无法确定端点刻度。'}]}
+    issues = [{'message': '箭头终点画成 (1,2)，与正文 (2,1) 不符。'}] if status == 'fail' else []
+    warnings = [{'message': '建议补一条可选图注。'}] if status == 'warn' else []
+    return {'blocking_issues': issues, 'warnings': warnings}
+
+
+@pytest.fixture(autouse=True)
+def offline_display(monkeypatch):
+    # Use real image files while replacing the external browser capture.
+    from aiforstudy.blocks.media import validation
+    monkeypatch.setattr(validation, 'capture_display', lambda path, **kwargs: [
+        {'image_path': str(path), 'image_hash': digest_file(path)}])
+
+
+def offline_renderer(monkeypatch, *, kind='image'):
+    from aiforstudy.blocks.media import code_runtime
+    monkeypatch.setattr(code_runtime, 'preflight_generated_code', lambda *args, **kwargs: {'ok': True})
+
+    def render(program, *, out_dir, **kwargs):
+        out_dir.mkdir(parents=True, exist_ok=True)
+        row = picture(out_dir)
+        row['resources'][0]['kind'] = kind
+        return {**row, 'status': 'rendered', 'steps': [], 'technical_report': {},
+                'compiler_hash': 'offline', 'environment_hash': 'offline'}
+
+    monkeypatch.setattr(code_runtime, 'render_generated_code', render)
 
 
 def picture(tmp_path):
@@ -60,17 +83,17 @@ def test_balanced_reviews_real_picture_with_content_without_metadata_gates(tmp_p
     with review_override(True):
         report = validate_media(REQUEST, picture(tmp_path), client=reviewer, content=CONTENT, workspace_root=ROOT)
     assert report['ok'] is False
-    assert report['verdicts'] == verdict('fail')['verdicts']
-    assert report['review_outcome']['status'] == 'known_error'
+    assert report['review_outcome']['issues'] == verdict('fail')['blocking_issues']
+    assert report['review_outcome']['status'] == 'fail'
     assert len(reviewer.calls) == 1
     assert CONTENT['body_markdown'] in reviewer.calls[0][0][-1]['content']
 
 
-@pytest.mark.parametrize('statuses,count,outcome', [(['fail', 'pass'], 2, 'verified'),
-                                                  (['fail'], 3, 'known_error'),
-                                                  (['needs_review'], 1, 'unverified')])
-def test_balanced_real_code_revision_is_bounded_and_persisted(tmp_path, statuses, count, outcome):
+@pytest.mark.parametrize('statuses,count,outcome', [(['pass'], 1, 'pass'), (['warn'], 1, 'warn'),
+                                                  (['fail', 'pass'], 2, 'pass'), (['fail'], 3, 'fail')])
+def test_balanced_code_revision_is_bounded_and_persisted(tmp_path, monkeypatch, statuses, count, outcome):
     from aiforstudy.blocks.media.code_execution import execute_code
+    offline_renderer(monkeypatch)
     maker, reviewer = Maker(), Reviewer([verdict(s) for s in statuses])
     kwargs = dict(content=CONTENT, approval={}, out_dir=tmp_path, client=maker,
                   reviewer=reviewer, workspace_root=ROOT)
@@ -78,27 +101,28 @@ def test_balanced_real_code_revision_is_bounded_and_persisted(tmp_path, statuses
         row = execute_code(REQUEST, **kwargs)
         resumed = execute_code(REQUEST, previous=row, **kwargs)
     assert row['review_outcome']['status'] == outcome, row
-    assert row['state'] == ('fulfilled' if outcome == 'verified' else 'needs_review')
-    assert row['validation']['verdicts']
+    assert row['state'] == ('fulfilled' if outcome in ('pass', 'warn') else 'failed')
+    assert row['review_outcome']['rounds'] == count - 1
+    assert row['review_outcome']['warnings'] == verdict(outcome)['warnings']
     assert len(maker.calls) == count and len(reviewer.calls) == count
     assert len(row['code_attempts']) == count == len(resumed['code_attempts'])
     assert all((Path(row['source_dir'])/r['relative_path']).is_file() for r in row['resources'])
     if count > 1:
         assert '箭头终点画成' in maker.calls[1][-1]['content']
     saved = json.loads((tmp_path/'result.json').read_text())
-    assert saved['validation']['verdicts'] == row['validation']['verdicts']
+    assert saved['review_outcome'] == row['review_outcome'] == resumed['review_outcome']
 
 
-def test_balanced_review_syntax_uses_five_corrections_then_keeps_unverified(tmp_path):
+def test_balanced_review_syntax_uses_five_corrections_then_keeps_skipped(tmp_path):
     from aiforstudy.blocks.media.validation import validate_media
     reviewer = Reviewer(['{"verdicts": ['])
     row = picture(tmp_path)
     with review_override(True):
         report = validate_media(REQUEST, row, client=reviewer, content=CONTENT, workspace_root=ROOT)
         replayed = validate_media(REQUEST, row, client=reviewer, content=CONTENT, workspace_root=ROOT)
-    assert report['review_outcome']['status'] == 'unverified'
+    assert report['review_outcome']['status'] == 'skipped'
     assert len(reviewer.calls) == 6
-    assert replayed['review_outcome']['status'] == 'unverified'
+    assert replayed['review_outcome']['status'] == 'skipped'
     assert '原' in reviewer.calls[1][0][-1]['content']
     assert list(tmp_path.rglob('*corrections*.json'))
 
@@ -145,7 +169,7 @@ def test_balanced_animation_review_receives_produced_steps_and_actual_caption_te
     original = deepcopy(row)
     monkeypatch.setattr(validation, '_substantive_targets',
                         lambda *args: ([(row['resources'][0], tmp_path/'actual.png')], []))
-    reviewer = Reviewer([verdict('needs_review')])
+    reviewer = Reviewer([verdict('warn')])
     with review_override(True):
         report = validation.validate_media({**REQUEST, 'kind': 'animation'}, row,
             client=reviewer, content=CONTENT, workspace_root=ROOT)
@@ -155,7 +179,7 @@ def test_balanced_animation_review_receives_produced_steps_and_actual_caption_te
     captions = [e for e in payload['evidence_catalog'].values() if e['kind'] == 'captions']
     assert {e['caption_form']: e['text'] for e in captions} == texts
     assert all(e['sha256'] == digest_file(Path(e['path'])) for e in captions)
-    assert report['review_outcome']['status'] == 'unverified'
+    assert report['review_outcome']['status'] == 'warn'
     assert row == original
 
 
@@ -164,7 +188,7 @@ def test_balanced_animation_missing_optional_steps_and_text_still_reaches_review
     row = picture(tmp_path)
     monkeypatch.setattr(validation, '_substantive_targets',
                         lambda *args: ([(row['resources'][0], tmp_path/'actual.png')], []))
-    reviewer = Reviewer([verdict('needs_review')])
+    reviewer = Reviewer([verdict('warn')])
     with review_override(True):
         report = validation.validate_media({**REQUEST, 'kind': 'animation'}, row,
             client=reviewer, content=CONTENT, workspace_root=ROOT)
@@ -172,29 +196,31 @@ def test_balanced_animation_missing_optional_steps_and_text_still_reaches_review
     payload = json.loads(reviewer.calls[0][0][-1]['content'])
     assert 'animation' not in payload
     assert not any(e['kind'] == 'captions' for e in payload['evidence_catalog'].values())
-    assert report['review_outcome']['status'] == 'unverified'
+    assert report['review_outcome']['status'] == 'warn'
     assert report['review_failure'] == {}
 
 
 @pytest.mark.parametrize('response', [RuntimeError('review provider unavailable'),
-    {'verdicts': [], 'problems': [{'target_artifact_kind': 'content', 'problem': '正文数值自相矛盾，需核对正文。'}]}])
-def test_unknown_transport_or_content_problem_does_not_rebuy_code(tmp_path, response):
+    {'blocking_issues': [{'target_artifact_kind': 'content', 'message': '正文数值自相矛盾。'}], 'warnings': []}])
+def test_transport_or_content_problem_does_not_rebuy_code(tmp_path, monkeypatch, response):
     from aiforstudy.blocks.media.code_execution import execute_code
+    offline_renderer(monkeypatch)
     maker, reviewer = Maker(), Reviewer([response])
     with review_override(True):
         row = execute_code(REQUEST, content=CONTENT, approval={}, out_dir=tmp_path,
                            client=maker, reviewer=reviewer, workspace_root=ROOT)
-    assert row['resources'] and row['state'] == 'needs_review'
+    assert row['resources'] and row['state'] == ('needs_review' if isinstance(response, Exception) else 'failed')
     assert len(maker.calls) == 1 and len(reviewer.calls) == 1
     if isinstance(response, Exception):
         assert 'review provider unavailable' in row['reason']
     else:
-        assert row['validation']['review_problems'] == response['problems']
+        assert row['review_outcome']['issues'] == response['blocking_issues']
 
 
 @pytest.mark.parametrize('exhausted', [False, True])
-def test_code_json_corrections_do_not_multiply_candidate_attempts(tmp_path, exhausted):
+def test_code_json_corrections_do_not_multiply_candidate_attempts(tmp_path, monkeypatch, exhausted):
     from aiforstudy.blocks.media.code_execution import execute_code
+    offline_renderer(monkeypatch)
     maker = Maker(['{"code":', '{"code":', '{"code":' if exhausted else PROGRAM])
     reviewer = Reviewer([verdict('pass')])
     with review_override(True):
@@ -209,30 +235,24 @@ def test_code_json_corrections_do_not_multiply_candidate_attempts(tmp_path, exha
     assert row['state'] == ('failed' if exhausted else 'fulfilled')
 
 
-def test_failed_later_generation_preserves_last_real_media_and_original_verdict(tmp_path):
+def test_failed_later_generation_preserves_last_real_media_and_original_verdict(tmp_path, monkeypatch):
     from aiforstudy.blocks.media.code_execution import execute_code
+    offline_renderer(monkeypatch)
     maker, reviewer = Maker([PROGRAM, RuntimeError('generation provider unavailable')]), Reviewer([verdict('fail')])
     with review_override(True):
         row = execute_code(REQUEST, content=CONTENT, approval={}, out_dir=tmp_path,
                            client=maker, reviewer=reviewer, workspace_root=ROOT)
     assert len(maker.calls) == 2 and len(reviewer.calls) == 1
-    assert row['resources'] and row['state'] == 'needs_review'
-    assert row['review_outcome']['status'] == 'known_error'
-    assert row['validation']['verdicts'] == verdict('fail')['verdicts']
+    assert row['resources'] and row['state'] == 'failed'
+    assert row['review_outcome']['status'] == 'fail'
+    assert row['review_outcome']['rounds'] == 1
+    assert row['review_outcome']['issues'][0] == verdict('fail')['blocking_issues'][0]
     assert 'generation provider unavailable' in row['reason']
 
 
-def test_balanced_unknown_content_problem_is_not_declared_a_known_error(tmp_path):
-    from aiforstudy.blocks.media.validation import validate_media
-    reviewer = Reviewer([{'verdicts': [{'status': 'needs_review', 'reason': '无法判断正文是否正确。'}],
-                          'problems': [{'target_artifact_kind': 'content', 'status': 'needs_review', 'reason': '无法判断。'}]}])
-    with review_override(True):
-        report = validate_media(REQUEST, picture(tmp_path), client=reviewer, content=CONTENT, workspace_root=ROOT)
-    assert report['review_outcome']['status'] == 'unverified'
-
-
-def test_valid_json_nonprogram_is_feedback_for_execution_not_a_metadata_gate(tmp_path):
+def test_valid_json_nonprogram_is_feedback_for_execution_not_a_metadata_gate(tmp_path, monkeypatch):
     from aiforstudy.blocks.media.code_execution import execute_code
+    offline_renderer(monkeypatch)
     maker, reviewer = Maker([42, PROGRAM]), Reviewer([verdict('pass')])
     with review_override(True):
         row = execute_code(REQUEST, content=CONTENT, approval={}, out_dir=tmp_path,

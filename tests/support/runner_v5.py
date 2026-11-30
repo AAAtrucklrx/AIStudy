@@ -23,7 +23,7 @@ class TeachingTransport(ScriptedTransport):
         self.repair_bodies=[]
 
     def _answer(self, system, user):
-        raw=json.loads(user)
+        raw,_=json.JSONDecoder().raw_decode(user)
         data=expand_prompt_material(raw,raw)
         task=data.get('role_task'); frozen=data.get('frozen_context',{})
         if task == 'author':
@@ -52,9 +52,8 @@ class TeachingTransport(ScriptedTransport):
                 self.fail_protocol=False
                 return json.dumps({'accepted':True})
             bad = self.reject_first and (not self.repaired or self.refuse_repair)
-            return json.dumps({'verdicts': [{'status': 'fail' if bad else 'pass',
-                'reason': '正文将非负改为正，需恢复含零条件。' if bad else '约定保留了零的边界。'}]},
-                ensure_ascii=False)
+            return json.dumps({'blocking_issues': [{'message': '正文将非负改为正，需恢复含零条件。'}] if bad else [],
+                               'warnings': []}, ensure_ascii=False)
         if 'candidates' in data:
             decisions=[]
             for target in data['candidates']:

@@ -5,50 +5,9 @@ from aiforstudy.blocks.content.content_contracts import content_digest
 from aiforstudy.blocks.content.source_context import reference_catalog_from_context
 from aiforstudy.core.jsonio import write_json_atomic
 from aiforstudy.core.review_mode import review_override
-from aiforstudy.pipeline.concept_repairs import collect_review_refreshes
 from support.content_case import teaching_case
 
 OLD, NEW = r'z^a=e^{a\ln z}', r'z^a=e^{a\operatorname{Ln} z}'
-
-
-def _catalog():
-    return {'entries': [{'id': 'C-0522', 'kind': 'CONCEPT', 'label': '一般幂函数', 'version': 'v-old',
-                         'unit_id': 'CH02', 'markdown': OLD}]}
-
-
-def _unit(products, unit, body, status='verified'):
-    content, _ = teaching_case()
-    content.update(unit_id=unit, body_markdown=body)
-    h = content_digest(content)
-    identity = {'reference_catalog': _catalog()}
-    write_json_atomic(products / 'lesson' / f'{unit}.json',
-                      {'payload': {'content': content, 'content_hash': h, 'content_identity': identity}})
-    write_json_atomic(products / 'text_audit' / f'{unit}.json',
-                      {'payload': {'content_hash': h, 'review_outcome': {'status': status},
-                                   'content_identity': identity}})
-
-
-def _publish(products):
-    entry = {'id': 'C-0522', 'name': '一般幂函数', 'formal': NEW}
-    write_json_atomic(products / 'concepts/corrections.json', {'schema_version': 'SharedConceptCorrectionsV1',
-        'revisions': [{'concept_id': 'C-0522', 'field': 'formal', 'before': OLD, 'after': NEW,
-                       'entry': entry, 'version': 'v-new', 'origin_unit': 'CH02-S05-SS07'}]})
-
-
-def test_only_verified_units_referencing_the_changed_card_are_rereviewed_once(tmp_path):
-    products = tmp_path
-    body = '一般幂函数见 [[CONCEPT:C-0522|一般幂函数]]，这里使用它的多值定义并讨论主值分支的选择。'
-    with review_override(True):
-        _unit(products, 'CH03-S01', body)
-        _unit(products, 'CH03-S02', '本节不引用一般幂函数，只讨论积分路径的选取与估值。')
-        _unit(products, 'CH03-S03', body, status='known_error')
-        assert collect_review_refreshes(products) == {}            # 没有新版本时不触发
-        _publish(products)
-        found = collect_review_refreshes(products)
-        assert list(found) == ['CH03-S01']
-        assert found['CH03-S01']['changed'] == [['C-0522', 'v-new']]
-        write_json_atomic(found['CH03-S01']['path'], {'dispatched': True})
-        assert collect_review_refreshes(products) == {}            # 同一卡片版本只触发 1 次
 
 
 def test_catalog_versions_are_per_entry_not_per_unit():
@@ -61,18 +20,6 @@ def test_catalog_versions_are_per_entry_not_per_unit():
     versions = lambda c: {e['id']: e['version'] for e in c['entries']}
     assert versions(third)['C-1'] != versions(first)['C-1']
     assert versions(third)['C-2'] == versions(first)['C-2']             # 只有真正改了的条目换 version
-
-
-def test_unit_stage_lookup_never_falls_back_to_chapter_intro_unit():
-    from aiforstudy.pipeline.graph import Node
-    from aiforstudy.pipeline.runner import Runner
-    nodes = [Node('text_audit:CH02', 'text_audit', 'CH02'), Node('lesson:CH02', 'lesson', 'CH02'),
-             Node('render:CH02', 'render', 'CH02'), Node('text_audit:CH02-S01', 'text_audit', 'CH02-S01')]
-    fake = SimpleNamespace(graph=SimpleNamespace(by_id=lambda: {n.node_id: n for n in nodes}))
-    found = Runner._unit_node_ids(fake, 'CH02-S05')                   # 不在本次范围内的单元
-    assert 'text_audit' not in found and 'lesson' not in found
-    assert found['render'] == 'render:CH02'
-    assert Runner._unit_node_ids(fake, 'CH02-S01')['text_audit'] == 'text_audit:CH02-S01'
 
 
 # ── 修改计划 E7：停止后续跑可改并发，留交接记录；其他策略变化仍拒绝

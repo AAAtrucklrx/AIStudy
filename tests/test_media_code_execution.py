@@ -70,9 +70,10 @@ def mock_runtime(monkeypatch, program, *, final_blocked=False):
 
     def review(request, row, **kwargs):
         calls['review'] += 1
-        return {'ok':True,'decision':'accepted','issues':[],'review_problems':[],
-                'result_hash':validation.result_digest(row),'review_items':[],
-                'verdicts':[],'evidence_catalog':{},'math_report':{'status':'pass'}}
+        from aiforstudy.contracts.review import review_result
+        return {'ok': True, 'review_outcome': review_result('pass'),
+                'result_hash': validation.result_digest(row),
+                'review_identity': validation.media_review_identity(request, row)}
 
     def validate_report(request, row, report, **kwargs):
         if not report or not report.get('ok') or report.get('result_hash') != validation.result_digest(row):
@@ -121,8 +122,12 @@ def configure_stage(tmp_path, monkeypatch, content, approval, request, dependenc
     monkeypatch.setattr(stages,'_capabilities',lambda _: capabilities)
     monkeypatch.setattr(stages,'resource_dependencies',lambda *a,**k: deepcopy(dependencies))
     monkeypatch.setattr(stages,'_client',lambda *a,**k: object())
-    monkeypatch.setattr(stages,'_persisted_tickets',lambda *a,**k: {})
-    monkeypatch.setattr(stages,'_tickets',lambda *a,**k: ([],(),()))
+    from aiforstudy.contracts.review import review_result
+    from aiforstudy.pipeline.execution_control import ExecutionPolicy
+    context.services.control.policy = ExecutionPolicy()
+    monkeypatch.setattr(stages, '_load_author_media', lambda *a: {})
+    monkeypatch.setattr(stages, 'plan_media_requirements', lambda *a, **k: plan)
+    monkeypatch.setattr(stages, '_content_outcome', lambda *a: review_result('pass'))
     monkeypatch.setattr(validation,'display_runtime',lambda *a,**k: None)
 
     def emit(ctx, stage, payload, kind, inputs):
@@ -163,10 +168,9 @@ def test_newer_persisted_pending_review_blocks_dependency_upgrade_before_writes(
     kwargs=dict(content=content,approval=approval,out_dir=tmp_path,client=object(),reviewer=object())
     stale_manifest=execute_code(request,dependencies=dependencies,**kwargs)
     actual=deepcopy(stale_manifest)
-    actual.update(state='needs_review',reason='实际结果尚缺补审证据',review={'ok':False,'problems':[]})
-    actual['validation']={'ok':False,'decision':'needs_review','result_hash':result_digest(actual),
-        'issues':[{'code':'MEDIA_REVIEW_NOT_RUN','message':'实际结果尚缺补审证据'}],
-        'verdicts':[],'review_problems':[]}
+    actual.update(state='rendered', reason='实际结果尚缺补审证据')
+    actual.pop('review_outcome')
+    actual.pop('validation')
     write_json_atomic(tmp_path/'result.json',actual)
     before=(tmp_path/'result.json').read_bytes()
     dependencies[changed]='upgraded'
@@ -215,7 +219,8 @@ def test_final_render_failure_cannot_publish_accepted_draft_through_figures_stag
     result = stages.figures_stage(context)
     payload = json.loads(stages._path(context,'figures').read_text())['payload']
     row = payload['requests'][0]
-    assert calls['render'] == ['draft','final']
+    assert calls['render'] == ['final']
+    assert calls['review'] == 0
     assert row['state'] != 'fulfilled', 'a passing draft receipt cannot authorize a failed final render'
     assert result.quality_state.value != 'accepted'
     assert payload['animation_payload'][content['unit_id']] == []

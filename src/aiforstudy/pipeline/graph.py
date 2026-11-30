@@ -93,7 +93,6 @@ STAGE_BY_NAME: dict[str, StageSpec] = {spec.name: spec for spec in CANONICAL_STA
 # at body; concepts completes the full preparation workflow.
 PREPARATION_STAGES = tuple(spec.name for spec in CANONICAL_STAGES if spec.in_prepare)
 PARSE_STAGES = PREPARATION_STAGES[:PREPARATION_STAGES.index('body') + 1]
-MEDIA_TICKET_STAGES = ('media_plan', 'figures', 'audit')
 
 
 def stage(name: str) -> StageSpec:
@@ -361,6 +360,6 @@ def stage_relative_order(graph: ExecutionGraph) -> tuple[tuple[str, str, bool], 
 
 __all__ = ["GRAIN_BOOK", "GRAIN_CHAPTER", "GRAIN_UNIT", "GRAIN_SCOPE", "GRAINS",
            "StageSpec", "CANONICAL_STAGES", "STAGE_BY_NAME", "stage", "Node",
-           "PREPARATION_STAGES", "PARSE_STAGES", "MEDIA_TICKET_STAGES",
+           "PREPARATION_STAGES", "PARSE_STAGES",
            "ExecutionGraph", "build_graph", "graphs_equivalent_for_scope",
            "stage_relative_order"]

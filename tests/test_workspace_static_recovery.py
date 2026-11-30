@@ -11,7 +11,7 @@ from aiforstudy.blocks.media import execution
 from aiforstudy.blocks.media.math_context import ApprovedMathContext
 from aiforstudy.core.digest import digest_file, digest_of
 from aiforstudy.core.resource_files import resource_run_root
-from aiforstudy.pipeline.diagnostics import technical_ticket
+from support.static_ticket_case import technical_ticket
 from test_semantic_static_media import case, plot_spec, const
 
 

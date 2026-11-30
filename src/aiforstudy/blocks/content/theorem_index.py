@@ -11,7 +11,6 @@ import re
 
 from .reader_document import project_reader, _anchor
 from .review_outcome import outcome, validate_content_identity
-from ..audit.contracts import validate_ticket
 from ..media.media_requirements import content_hash
 from ...contracts.artifact import ArtifactRef
 from ...errors import ConfigError, ContractError
@@ -138,18 +137,7 @@ def load_theorem_rows(run_dir, *, read=None, unit_ids=None):
                 (audit.get('review_document') or {}).get('reference_catalog'))
             if not catalog:
                 continue
-            review = deepcopy(audit.get('review_outcome') or outcome('unverified'))
-            # Media can discover a body error after its text review completed.
-            for stage in ('figures', 'audit'):
-                media = read(f'work/products/{stage}/{unit}.json').get('payload') or {}
-                for raw in media.get('tickets') or []:
-                    try:
-                        ticket = validate_ticket(raw)
-                    except ContractError:
-                        continue
-                    if (ticket.is_blocking and ticket.target.get('rule') == 'POST_MEDIA_CONTENT'
-                            and ticket.target.get('artifact_hash') == ch):
-                        review = outcome('known_error', [ticket.problem], upstream=[review])
+            review = deepcopy(audit.get('review_outcome') or outcome('skipped'))
             from .concept_corrections import project_current_catalog, catalog_review_outcome
             current_catalog = project_current_catalog(run/'work/products', catalog,
                 read=lambda relative: read('work/products/'+relative))
@@ -172,7 +160,7 @@ def available_theorem_explanations(run_dir, unit_id, *, unit_order=None):
     rows = load_theorem_rows(run_dir, unit_ids=preceding)
     entries = []
     for row in rows:
-        if row['review_outcome'].get('status') != 'verified':
+        if row['review_outcome'].get('status') not in ('pass', 'warn'):
             continue
         for obj, source in _first_objects(row):
             entries.append({key: deepcopy(obj.get(key, [] if key == 'steps' else ''))

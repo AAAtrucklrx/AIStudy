@@ -49,10 +49,6 @@ class StageResult:
     policy: str | None = None
     #: only for `not_applicable`：证据（不能让"没运行"冒充）
     evidence: str | None = None
-    #: §4.2.2：阶段**只提交请求**，由 `RepairCoordinator` 决定修不修。
-    #: 默认空元组；旧结果缺这个字段时**只解释为空**，不补造工单。
-    #: 类型是 `tuple[RepairDirective, ...]`，JSON 里序列化成列表。
-    repair_requests: tuple = ()
     #: 这个阶段**实际读过**的工作文件（相对 run 工作目录的路径，或绝对路径）。
     #
     # ⚠️ 为什么需要它：有些阶段读的文件不在任何节点的**输出**清单里
@@ -64,19 +60,9 @@ class StageResult:
     # 声明在这里的路径会被 runner 记进节点状态，并在算输入指纹时**重新读盘**校验。
     # 语义很直白：**"我读过这个文件"是必须声明的事实，声明了才会进缓存键。**
     input_files: tuple = ()
-    #: Routing envelope is independent of strict RepairTicket v2. Old results default empty.
-    repair_routes: tuple = ()
-
     def __post_init__(self) -> None:
         if not str(self.stage or "").strip():
             raise ContractError("StageResult.stage 必填")
-        object.__setattr__(self, "repair_requests", _coerce_repair_requests(self))
-        from ..pipeline.repair import RepairRouteV1
-        routes = tuple(r.as_dict() if isinstance(r, RepairRouteV1) else RepairRouteV1.from_dict(r).as_dict()
-                       for r in self.repair_routes)
-        if len({r["ticket_id"] for r in routes}) != len(routes):
-            raise ContractError("repair_routes 包含重复 ticket_id")
-        object.__setattr__(self, "repair_routes", routes)
         try:
             object.__setattr__(self, "execution_state", ExecutionState(str(self.execution_state)))
         except ValueError as exc:
@@ -186,45 +172,4 @@ class StageResult:
                 "error": self.error, "resumable_at": self.resumable_at,
                 "usage": dict(self.usage),
                 "policy": self.policy, "evidence": self.evidence,
-                "repair_requests": [request.as_dict() for request in self.repair_requests],
-                "input_files": list(self.input_files), "repair_routes": list(self.repair_routes)}
-
-
-def _coerce_repair_requests(result: "StageResult") -> tuple:
-    """把 `repair_requests` 归一成 `tuple[RepairDirective, ...]`。
-
-    三件事在这里被固定下来：
-
-    * 旧结果**缺这个字段**（None／空）→ 解释为空元组（§4.2.2：不补造工单）；
-    * 传进来的 dict（例如从 JSON 读回来的）→ 用契约的 `from_dict` 还原，
-      而不是留一个"看着像 directive 的字典"让下游鸭子类型地猜；
-    * 传了别的东西 → 当场报错，不静默丢弃（丢一条返修请求 = 悄悄少修一个问题）。
-    """
-    from ..blocks.audit.contracts import RepairDirective
-    raw = result.repair_requests
-    if raw is None:
-        return ()
-    if isinstance(raw, RepairDirective):
-        raw = (raw,)
-    elif isinstance(raw, dict):
-        raw = (raw,)
-    elif isinstance(raw, (list, tuple)):
-        raw = tuple(raw)
-    else:
-        raise ContractError(
-            f"{result.stage}: repair_requests 必须是 RepairDirective 的序列，"
-            f"实际 {type(result.repair_requests).__name__}")
-    out = []
-    for item in raw:
-        if isinstance(item, RepairDirective):
-            out.append(item)
-        elif isinstance(item, dict):
-            out.append(RepairDirective.from_dict(item))
-        else:
-            raise ContractError(
-                f"{result.stage}: repair_requests 里有不可识别的项 "
-                f"{type(item).__name__} —— 返修请求不许是自由形状的字典")
-    return tuple(out)
-
-
-__all__ = ["StageResult"]
+                "input_files": list(self.input_files)}

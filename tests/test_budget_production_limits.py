@@ -87,3 +87,45 @@ def test_same_guard_restore_does_not_double_count_elapsed_time():
     now[0] = 20
     guard.restore_from_snapshot('r', guard.snapshot(), restore_spend=False)
     assert guard.deadline_remaining() == pytest.approx(40)
+
+
+def test_lesson_repair_budget_stop_reaches_runner_and_preserves_paid_slot(tmp_path, monkeypatch):
+    import json
+    from aiforstudy.core.jsonio import read_json
+    from aiforstudy.pipeline import stage_io
+    from aiforstudy.pipeline.engine import resume_request, run_request
+    from aiforstudy.pipeline.services import Providers
+    from support.book_factory import _request
+    from support.runner_v5 import TeachingTransport, setup_book
+
+    workspace = setup_book(tmp_path)
+    calls = []
+
+    class OfflineModel:
+        def chat_json(self, messages, *, tag, **kwargs):
+            calls.append(tag.split(':')[0])
+            if calls[-1] == 'content-author':
+                return {'data': {'body_markdown': '1+1=3。'}}
+            if calls[-1] == 'content-review':
+                return {'data': {'blocking_issues': [{'message': '1+1=2。'}], 'warnings': []}}
+            assert json.loads(messages[1]['content'])['frozen_context']['issues'] == [{'message': '1+1=2。'}]
+            raise BudgetExceeded('offline repair exhausted budget')
+
+    monkeypatch.setattr(stage_io, '_gateway_client', lambda *a, **k: (OfflineModel(), 'offline'))
+    request = _request()
+    providers = Providers(llm=TeachingTransport())
+    result, store, _ = run_request(request, workspace, until='text_audit', providers=providers)
+    assert result.status == 'budget_stopped', result.as_dict()
+    assert calls == ['content-author', 'content-review', 'content-repair']
+    repair = next(store.work.glob('products/content/*/authoring/*/repair-1.json'))
+    old = read_json(repair)
+    assert len(old['attempts']) == 1
+    assert old['attempts'][0]['status'] == 'reserved'
+    assert 'text_audit' not in {e.stage for e in store.events_after() if e.kind == 'stage.started'}
+
+    resumed, restored, _ = resume_request(request, store.run_id, workspace, until='text_audit', providers=providers)
+    assert calls == ['content-author', 'content-review', 'content-repair']
+    assert read_json(repair) == old
+    assert resumed.status != 'succeeded'
+    audit = next(restored.work.glob('products/text_audit/*.json'))
+    assert read_json(audit)['payload']['review_outcome']['status'] == 'fail'

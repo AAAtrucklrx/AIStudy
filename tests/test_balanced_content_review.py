@@ -39,57 +39,24 @@ def review(client, **kwargs):
         return review_content(content, {}, source, (), None, client, **kwargs).as_dict()
 
 
-def test_one_complete_unit_call_ignores_extra_fields_and_evidence_ids():
-    answer = verdicts()
-    answer['extra'] = 'kept in original response'
-    answer['verdicts'][0]['evidence_refs'] = [{'evidence_id': 'not-host-bound'}]
-    answer['verdicts'].append({'criterion_id': 'not-a-host-id', 'status': 'pass', 'reason': '全文术语与前后条件一致。'})
+def test_one_complete_unit_request_allows_extra_response_fields():
+    answer = {'blocking_issues': [], 'warnings': [], 'optional': 'ignored'}
     client = Client([answer])
-    report = review(client)
+    assert review(client) == {'status': 'pass', 'issues': [], 'warnings': [], 'rounds': 0}
     assert len(client.calls) == 1
     request = json.loads(client.calls[0][0][1]['content'])['frozen_context']
     assert len(request['criteria']) == 3
     assert request['candidate_content']['body_markdown'] == teaching_case()[0]['body_markdown']
-    assert report['decision'] == 'accepted'
-    assert report['responses'] == [answer]
-    assert report['verdicts'] == answer['verdicts']
-    assert '定义和概念不要求推导' in client.calls[0][0][0]['content']
-    assert 'output_json_schema' not in json.loads(client.calls[0][0][1]['content'])
 
 
-def test_unknown_and_pass_rows_are_retained_without_hiding_uncertainty():
-    answer = verdicts('unknown')
-    answer['verdicts'] = answer['verdicts'][:1] + [dict(answer['verdicts'][0], status='pass')]
-    report = review(Client([answer]))
-    assert report['verdicts'] == answer['verdicts']
-    assert {row['status'] for row in report['verdicts']} == {'unknown', 'pass'}
-    assert report['decision'] != 'accepted'
-    assert report['blocking_issues'] == []
-
-
-def test_format_corrections_are_bounded_durable_and_preserve_valid_rows(tmp_path):
-    partial = verdicts('fail')
-    partial['verdicts'][1] = {'criterion_id': IDS[1], 'status': 'invalid'}
-    client = Client([partial, {'verdicts': 'wrong'}, {'verdicts': 'still wrong'}])
-    seen = []
-    report = review(client, correction_journal=tmp_path / 'review.json', response_sink=seen.append)
-    assert len(client.calls) == 3
-    assert seen == [partial, {'verdicts': 'wrong'}, {'verdicts': 'still wrong'}]
-    assert report['review_failure']['kind'] == 'protocol'
-    assert {row['criterion_id'] for row in report['blocking_issues']} == {IDS[0], IDS[2]}
-    replay = review(client, correction_journal=tmp_path / 'review.json')
-    assert len(client.calls) == 3
-    assert replay['verdicts'] == report['verdicts']
-
-
-def test_invalid_json_is_corrected_without_rewriting_body(tmp_path):
-    client = Client(['{"verdicts":', verdicts()])
-    report = review(client, correction_journal=tmp_path / 'review.json')
+def test_format_correction_is_durable_and_does_not_touch_body(tmp_path):
+    client = Client([{'blocking_issues': False, 'warnings': []}, {'blocking_issues': [], 'warnings': []}])
+    journal = tmp_path / 'review.json'
+    assert review(client, correction_journal=journal)['status'] == 'pass'
+    assert review(client, correction_journal=journal)['status'] == 'pass'
     assert len(client.calls) == 2
-    assert report['decision'] == 'accepted'
-    feedback = json.loads(client.calls[1][0][-1]['content'])
-    assert feedback['original_response'] == '{"verdicts":'
-    assert feedback['errors'][0]['path']
+    correction = json.loads(client.calls[1][0][-1]['content'])
+    assert correction['errors'][0]['path'] == '/blocking_issues'
 
 
 def test_transport_failure_remains_actual_error():
@@ -97,19 +64,23 @@ def test_transport_failure_remains_actual_error():
         review(Client([RuntimeError('provider outage 503')]))
 
 
-def test_malformed_status_is_correctable_and_non_string_extra_id_is_ignored():
-    answer = verdicts()
-    answer['verdicts'][0]['status'] = ['pass']
-    answer['verdicts'].append({'criterion_id': []})
-    client = Client([answer, verdicts()])
-    assert review(client)['decision'] == 'accepted'
-    assert len(client.calls) == 2
-
-
-def test_repeated_same_status_with_different_optional_evidence_does_not_block():
-    answer = verdicts()
-    answer['verdicts'].append(dict(answer['verdicts'][0], reason='独立检查也确认知识正确。',
-                                  evidence_refs=[{'arbitrary': 'location hint'}]))
+@pytest.mark.parametrize(('answer', 'status'), [
+    ({'blocking_issues': [], 'warnings': []}, 'pass'),
+    ({'blocking_issues': [], 'warnings': [{'message': '可以换一个类比。'}]}, 'warn'),
+    ({'blocking_issues': [{'message': '公式漏了负号。'}], 'warnings': []}, 'fail'),
+])
+def test_content_review_severity_comes_from_issue_lists(answer, status):
     report = review(Client([answer]))
-    assert report['decision'] == 'accepted'
-    assert report['responses'] == [answer]
+    assert report['status'] == status
+    assert report['issues'] == answer['blocking_issues']
+    assert report['warnings'] == answer['warnings']
+
+
+def test_format_correction_cannot_discard_an_already_read_blocking_issue():
+    blocking = [{'message': '这一步把必要条件漏掉了。'}]
+    client = Client([{'blocking_issues': blocking, 'warnings': False},
+                     {'blocking_issues': [], 'warnings': []}])
+    report = review(client)
+    assert report['status'] == 'fail'
+    assert report['issues'] == blocking
+    assert len(client.calls) == 2

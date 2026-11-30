@@ -26,12 +26,10 @@ import sys
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from copy import deepcopy
 from contextvars import copy_context
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from ..contracts.enums import ExecutionState, QualityState
-from ..blocks.audit.contracts import PatchOutcome
 from ..contracts.stage import StageResult
 from ..core.digest import digest_file, digest_of
 from ..core.review_mode import review_enabled, review_override
@@ -44,7 +42,6 @@ from .events import KIND_NOTE
 from .network_gate import NETWORK_PAUSE_REASON
 from .graph import GRAPH_VERSION, ExecutionGraph, Node, dispatch_quality_gate
 from .execution_control import ExecutionScope
-from .repair import RepairBatch, RepairCoordinator, StopDecision, UnitRepairState
 from .services import Services, StageContext
 from .state import NodeState, RunStore
 
@@ -144,8 +141,6 @@ class Runner:
         self._review_enabled = recorded['review_enabled']
         if type(self._review_enabled) is not bool:
             raise ContractError('run state requires a boolean review_enabled')
-        from uuid import uuid4
-        self.services.media_review_session_id = uuid4().hex
         self.initial_completed = set(initial_completed or ())
         #: 派发前的额度预约估算。默认 0（真正的估算在 M6 接账本后给出）
         self.services.store = store
@@ -154,20 +149,6 @@ class Runner:
         gate = getattr(self.services.control, 'network_gate', None)
         if gate is not None and gate.observer is None:
             gate.observer = self._network_event
-        #: §4.2：返修的**唯一**入口。阶段只交 `repair_requests`，由它决定排不排批次。
-        self._repair = RepairCoordinator(self.services.control.policy,
-            max_content_rounds=2 if self._review_enabled else None)
-        #: 每个单元的返修账（跨阶段、跨 resume 共用同一份）
-        self._repair_states: dict[str, UnitRepairState] = {}
-        self._repair_resume_rerun: set[str] = set()
-        #: 本进程这一轮要执行的返修批次：unit_id → (batch, 触发它的 directives)
-        self._repair_queue: dict[str, tuple[RepairBatch, list]] = {}
-        #: `(unit_id, stage)` → 让这个节点重跑的批次。
-        #: ⚠️ 这一格是**必需**的：返修改完之后，被失效重排的节点必须知道"我是因为哪一批
-        #    改动而在重跑"，`audit` 才知道该核验哪些工单的关闭。第一版只把批次传给作业
-        #    **直接**跑的那个阶段，于是重排的 audit 拿不到批次、不做关闭核验、
-        #    重复发现同一个问题 —— 单元永远停在 needs_review。
-        self._pending_batch: dict[tuple[str, str], RepairBatch] = {}
         #: 本次运行里**真的重新执行过**的节点（不是复用来的）。
         #: 为什么需要它：内容寻址的复用只比"字节是否一致"。当上游产物被人改过、
         #: 而它自己的阶段又把文件**重新生成回同样的字节**时，下游看到的输入与上次
@@ -176,8 +157,6 @@ class Runner:
         #: 实测抓到的就是这一条：改 `products/figures/<单元>.json` 之后 figures 自己
         #: 重跑并写回原内容，audit 随即被判 `cached`（`assert 'cached' != 'cached'`）。
         self._rerun_nodes: set[str] = set()
-        #: 失效重排时被 pop 掉的节点，原有 attempt 次数在此暂存（见重排处的说明）
-        self._attempt_carry: dict[str, int] = {}
         self._lock = threading.RLock()
         self._states: dict[str, NodeState] = {}
         self._blocked_reason: dict[str, str] = {}
@@ -188,8 +167,6 @@ class Runner:
         self._request_obj = None
         self._plan_obj = None
         self._input_snapshot: dict = {}
-        self._generations: dict[str, int] = {}
-        self._repair_routes: dict[str, dict] = {}
 
     def _validate_restored_paths(self, recorded):
         """Reject stale location authority before binding or rewriting any journal.
@@ -366,7 +343,7 @@ class Runner:
         structured blocked result instead of inheriting yesterday's approval.
         """
         from ..core.jsonio import read_json_soft
-        from . import media_stages, media
+        from . import media_stages
         from .services import reraise_control_error
         path = self._store_root() / "products/media_plan" / f"{node.scope_key}.json"
         plan = (read_json_soft(path) or {}).get("payload") or {}
@@ -379,37 +356,12 @@ class Runner:
         identities = {}
         try:
             capabilities = media_stages._capabilities(ctx)
-            content = None
             for request in requests:
-                request_id = request["request_id"]
-                code_backend=(capabilities.get('code_generation')=='GeneratedMediaCodeV1'
-                              and request['kind'] in ('drawing','animation'))
-                if code_backend or request["kind"] != "animation":
-                    identities[request_id] = media_stages.resource_dependencies(ctx, request, capabilities)
-                    continue
-                if content is None:
-                    content, approval = media_stages._load_content(ctx)
-                from ..blocks.media.math_context import ApprovedMathContext
-                math_context=ApprovedMathContext.from_content_binding(content,approval,request)
-                from .stage_io import _unit_definition
-                unit = _unit_definition(ctx, str(node.scope_key)) or {}
-                source = Path(ctx.context.parse) / str(unit.get("original_text") or "")
-                identities[request_id] = {
-                    "generation_dependency_hash": media.cache_identity(
-                        ctx, request, content, source, self.services.capabilities,math_context=math_context),
-                    "review_dependency_hash": media.review_identity(ctx, request)}
+                identities[request['request_id']] = media_stages.resource_dependencies(ctx, request, capabilities)
         except Exception as exc:
             reraise_control_error(exc)
             identities["unavailable"] = {"type": type(exc).__name__, "reason": str(exc)}
         return identities
-
-    def _dependent_closure(self, roots: set[str]) -> set[str]:
-        found, frontier = set(), set(roots)
-        while frontier:
-            next_frontier = {key for key in frontier for key in self.graph.dependents(key)} - found - roots
-            found |= next_frontier
-            frontier = next_frontier
-        return found
 
     def _snapshot_inputs(self) -> dict:
         context = self.services.context
@@ -542,8 +494,6 @@ class Runner:
 
         pending = {nid: node for nid, node in nodes.items()
                    if nid not in self.initial_completed}
-        if self.resume:
-            self._recover_interrupted_repairs(nodes)
         running: dict = {}
         in_flight: set[str] = set()
         unit_order = {node.scope_key: index for index, node in enumerate(
@@ -586,7 +536,6 @@ class Runner:
         pool = ThreadPoolExecutor(max_workers=self.services.control.policy.parallelism)
         try:
             while pending or running:
-                self._drain_body_repairs(pending, in_flight)
                 # 1) 取消 → 不再派发
                 if self.services.cancel.cancelled:
                     for nid, node in list(pending.items()):
@@ -632,11 +581,8 @@ class Runner:
                     # 用户 2026-10-20 定：上次审核因传输失败没做完（REVIEW_INCOMPLETE）→ 续跑时补审，不复用。
                     review_incomplete = previous is not None and any(
                         isinstance(f, dict) and f.get('code') == 'REVIEW_INCOMPLETE' for f in (previous.findings or []))
-                    reusable_ctx = (not upstream_reran and declared_ok and not review_incomplete
-                                    and nid not in self._repair_resume_rerun)
-                    from .media_review_recovery import pending_media_transport_resume
-                    if (self.resume and previous is not None and reusable_ctx
-                            and not pending_media_transport_resume(self, node)
+                    if (self.resume and previous is not None and not upstream_reran
+                            and declared_ok and not review_incomplete
                             and self.store.reusable(previous, inputs_digest=digest)):
                         self._mark(nid, node, ExecutionState.CACHED,
                                    inputs_digest=digest,
@@ -660,21 +606,20 @@ class Runner:
                     text_reserve = (min(policy.content_parallelism, parallelism - 1)
                                     if policy.content_parallelism else 1)
                     if (node.stage in text_stages and policy.content_parallelism
-                            and sum(n.stage in text_stages for _, n, _ in running.values())
+                            and sum(n.stage in text_stages for _, n in running.values())
                                     >= policy.content_parallelism):
                         # Text depends on earlier reviewed units; keep its pace bounded.
                         continue
                     if (node.stage == 'figures' and parallelism > 1
                             and any(n.stage in text_stages for n in pending.values())
-                            and sum(n.stage == 'figures' for _, n, _ in running.values())
+                            and sum(n.stage == 'figures' for _, n in running.values())
                                     >= parallelism - text_reserve):
                         # A media stage may contain several long model/render
                         # attempts. Leave workers for pending text (including
                         # repairs), then release them when all text is finished.
                         continue
-                    future = pool.submit(copy_context().run, self._execute, node, digest,
-                                         self._generations.get(nid, 0))
-                    running[future] = (nid, node, self._generations.get(nid, 0))
+                    future = pool.submit(copy_context().run, self._execute, node, digest)
+                    running[future] = (nid, node)
                     in_flight.add(nid)
                     dispatched = True
                 if not running:
@@ -685,17 +630,10 @@ class Runner:
                 # 3) 收集结果
                 done, _ = wait(list(running), timeout=0.2, return_when=FIRST_COMPLETED)
                 for future in done:
-                    nid, node, dispatched_generation = running.pop(future)
+                    nid, node = running.pop(future)
                     in_flight.remove(nid)
-                    # ⚠️ 必须**每轮重置**：`future.result()` 抛异常时下面会走 except 分支，
-                    #    但 `result` 会留着**上一轮**的值。第一版没重置，于是"上一个节点的
-                    #    返修请求"会被当成"这个节点的"，而且 `for` 第一轮就会 UnboundLocalError。
-                    result = None
                     try:
-                        result, state = future.result()
-                        if state is None or dispatched_generation != self._generations.get(nid, 0):
-                            # Invalidated while in flight: retry the new generation.
-                            continue
+                        future.result()
                     except BudgetExceeded as exc:
                         self._stop_for_budget(node, exc)
                         self._mark(nid, node, ExecutionState.FAILED,
@@ -719,34 +657,10 @@ class Runner:
                     # 只有**真的执行过**的节点才进这个集合（复用来的不算）：
                     # 它的下游必须重新核验，理由见 `_rerun_nodes` 的说明。
                     self._rerun_nodes.add(nid)
-                    # §4.2.2：阶段只交请求；协调器在这里决定排批次还是停下。
-                    if isinstance(result, StageResult):
-                        try:
-                            self._handle_repair_requests(node, result, pending)
-                        except BudgetExceeded as exc:
-                            self._stop_for_budget(node, exc)
-                        except Cancelled as exc:
-                            self.services.cancel.cancel(str(exc))
-                # A final completed review can confirm a shared correction even
-                # when there were no other pending nodes before this result.
-                self._drain_body_repairs(pending, in_flight)
         finally:
             pool.shutdown(wait=True)
 
         return self._finish(started)
-
-    def _drain_body_repairs(self, pending, in_flight):
-        from .concept_repairs import drain_body_repairs
-        try:
-            drain_body_repairs(self, pending, in_flight)
-        except BudgetExceeded:
-            # The common repair executor has stopped workers and recorded the
-            # target. Keep its active reservation, then collect in-flight work
-            # and finish through the same scheduler as ordinary stage stops.
-            if not self._budget_stop_reason:
-                raise
-        except Cancelled as exc:
-            self.services.cancel.cancel(str(exc))
 
     def _network_event(self, event, fields):
         """Record outage/probe/recovery notes; observers never alter the run."""
@@ -766,7 +680,7 @@ class Runner:
             self.store.emit(KIND_BUDGET_STOP, stage=node.stage, node_id=node.node_id,
                             scope_key=node.scope_key, message=self._budget_stop_reason)
 
-    def _execute(self, node: Node, digest: str, generation: int | None = None):
+    def _execute(self, node: Node, digest: str):
         try:
             self.services.cancel.checkpoint()
             self.services.control.check()
@@ -780,8 +694,7 @@ class Runner:
         started = self.services.wall_clock()
         ctx = StageContext(node=node, request=self._request_obj, plan=self._plan_obj,
                            workspace=self.services.workspace, context=self.services.context,
-                           services=self.services,
-                           repair_batch=self._pending_batch.get((node.scope_key, node.stage)))
+                           services=self.services)
         impl = self.services.stages.get(node.stage)
         try:
             # Concepts is a serial book-wide batch. Its actual API calls carry
@@ -808,17 +721,10 @@ class Runner:
         result.finish()
 
         with self._lock:
-            if generation is not None and generation != self._generations.get(node.node_id, 0):
-                self.store.emit("stage.stale_discarded", stage=node.stage, node_id=node.node_id,
-                                scope_key=node.scope_key, message="输入已被返修失效，拒绝提交旧在途结果")
-                return None, None
             state = NodeState(node_id=node.node_id, stage=node.stage, scope_key=node.scope_key,
                               execution_state=result.execution_state,
                               quality_state=result.quality_state,
-                              attempt=self._attempt_carry.pop(
-                                  node.node_id,
-                                  int(self._states.get(node.node_id).attempt
-                                      if self._states.get(node.node_id) else 0)) + 1,
+                              attempt=self._states[node.node_id].attempt + 1 if node.node_id in self._states else 1,
                               inputs_digest=digest,
                               outputs=[o.as_dict() for o in result.outputs],
                               error=result.error, findings=list(result.findings),
@@ -828,8 +734,6 @@ class Runner:
                        inputs_digest=digest, outputs=state.outputs, error=state.error,
                        findings=state.findings, attempt=state.attempt,
                        usage_ref=state.usage_ref, started_at=state.started_at)
-            # 这一格是"一次性"的：节点跑完就消费掉，避免它影响同一阶段以后的正常运行。
-            self._pending_batch.pop((node.scope_key, node.stage), None)
             # 记下阶段声明的"实际读过的文件"，resume 时靠它重新读盘校验
             self._record_declared_inputs(node, result)
         kind = {ExecutionState.SUCCEEDED: KIND_STAGE_FINISHED,
@@ -850,61 +754,6 @@ class Runner:
         from ..contracts.request import RunRequest
         return RunRequest.from_dict(_json.loads(self.store.request_path.read_text(encoding="utf-8")))
 
-
-    # ── 统一返修：协调器是唯一入口（§4.2）
-    def _repair_state(self, unit_id: str) -> UnitRepairState:
-        """取（或建）单元的返修账。**resume 时从 state.json 恢复**，不重置计数。"""
-        if unit_id not in self._repair_states:
-            raw = (self.store.load_state().get("repair_states") or {}).get(unit_id)
-            self._repair_states[unit_id] = (UnitRepairState.from_dict(raw) if raw
-                                            else UnitRepairState(unit_id=unit_id))
-        return self._repair_states[unit_id]
-
-    def _persist_repair_states(self) -> None:
-        payload = dict(self.store.load_state().get('repair_states') or {})
-        payload.update({uid: st.as_dict() for uid, st in self._repair_states.items()})
-        self.store.set_status(self.store.load_state().get("status") or "running",
-                              repair_states=payload)
-
-    def _recover_interrupted_repairs(self, nodes):
-        """Close an interrupted reservation without refunding object attempts.
-
-        Re-run its reviewer against the actual current artifact. Its valid cached
-        verdict can be reused; the coordinator then spends only remaining rounds.
-        Candidate generation is not re-run merely because its repair was interrupted.
-        """
-        for unit, raw in (self.store.load_state().get('repair_states') or {}).items():
-            if not raw.get('active_batch_id'):
-                continue
-            state = self._repair_state(unit)
-            deferred = bool(state.active_batch_context.get('deferred'))
-            origin = state.active_batch_context.get('origin_node_id')
-            if origin not in nodes:
-                origin = 'text_audit:' + unit
-            if origin not in nodes:
-                # 修改计划 B6：本次续跑范围不含该单元的审核节点。延期标记原样保留给包含它的运行；
-                # 已排的中断批次照旧结束，但写明没有重核、剩余轮次未用的原因，不归为额度耗尽。
-                if deferred:
-                    continue
-                reason = '本次续跑范围不含该单元的审核节点；未重核，剩余返修轮次未使用（不是额度耗尽）'
-                state.history.append({'batch_id': state.active_batch_id, 'state': 'interrupted_closed',
-                                      'rerun': False, 'not_rerun_reason': reason})
-                state.active_batch_id = None
-                state.active_batch_context = {}
-                self.store.emit('repair.batch.interrupted_closed', scope_key=unit,
-                                message='中断批次已结束：' + reason, not_rerun_reason=reason)
-                continue
-            state.history.append({'batch_id': state.active_batch_id,
-                                  'state': 'deferred_resumed' if deferred else 'interrupted_closed',
-                                  'reason': ('取消时延期的返修：重核当前对象后按原规则排批次（未消耗轮次）' if deferred else
-                                             '恢复时保留已消费次数，重核当前对象后仅安排剩余轮次')})
-            state.active_batch_id = None
-            state.active_batch_context = {}
-            self._repair_resume_rerun |= {origin} | self._dependent_closure({origin})
-            self.store.emit('repair.batch.interrupted_closed', scope_key=unit,
-                            message=('取消时延期的返修：重新核实当前产物后再排' if deferred else
-                                     '中断批次已结束；已消费对象次数保留，重新核实当前产物'))
-        self._persist_repair_states()
 
     def _publish_run_status(self, pending, in_flight, network_down):
         """修改计划 E3/E5（并入 G1）：运行状态写各通道实际在途数与等待原因（约每 2 秒一次）。"""
@@ -929,7 +778,8 @@ class Runner:
         from ..core.jsonio import read_json_soft
         lessons = [n for n in self.graph.nodes if n.stage == 'lesson']
         renders = [n for n in self.graph.nodes if n.stage == 'render']
-        if not lessons or not renders:
+        if (not lessons or not renders
+                or any(nodes[nid].stage in ('text_audit', 'figures') for nid in failed)):
             return False, []
         if any(not (self._states.get(n.node_id) and self._states[n.node_id].finished_ok()) for n in lessons + renders):
             return False, []
@@ -949,358 +799,6 @@ class Runner:
         if needs:
             notes.append(f'{len(needs)} 个阶段待复核或未核实')
         return True, notes
-
-    def _unit_node_ids(self, unit_id: str) -> dict[str, str]:
-        """该单元"阶段名 → node_id"。返修批次要按阶段找节点，不按字符串猜。
-
-        修改计划 E2/E6：按阶段粒度精确匹配。单元级阶段只认本单元自己的节点——
-        章 key 同时是章引言单元的 id，旧写法会在本单元不在范围内时退到章引言的
-        节点，误用其他节的额度；只有章级阶段（如 render）才匹配章 key。
-        """
-        from .graph import GRAIN_CHAPTER, GRAIN_UNIT, STAGE_BY_NAME
-        chapter = unit_id.split("-", 1)[0]
-        out = {}
-        for nid, node in self.graph.by_id().items():
-            spec = STAGE_BY_NAME.get(node.stage)
-            grain = spec.grain if spec is not None else None
-            wanted = ((unit_id,) if grain == GRAIN_UNIT else (chapter,) if grain == GRAIN_CHAPTER
-                      else ("scope", unit_id, chapter) if grain is None else ("scope",))
-            if node.scope_key in wanted:
-                out[node.stage] = nid
-        return out
-
-    def _owner_stage(self, owner: str, unit_id: str = "", artifact_id: str = "") -> str:
-        """责任角色 → 生产阶段。§5.1 的角色集合是冻结的，映射也固定。
-
-        ⚠️ `reviewer` 的正位是 `text_audit`（补齐依据与逐条标准）。但该阶段
-        **尚未插入生产阶段表**（见 `graph.py` 的说明），所以这里在单元节点表里
-        找不到它时回退到 `audit` —— 回退是**显式**的，而且只在目标阶段真的不存在时发生，
-        不是"随便找个阶段顶上"。
-        """
-        if owner == "reviewer" and artifact_id.startswith(("visual:", "svg:")):
-            return "figures"
-        stage = {"lesson": "lesson", "visual_planner": "figures",
-                 "visual_renderer": "figures", "interaction": "interaction",
-                 "reviewer": "text_audit"}.get(owner, "")
-        if stage and unit_id:
-            known = self._unit_node_ids(unit_id)
-            if stage not in known and stage == "text_audit" and "audit" in known:
-                return "audit"
-        return stage
-
-    def _job_stage(self, job, unit_id: str = "") -> str:
-        if self.graph.graph_version != GRAPH_VERSION:
-            return self._owner_stage(job.owner, unit_id, job.artifact_id)
-        routes = [self._repair_routes.get(ticket_id) for ticket_id in job.ticket_ids]
-        if any(route is None for route in routes):
-            raise ContractError("当前图返修必须为每个工单提供 RepairRouteV1")
-        from .repair import RepairRouteV1
-        stages = {RepairRouteV1.from_dict(route).target_stage for route in routes}
-        if len(stages) != 1:
-            raise ContractError("同一返修作业包含不同目标阶段，必须拆分 directive")
-        return stages.pop()
-
-    def _register_repair_routes(self, node, result):
-        from .repair import RepairRouteV1
-        routes = {route["ticket_id"]: RepairRouteV1.from_dict(route) for route in result.repair_routes}
-        if len(routes) != len(result.repair_routes):
-            raise ContractError("RepairRouteV1 不得重复声明同一工单")
-        wanted = {ticket for directive in result.repair_requests for ticket in directive.ticket_ids}
-        if set(routes) != wanted:
-            raise ContractError("RepairRouteV1 必须与本次 repair_requests 工单集合完全一致")
-        owner_targets = {"lesson": {"lesson"}, "visual_planner": {"media_plan", "figures"},
-                         "visual_renderer": {"figures", "render"}, "interaction": {"interaction"},
-                         "reviewer": {"text_audit", "media_plan", "figures", "audit", "interaction", "render"}}
-        for directive in result.repair_requests:
-            stages = set()
-            for ticket in directive.ticket_ids:
-                route = routes[ticket]
-                if route.origin_stage != node.stage:
-                    raise ContractError("RepairRouteV1 origin_stage 必须是提交工单的实际阶段")
-                if route.target_artifact_id not in directive.artifact_hashes:
-                    raise ContractError("RepairRouteV1 target_artifact_id 与 directive 绑定不符")
-                if route.target_stage not in owner_targets.get(directive.owner, set()):
-                    raise ContractError("RepairRouteV1 目标阶段与 owner 权限不符")
-                if directive.owner == "reviewer" and route.target_artifact_kind not in {"evidence", "media_evidence"}:
-                    raise ContractError("reviewer 只负责证据补充，不能修改业务内容")
-                stages.add(route.target_stage)
-                self._repair_routes[ticket] = route.as_dict()
-            if len(stages) != 1:
-                raise ContractError("一个 directive 不得路由到多个目标阶段")
-
-    def _handle_repair_requests(self, node: Node, result: StageResult, pending: dict) -> None:
-        """阶段交了返修请求 → 让协调器决定修不修，并**同步**执行它排出的批次。
-
-        为什么同步、就地：批次必须串行（同单元不许并发改），而且下游在批次收尾前
-        不许消费旧产物 —— 把它塞进线程池就同时破坏这两条。§4.2.4 要的正是这个。
-        """
-        directives = list(getattr(result, "repair_requests", ()) or ())
-        if self.graph.graph_version == GRAPH_VERSION:
-            self._register_repair_routes(node, result)
-        if not directives:
-            return
-        units = {directive.unit_id for directive in directives}
-        if len(units) != 1:
-            raise ContractError("一次返修请求必须属于同一单元")
-        unit_id = units.pop()
-        state = self._repair_state(unit_id)
-        # Compare the candidate that actually received this judgment. Diagnostics,
-        # generation journals and host revision counters are not body progress.
-        from ..core.jsonio import read_json_soft
-        for directive in directives:
-            for artifact, claimed_hash in directive.artifact_hashes.items():
-                current_hash = claimed_hash
-                if artifact == 'lesson:'+unit_id:
-                    head = read_json_soft(self.store.work/'products/content'/unit_id/'current.json') or {}
-                    ref = head.get('content_ref') or {}
-                    candidate = read_json_soft(Path(ref['path'])) if ref.get('path') else None
-                    if isinstance(candidate,dict):
-                        candidate.pop('revision',None)
-                        if self._review_enabled:
-                            # The same lesson repair may now add an animation
-                            # without changing correct prose. Count that actual
-                            # request change as progress, not a new budget.
-                            media_ref = head.get('author_media_ref') or {}
-                            media = read_json_soft(Path(media_ref['path'])) if media_ref.get('path') else {}
-                            current_hash = digest_of({'content':candidate,
-                                'author_media':(media or {}).get('requirements')}, check=False)
-                        else:
-                            current_hash = digest_of(candidate,check=False)
-                    else:
-                        # Synthetic/legacy stages have no content head. A newly
-                        # rejected response still supplies its own changed hash.
-                        if not any(t.startswith('ticket-content-rejected-') for t in directive.ticket_ids):
-                            target_id = self._unit_node_ids(unit_id).get('lesson')
-                            hashes = self._node_output_hashes(target_id) if target_id else []
-                            current_hash = hashes[-1] if hashes else state.artifact_heads.get(artifact,claimed_hash)
-                state.artifact_heads[artifact] = current_hash
-        candidate_before = tuple(sorted((str(k),str(v)) for k,v in state.artifact_heads.items()))
-        if self.services.cancel.cancelled and not state.active_batch_id:
-            # 修改计划 B6：运行正在取消时不排返修批次、不消耗轮次（CH09-S02-SS06 曾在取消瞬间
-            # 排出批次、扣掉一轮却什么也没修）。留一个延期标记，续跑时重核该单元再排。
-            state.active_batch_id = 'deferred-on-cancel:' + node.node_id
-            state.active_batch_context = {'origin_node_id': node.node_id, 'deferred': True}
-            self._persist_repair_states()
-            self.store.emit("repair.deferred", stage=node.stage, node_id=node.node_id, scope_key=unit_id,
-                            message="运行正在取消：返修未排、未消耗轮次；续跑时重新核实后再排")
-            return
-        from .media_review_recovery import resume_media_review_batch
-        recovered = resume_media_review_batch(self, node, directives, state)
-        decision = recovered or self._repair.plan(directives, state)
-        if isinstance(decision, StopDecision):
-            state.stopped_reason = decision.reason
-            self._persist_repair_states()
-            self.store.emit("repair.stopped",
-                            stage=node.stage, node_id=node.node_id, scope_key=unit_id,
-                            message=f"停止自动返修：{decision.reason}",
-                            **decision.as_dict())
-            return
-
-        batch = decision
-        state.active_batch_id = batch.batch_id
-        state.active_batch_context = {'origin_node_id': node.node_id, 'batch': batch.as_dict(),
-            'directives': [d.as_dict() for d in directives], 'routes': list(result.repair_routes)}
-        self.store.emit("repair.batch.planned", stage=node.stage, node_id=node.node_id,
-                        scope_key=unit_id,
-                        message=(f"排返修批次 {batch.batch_id[:12]}（第 {batch.round} 批"
-                                 f"{'，消耗内容轮次' if batch.consumes_content_round else '，证据修复'}）"),
-                        **batch.as_dict())
-
-        stages_by_name = self._unit_node_ids(unit_id)
-        invalidated: set[str] = set()
-        followups = []
-        # Reserve a content batch once, before its first job. Failed jobs and
-        # crashes must not give back a consumed attempt on resume.
-        if batch.consumes_content_round:
-            state.content_rounds_used += 1
-            for artifact in {job.artifact_id for job in batch.jobs if job.kind != 'evidence_format'}:
-                state.content_rounds_by_artifact[artifact] = state.content_rounds_by_artifact.get(artifact, 0)+1
-        for job in batch.jobs:
-            if job.kind == "evidence_format" and recovered is None:
-                for ticket_id in job.ticket_ids:
-                    state.evidence_attempts_by_verdict[ticket_id] = state.evidence_attempts_by_verdict.get(ticket_id, 0) + 1
-        self._persist_repair_states()
-        stage_outcomes = {}
-        dispatched_feedback = deepcopy(state.patch_feedback_by_artifact)
-        for job in batch.jobs:
-            stage_name = self._job_stage(job, unit_id)
-            target_id = stages_by_name.get(stage_name)
-            if target_id is None:
-                self.store.emit("repair.job.skipped", scope_key=unit_id,
-                                message=f"没有 {stage_name!r} 节点可承接 {job.owner} 的作业",
-                                job_id=job.job_id, owner=job.owner,
-                                artifact_id=job.artifact_id, job_kind=job.kind,
-                                ticket_ids=list(job.ticket_ids))
-                continue
-            target = self.graph.by_id()[target_id]
-            if stage_name not in stage_outcomes:
-                before = self._node_output_hashes(target_id)
-                stage_batch = replace(batch, jobs=tuple(j for j in batch.jobs
-                    if self._job_stage(j, unit_id) == stage_name))
-                repair_inputs_digest = self.inputs_digest(target)
-                try:
-                    outcome = self._run_repair_job(target, job, stage_batch)
-                except (BudgetExceeded, Cancelled):
-                    if stage_name == "figures" and all(j.kind == "evidence_format" for j in stage_batch.jobs):
-                        state.history.append({"batch_id": batch.batch_id, "state": "transport_interrupted"})
-                        state.active_batch_id = None
-                        self._persist_repair_states()
-                    raise
-                stage_outcomes[stage_name] = (before, outcome)
-                if outcome.get("ok"):
-                    previous = self._states.get(target_id)
-                    repaired_result = outcome["result"]
-                    self._mark(target.node_id, target, ExecutionState.SUCCEEDED,
-                               quality_state=QualityState(str(outcome.get("quality") or "not_checked")),
-                               inputs_digest=repair_inputs_digest,
-                               attempt=self._attempt_carry.pop(target_id, previous.attempt if previous else 0) + 1,
-                               outputs=outcome.get("outputs") or [],
-                               error=repaired_result.error, findings=repaired_result.findings,
-                               usage_ref=repaired_result.usage_ref or "",
-                               started_at=repaired_result.started_at)
-                    self._record_declared_inputs(target, repaired_result)
-                    self._rerun_nodes.add(target_id)
-                if outcome.get("result") and outcome["result"].repair_requests:
-                    followups.append((target, outcome["result"]))
-            before, outcome = stage_outcomes[stage_name]
-            # R2-4：正文答复被拒时，宿主把**合并反馈**（位置 + 怎么算过）挂在 finding 上，
-            # 这里持久化给下一轮重写用。（旧的 CONTENT_PATCH_REJECTED 随补丁协议删除。）
-            result_feedback = [row.get('feedback') for row in getattr(outcome.get('result'),'findings',())
-                               if row.get('code') in ('CONTENT_REJECTED','CONTENT_PATCH_REJECTED')]
-            if not outcome.get('ok') and target.stage=='lesson':
-                for feedback in result_feedback:
-                    if (isinstance(feedback,dict) and feedback.get('artifact_id')==job.artifact_id
-                            and set(feedback.get('ticket_refs',[]))==set(job.ticket_ids)):
-                        state.patch_feedback_by_artifact[job.artifact_id]=deepcopy(feedback)
-                        # Persist received rejection evidence before reporting job
-                        # completion; an interrupted batch keeps its charged round.
-                        self._persist_repair_states()
-            elif outcome.get('ok'):
-                state.patch_feedback_by_artifact.pop(job.artifact_id,None)
-            after = list(outcome.get("digests") or [])
-            applied = bool(outcome.get("ok")) and bool(after) and before != after
-            effect = self._repair.accept_result(
-                job, PatchOutcome(applied=applied,
-                                  reason="" if applied else str(outcome.get("reason") or "")),
-                revision_hash=(sorted(after)[-1] if after else ""))
-            invalidated |= set(effect["invalidated"])
-            self.store.emit("repair.job.finished", stage=target.stage,
-                            node_id=target.node_id, scope_key=unit_id,
-                            message=(f"{job.owner} 的作业 {'已改' if applied else '未改'}"
-                                     f"{'' if applied else '（' + str(outcome.get('reason') or '内容未变化') + '）'}"
-                                     f"：{job.job_id}"),
-                            effect=effect, content_rounds_used=state.content_rounds_used,
-                            job_reason=str(outcome.get("reason") or ""),
-                            job_id=job.job_id, owner=job.owner,
-                            artifact_id=job.artifact_id, job_kind=job.kind,
-                            ticket_ids=list(job.ticket_ids))
-
-        state.active_batch_id = None
-        state.active_batch_context = {}
-        # 记下作业之后的 artifact 头用于下一批的版本绑定；
-        # R3-3：早停要"正文与判词都没变" —— 正文摘要一起记下来。
-        for job in batch.jobs:
-            head_node = stages_by_name.get(self._job_stage(job, unit_id))
-            heads = self._node_output_hashes(head_node) if head_node else []
-            if heads:
-                state.artifact_heads[job.artifact_id] = heads[-1]
-        state.last_candidate_signature = self._repair.signature(directives,
-                                                               state.artifact_heads,
-                                                               dispatched_feedback)
-        state.last_candidate_content = candidate_before
-        self._persist_repair_states()
-
-        # 失效的下游重新入调度：**不拿旧产物接着跑**（§9）。
-        # ⚠️ 刚承接作业的那个阶段要排除掉：它这次运行本身**就是**新版本，
-        #    再排一次等于同一份内容白跑两遍（还会多花一次模型调用）。
-        repaired = {stages_by_name[self._job_stage(job, unit_id)] for job in batch.jobs
-                    if self._job_stage(job, unit_id) in stages_by_name}
-        if self.graph.graph_version == GRAPH_VERSION:
-            invalidated_nodes = self._dependent_closure(repaired) - repaired
-        else:
-            invalidated_nodes = {stages_by_name[name] for name in invalidated
-                                 if name in stages_by_name} - repaired
-        for nid in sorted(invalidated_nodes):
-            stage_name = self.graph.by_id()[nid].stage
-            with self._lock:
-                self._generations[nid] = self._generations.get(nid, 0) + 1
-                # ⚠️ pop 会把"跑过几次"一起丢掉：重排后 attempt 从 1 重新数，
-                #    于是"重跑过的节点 attempt 应当 >= 2"这类断言看到的是 1。
-                #    次数是审计信息，不能因为重新排队就归零 —— 先把它带过去。
-                _prev = self._states.get(nid)
-                if _prev is not None:
-                    self._attempt_carry[nid] = int(_prev.attempt or 0)
-                self._states.pop(nid, None)
-            # 重跑它的原因要带上：核验方（audit）靠它知道该核哪些工单
-            batch_key = (self.graph.by_id()[nid].scope_key, stage_name)
-            if self.graph.graph_version == GRAPH_VERSION:
-                # Invalidating a consumer is not authorization to execute every
-                # upstream repair there. Only the content reviewer needs content
-                # jobs to verify closure; ordinary media consumers rebuild normally.
-                relevant_jobs = tuple(job for job in batch.jobs
-                    if self._job_stage(job, unit_id) == stage_name
-                    or stage_name == "text_audit" and self._job_stage(job, unit_id) == "lesson")
-                if relevant_jobs:
-                    self._pending_batch[batch_key] = replace(batch, jobs=relevant_jobs)
-                else:
-                    self._pending_batch.pop(batch_key, None)
-            else:
-                self._pending_batch[batch_key] = batch
-            pending[nid] = self.graph.by_id()[nid]
-            self.store.emit("repair.node.invalidated", stage=stage_name, node_id=nid,
-                            scope_key=unit_id,
-                            message=f"{batch.batch_id[:12]} 改动后失效，重新排入调度")
-
-        # A reviewer may turn an incomplete diagnosis into a ready content
-        # ticket. Its new directive must re-enter the same bounded coordinator.
-        for followup_node, followup_result in followups:
-            self._handle_repair_requests(followup_node, followup_result, pending)
-
-    def _node_output_hashes(self, node_id: str) -> list[str]:
-        state = self._states.get(node_id)
-        if state is None:
-            return []
-        return sorted(str(o.get("content_digest") or o.get("hash") or "")
-                      for o in (state.outputs or []))
-
-    def _run_repair_job(self, target: Node, job, batch: RepairBatch) -> dict:
-        """执行一个具名作业：**用现有阶段执行器**再跑一次目标阶段，带上批次。
-
-        这就是 §4.2.4 要的"由现有 executor 执行具名 RepairJob"，
-        而不是在工作线程里偷偷调用整条 pipeline。
-        """
-        try:
-            self.services.cancel.checkpoint()
-            self.services.control.check()
-        except BudgetExceeded as exc:
-            self._stop_for_budget(target, exc)
-            raise
-        except Cancelled:
-            raise
-        ctx = StageContext(node=target, request=self._request_obj, plan=self._plan_obj,
-                           workspace=self.services.workspace, context=self.services.context,
-                           services=self.services, repair_batch=batch,
-                           repair_feedback=deepcopy(self._repair_state(job.unit_id).patch_feedback_by_artifact.get(job.artifact_id)))
-        impl = self.services.stages.get(target.stage)
-        try:
-            with self.services.control.work_scope(ExecutionScope(self.store.run_id, target.scope_key, target.stage)):
-                outcome = impl(ctx)
-        except BudgetExceeded as exc:
-            self._stop_for_budget(target, exc)
-            raise
-        except Cancelled:
-            raise
-        except Exception as exc:                       # noqa: BLE001
-            return {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
-        if not isinstance(outcome, StageResult) or not outcome.feeds_downstream:
-            return {"ok": False,
-                    "result":outcome if isinstance(outcome,StageResult) else None,
-                    "reason": (outcome.error or {}).get("reason", "返修阶段未成功返回")
-                    if isinstance(outcome, StageResult) else "返修阶段返回值不是 StageResult"}
-        return {"ok": True, "reason": "", "state": outcome.execution_state.value,
-                "quality": outcome.quality_state.value, "job": job.job_id, "result": outcome,
-                "outputs": [o.as_dict() for o in outcome.outputs],
-                "digests": sorted(str(o.content_digest or "") for o in outcome.outputs)}
 
     def _load_plan(self):
         from ..contracts.scope import ScopePlan

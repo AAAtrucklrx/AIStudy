@@ -14,29 +14,13 @@ FAILURE_CATEGORY_LABELS = {
     'interrupted_unknown': '未知中断',
 }
 
-#: 修改计划 D3：媒体 verified 的含义。
-MEDIA_VERIFIED_SCOPE = '媒体“已核实”只表示完成状态画面审核通过，不包含连续运动、音画同步和浏览器实播。'
-
-
 def failure_category(kind):
     return FAILURE_CATEGORY_LABELS.get(str(kind or ''), '未知中断' if not kind else str(kind))
 
 
 def media_doubt_tier(row):
-    """修改计划 D2：fail → 确定错误；有 action 的 needs_review → 可修疑点；其余 needs_review → 未确认（仅记录）。
-
-    单纯看不清不触发重做；这里只决定页面与报告的措辞。
-    """
-    report = (row or {}).get('validation') or {}
-    verdicts = [v for v in (report.get('verdicts') or report.get('raw_verdicts') or []) if isinstance(v, dict)]
-    if any(v.get('status') == 'fail' for v in verdicts):
-        return '确定错误'
-    doubts = [v for v in verdicts if v.get('status') == 'needs_review']
-    if any(str(v.get('action') or '').strip() for v in doubts):
-        return '可修疑点'
-    if doubts:
-        return '未确认（仅记录）'
-    return ''
+    status = (row.get('review_outcome') or {}).get('status')
+    return {'fail': '确定错误', 'warn': '建议', 'skipped': '未核实'}.get(status, '')
 
 
 def media_dimensions(row):
@@ -63,35 +47,34 @@ def lesson_failure_records(state, unit):
     """The author's terminal cause, without repeated downstream blocked errors."""
     records=[]; seen=set()
     for _,node in sorted(((state or {}).get('nodes') or {}).items()):
-        if (node.get('scope_key')!=unit or node.get('stage')!='lesson'
-                or node.get('execution_state') not in {'failed','blocked'}):
+        if (node.get('scope_key')!=unit or node.get('stage') not in ('lesson', 'text_audit')
+                or node.get('execution_state') not in {'failed','blocked'}
+                or (node['stage'] == 'text_audit' and node['execution_state'] != 'failed')):
             continue
         error=node.get('error')
         reason=error.get('reason') if isinstance(error,dict) else error
         if isinstance(reason,str) and reason.strip() and reason not in seen:
-            records.append({'stage':'lesson','reason':reason})
+            records.append({'stage':node['stage'],'reason':reason})
             seen.add(reason)
     return records
 
 
 def reader_problem_summary(data, selected, state=None):
     """One visible entry per unresolved unit, including absent reader documents."""
-    def states(review):
-        return [review.get('status'), *(status for parent in review.get('upstream', []) for status in states(parent))]
     records=[]
     for unit in selected:
         row=data['units'].get(unit) or {}
         review=row.get('review_outcome') or {}
-        if ((not review_enabled()) or review.get('status')=='verified') and row.get('reader_document') and not row.get('diagnostic_problems'):
+        if ((not review_enabled()) or review.get('status') in ('pass', 'warn')) and row.get('reader_document') and not row.get('diagnostic_problems'):
             continue
         available=bool(row.get('reader_document'))
-        status='missing' if not available else 'known_error' if 'known_error' in states(review) else 'unverified'
+        status='missing' if not available else review.get('status', 'skipped')
         root_reasons=[] if available else [p['reason'] for p in lesson_failure_records(state,unit)]
-        reasons=list(dict.fromkeys([*root_reasons,*review.get('reasons',[]),
+        reasons=list(dict.fromkeys([*root_reasons,*(issue['message'] for issue in review.get('issues', [])),
             *((f"【{p['tier']}】" if p.get('tier') else '')+str(p['reason'])
               for p in row.get('diagnostic_problems',[]) if p.get('reason'))]))
         records.append({'unit_id':unit,'status':status,
-            'label':{'missing':'未生成','known_error':'确定错误','unverified':'未核实'}[status],
+            'label':{'missing':'未生成','fail':'确定错误','skipped':'未核实','pass':'通过','warn':'有建议'}[status],
             'reasons':reasons or ['正文尚未生成' if not available else '尚无完整审核证据']})
     return records
 

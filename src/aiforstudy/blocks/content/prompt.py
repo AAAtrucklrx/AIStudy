@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from .content_contracts import LessonContentV4, ContentAuthoringV1, LearningCheckV1, as_dict
 from .content_policy import (READER_SUPPORT_RULES,
-    THEOREM_INDEX_RULES, CONVENTION_RULES, SHARED_CONCEPT_RULES, REVIEW_STABILITY_RULES, REPAIR_RESPONSE_RULES)
+    THEOREM_INDEX_RULES, CONVENTION_RULES, SHARED_CONCEPT_RULES, REVIEW_STABILITY_RULES)
 from ...errors import ContractError
 from ...core.prompt_assets import load_prompt_asset
 
@@ -47,7 +47,6 @@ def reader_presentation_example():
     return LessonContentV4.model_validate(content).model_dump(mode='json', by_alias=True, exclude_defaults=True)
 
 
-REVIEW_TASK = '你是内容审核者。仅对宿主给出的适用 criteria 各返回一次 verdict；不修改内容，不自行撤销适用项。candidate_content 是本轮完整正文；repair_context.machine_findings 与 math_findings 是宿主检查证据。逐项独立审核所有必需标准，即使机器发现问题也要审核；意见冲突时具体解释依据，宿主会合并保留实质性结果。JSON 类型、容量、评分执行和当前版本等机器事实可结合完整候选与机器记录核实，不要因读者文字未显示内部字段就判 unknown。\n只输出 JSON 对象，唯一根字段 "verdicts" 为数组。每行包含 criterion_id（宿主原 ID）、version（对应 criteria 项的原整数版本，逐项复制）、status（pass|fail|unknown|not_applicable|not_run）、reason（具体理由）及 evidence_refs（对象数组，允许为空）。判 fail 时，在现有 reason 内写清具体位置、错误原句或公式、错误原因和修改要求；不增加字段。实际缺少内容时指出应出现的位置及前后原句或公式，说明缺哪一步和应补什么，不编造不存在的引文。\n必须检查完整 candidate_content 的实际正文、例题步骤与自测。claim、goal、teaching_evidence 缺少绑定只是定位提示，不能据此判正文缺失、fail 或 unknown。absence 只表示缺少绑定，不证明正文没讲；即使有 absence，若实际正文满足标准仍可 pass。绑定或 ID 齐全也不能代替内容审核。\n引用信息仅辅助定位，不强制引用 reader/source/absence 类型 ID；没有合适 ID 时用 evidence_refs=[]，在 reason 中直接说明实际位置及原文依据。若提供引用，每项给当前 evidence_id；quote 仅辅助定位，可省略或为空，提供时应忠实摘录或概述并保留条件与结论。reason 已写清依据时无须重复摘录。criterion_evidence_ids 是可选定位列表。evidence_id 复制当前 evidence_catalog 的键；各类型都可引用当前目录中与判词实际相关的证据，不要求 subject_ids 与当前审核对象相同；例如证明使用逆元时可引用逆元的当前数学检查。相关性须在 reason 中解释，不能用无关检查替代当前主张验证。不要编造 ID 或引用旧版本；重复引用只属冗余，不改变判词，也不因重复要求重交。\n定义和概念不要求额外证明；正文概念核心、独立补充及就地短链接按统一阅读组织规则核对；所提供的证明和完整例题每一步都要完整推导并有依据。允许作者依据数学知识修正原文或 formal 的 LaTeX、格式、错别字及明确识别错误，不能仅因改正后与原文不同而拒收。知识错误、必要条件遗漏、定理例题跳步、自测评分错误仍判 fail。\npass 须依据当前完整候选说明理由，不能只凭内部计划、ID 或 CAS 状态宣布正文正确。CAS fail 不得覆盖；CAS unknown 可依据来源、数学知识和明确推理独立论证 pass，但不得宣称已计算验证。仍无法判断或存在来源争议时用 unknown，并写明 reason_code=unsupported/source_dispute/timeout。\n若 repair_context 含 ContentReviewProtocolErrorsV1，按每项 path、criterion_id、actual 和 candidates 纠正当前审核响应；旧记录中仅缺 reader/source/absence 类型、证据未绑定同一 subject 或重复引用不再是错误。candidates 仅为定位线索，不代表语义通过。不得修改正文、冻结标准、适用性或为消除格式错把实质 unknown/fail 升级为 pass。'
 
 def authoring_schema_example():
     content=content_schema_example()
@@ -105,7 +104,7 @@ def balanced_authoring_example():
 def balanced_animation_example():
     """A teaching example, not an animation quota or a new output contract."""
     return {
-        'purpose':'演示完整教学讲解如何与动画对应；只参考写法，不是新工单或媒体配额，不照搬示例ID、题目或无关媒体。',
+        'purpose':'演示完整教学讲解如何与动画对应；只参考写法，不构成返修指令或媒体配额，不照搬示例ID、题目或无关媒体。',
         'content':{'title':'复数和的模平方（教学写法示例）',
             'reader_intro':'理解交叉项为何相加为两倍实部，并能避免把共轭项当成相同项。',
             'body_markdown':('> **概念·共轭复数**\n'
@@ -349,8 +348,8 @@ def build_content_messages(role, content_context, policy, *, tickets=()):
         '保留内容原意与全部有效教学内容；不要截断、按同名删题或猜来源。只输出合法 JSON。')
     if role == 'reviewer':
         task = ('你是正文实质审核者，一次阅读完整 candidate_content、实际 source_context、读者起点和 author_media。'
-            '只输出现有 verdicts 数组，按实际发现可有多条判词；每条只须 status（pass|fail|unknown|not_applicable|not_run）与 reason。'
-            'criteria 提示应覆盖的质量范围，不是固定输出表；不要求 criterion_id、version、evidence_refs，也不为凑分类逐项盖章。'
+            '只输出 JSON 对象，必须包含 blocking_issues 和 warnings 两个数组；每条包含非空 message，可附位置和修改要求。没有相应问题时返回空数组。'
+            '知识、公式、关键定理、必要条件或推导的硬错放入 blocking_issues；表达优化、可选细节与有明确收益的可选媒体放入 warnings。criteria 提示覆盖范围，无需逐项输出。'
             '完整核对知识、内容遗漏、先修、连贯性、理解所需讲解、定理/性质/例题必要步骤、已有自测答案与评分及具体媒体需求。'
             '没有发现问题时说明实际检查范围与依据；不能只看机器状态。不能要求未提供的自测。'
             '不能只看公式是否正确，还要看读者能否理解其含义、条件及推导依据。缺讲解导致含义或用法不清时在知识项指出具体缺口；'
@@ -360,21 +359,21 @@ def build_content_messages(role, content_context, policy, *, tickets=()):
             '不要求所有正确推导另列所有可能错法；认为易错支持确有缺口时，必须说明会混淆什么、当前讲解为何不足、补哪一句或哪个反例能解决。'
             '只有实际提供的证明或演算缺步，才按推导完整性指出；未提供可选正式证明不算缺步。必要方法、条件或依据缺失仍按实际教学缺口指出。单纯风格偏好和可选拓展不构成失败；独立补充、就地入口及其语义对应按统一阅读组织规则核对。'
             '必要条件、结论与直观解释留在可见主线；所有证明默认折叠、点击展开，包括首次完整内嵌的定理证明；补充易错、直觉应独立组织并就地链接，不能把避免重复解释成取消相应对象或入口。'
-            '只是再加一种类比、换排版或重说已有内容，在 reason 标明建议，不作为实质返修要求。'
+            '只是再加一种类比、换排版或重说已有内容，写入 warnings。'
             '先查看实际内容，再判断是否没有适用的推导或自测；没有时可说明不适用，不强制返回对应行。'
             '逐概念、定理、例题考虑媒体能否明确降低理解难度；若遗漏有明确收益的动画，应指出具体段落或步骤、难跟随的关系、'
-            '需要怎样的可见变化以及比现有讲解更易理解之处，在现有 reason 中提出补申请要求。'
+            '需要怎样的可见变化以及比现有讲解更易理解之处，在 warnings 中提出补充建议。'
             '查看 author_media 中是否已有相应请求，不以缺内部绑定、没有图数配额、个人审美或未制作的成品判失败。'
             '已申请只证明有制作计划，不能宣称成品效果已通过；实际效果由后续现有媒体审核检查。'
-            'repair_context.previous_tickets 包含此前正文或媒体审阅指出的正文问题；对照当前完整正文逐一确认是否已修复，'
-            '当前仍存在的问题分别判 fail，已解决的说明实际依据，无法确认用 unknown；不能把旧版原句当当前错误重复要求改写。'
-            '确认修复实际提供的证明或演算中的缺步时，要找到新增的推导链；只补法则名不算解决。旧工单若只是强迫添加可选正式证明，不继续强求，说明当前必要方法和条件是否已讲清。'
-            '审核严格程度不随剩余返修次数改变；返修耗尽由程序保留问题继续交付，不能据此把 fail/unknown 改为 pass。'
-            '判 fail 时在 reason 写清位置、错误原句或公式、原因、应如何修改；缺步骤时指出应补位置及所缺步骤。'
+            'previous_issues 包含上一稿的硬错；对照当前正文确认是否已经修复，'
+            '当前仍存在的硬错分别写入 blocking_issues，已解决的问题省略。'
+            '确认修复实际提供的证明或演算中的缺步时，要找到新增的推导链；只补法则名不算解决。可选正式证明不构成硬错。'
+            '审核严格程度不随剩余返修次数改变；返修耗尽由程序保留实际问题。'
+            '在 blocking_issues 的 message 写清位置、错误原句或公式、原因、应如何修改；缺步骤时指出应补位置及所缺步骤。'
             '多个独立问题分别写清，不能用一句笼统判词掩盖；非必要改进标为建议，不作为 fail。'
             '宿主没有做数学或评分验证，请独立判断；不能因机器未建模或未提供引用而判 fail。'
-            '判断实质问题确需额外原文或画面而当前材料不足时用 unknown，说明具体限制；不能仅因没有来源ID或摘录判无法审核。'
-            '无法判断用 unknown，如实说明原因，不改正文，不把不确定改成 pass。')
+            '材料不足时在 warnings 中说明具体限制。'
+            '不修改正文。')
     else:
         task = ('你是教材内容作者。返回完整 JSON 对象：content 是对象，content.body_markdown 保存连贯的阅读正文，'
             '其余教学内容也放在 content 内，例如 explainables、annotations、examples、learning_checks、concepts。'
@@ -401,14 +400,13 @@ def build_content_messages(role, content_context, policy, *, tickets=()):
             '输出前在同一次生成内检查：读者能否理解含义、为何选此方法、必要先修是否接上、推导是否连续、'
             '最易误解处是否解释、解后能带走什么方法、图或动画是否有理解收益；必要内容留正文，补充迁移为独立对象并检查短链接，不复制讲解；只输出已有内容结构，不新增自查报告。')
         if role == 'repair':
-            task += ('以 frozen_context.content 为底稿，仅修复 repair_tickets 与 previous_rejection 的明确问题及必要关联，'
+            task += ('以 frozen_context.content 为底稿，仅修复 issues 指出的明确问题及必要关联，'
                 '保留未涉及的正确直觉、误区、关键点、链接和媒体；补新讲解时自行与上一稿比较。'
                 '其余内容保持；输出前自行逐项对比上一版，确认问题已改好且没有无关改动，'
                 '不另交核查报告。返回完整 content。frozen_context.author_media 是上一版媒体需求；'
-                'animation_requirement_example 只供参考教学写法，不是新工单；不得照搬示例ID、题目或无关媒体，也不能为模仿示例改写无关正确内容。'
-                '工单明确要求补媒体或修正受正文改动影响的需求时，同次返回 media_requirements，保留原请求的 request_key、顺序和未涉及内容，'
+                'animation_requirement_example 只供参考教学写法，不构成返修指令；不得照搬示例ID、题目或无关媒体，也不能为模仿示例改写无关正确内容。'
+                '修复硬错需要补充或调整相关媒体时，同次返回 media_requirements，保留原请求的 request_key、顺序和未涉及内容，'
                 '新请求追加在末尾。未涉及媒体时省略 media_requirements，由宿主沿用；不能删图或改成 none 来消除问题。')
-            task += '\n' + REPAIR_RESPONSE_RULES
     payload = {'role_task':role, 'reader_presentation_example':reader_presentation_example(), 'frozen_context':context,
                'learner_profile':policy.learner_profile}
     if compacted:
@@ -429,7 +427,5 @@ def build_content_messages(role, content_context, policy, *, tickets=()):
     if role in ('author', 'repair'):
         payload['animation_requirement_example'] = balanced_animation_example()
         payload['theorem_index_example'] = theorem_index_example()
-    if role == 'repair':
-        payload['tickets'] = [as_dict(t) for t in tickets]
     return [{'role':'system','content':task+'\n'+common+'\n'+shared_rules},
             {'role':'user','content':json.dumps(_cache_friendly_order(payload),ensure_ascii=False)}]

@@ -26,7 +26,7 @@ def test_no_media_stage_chain_reuses_text_review_without_resource_calls(tmp_path
     monkeypatch.setattr(M,'_capabilities',lambda c:{'kinds':[]})
     from aiforstudy.core.jsonio import write_json_atomic
     write_json_atomic(tmp_path/'products/text_audit/U.json', {'payload': {
-        'content_hash': digest_of(content), 'review_outcome': {'status': 'verified', 'reasons': []}}})
+        'content_hash': digest_of(content), 'review_outcome': {'status': 'pass', 'issues': [], 'warnings': [], 'rounds': 0}}})
     def forbidden(*args, **kwargs):
         raise AssertionError('empty media plan should not call a provider')
     monkeypatch.setattr(M, '_client', forbidden)
@@ -37,9 +37,7 @@ def test_no_media_stage_chain_reuses_text_review_without_resource_calls(tmp_path
     plan=json.loads((tmp_path/'products/media_plan/U.json').read_text())['payload']
     assert plan['requests']==[]
     audit = json.loads((tmp_path/'products/audit/U.json').read_text())['payload']
-    assert audit['review_status'] == 'reused'
-    assert audit['review_outcome']['status'] == 'verified'
-    assert audit['approval'] is None
+    assert audit['review_outcome']['status'] == 'pass'
 
 
 def test_stage_invalid_approval_never_creates_plan(tmp_path,monkeypatch):
@@ -48,7 +46,7 @@ def test_stage_invalid_approval_never_creates_plan(tmp_path,monkeypatch):
     monkeypatch.setattr(M,'_load_content',reject)
     outcome=M.media_plan_stage(ctx(tmp_path,'media_plan'))
     assert outcome.execution_state.value=='blocked'
-    assert json.loads((tmp_path/'products/media_plan/U.json').read_text())['payload']['review_outcome']['status']=='missing'
+    assert json.loads((tmp_path/'products/media_plan/U.json').read_text())['payload']['review_outcome']['status']=='fail'
 
 
 def test_planner_receives_real_source_image_index(tmp_path,monkeypatch):
@@ -72,7 +70,7 @@ def test_retired_arbitrary_svg_fails_before_any_spec_paid_call(tmp_path):
     assert row['state']=='failed' and 'SVG/code is retired' in row['reason']
 
 
-def test_incomplete_interaction_assignment_dispatches_own_repair(tmp_path,monkeypatch):
+def test_incomplete_interaction_assignment_records_its_failure(tmp_path,monkeypatch):
     from aiforstudy.pipeline import media_stages as M
     from aiforstudy.core.jsonio import write_json_atomic
     content,approval=fixture();monkeypatch.setattr(M,'_load_content',lambda c:(content,approval))
@@ -90,4 +88,4 @@ def test_incomplete_interaction_assignment_dispatches_own_repair(tmp_path,monkey
     context=ctx(tmp_path,'interaction');context.context.parse=tmp_path
     outcome=M.interaction_stage(context)
     assert outcome.quality_state.value=='needs_review', outcome.error
-    assert outcome.repair_requests and outcome.repair_routes[0]['target_artifact_kind']=='interaction_spec'
+    assert outcome.findings and all(row['code'] == 'interaction-assignment' for row in outcome.findings)

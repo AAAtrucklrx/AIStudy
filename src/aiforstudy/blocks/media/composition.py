@@ -47,7 +47,7 @@ def reader_projection_status(snapshot, browser_report):
         raise ContractError('reader browser check status invalid')
     review=deepcopy(snapshot['review_outcome'])
     if status!='accepted':
-        review=aggregate_outcomes([review,outcome('unverified' if status=='blocked' else 'missing',
+        review=aggregate_outcomes([review,outcome('skipped' if status=='blocked' else 'fail',
             [browser_report.get('detail','')])])
     return review,bool(snapshot['missing'] or status=='failed')
 

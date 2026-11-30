@@ -1,23 +1,20 @@
 """修改计划 D2/D3/G1（2026-10-20）：疑点三档措辞、媒体 verified 含义、状态分维度与统一失败类别。"""
 import pytest
 
-from aiforstudy.blocks.render.readiness import (MEDIA_VERIFIED_SCOPE, failure_category, media_dimensions,
+from aiforstudy.blocks.render.readiness import (failure_category, media_dimensions,
                                                 media_doubt_tier, reader_problem_summary)
 from aiforstudy.core.review_mode import review_override
 
 
-@pytest.mark.parametrize('verdicts, tier', [
-    ([{'status': 'fail', 'reason': '方向画反'}], '确定错误'),
-    ([{'status': 'needs_review', 'reason': 'dx 区间', 'action': '把下限改为 0'}], '可修疑点'),
-    ([{'status': 'needs_review', 'reason': '角标太小看不清'}], '未确认（仅记录）'),
-    ([{'status': 'pass', 'reason': '对应'}], ''),
+@pytest.mark.parametrize(('status', 'tier'), [
+    ('fail', '确定错误'), ('warn', '建议'), ('skipped', '未核实'), ('pass', ''),
 ])
-def test_media_doubts_have_three_tiers(verdicts, tier):
-    assert media_doubt_tier({'validation': {'verdicts': verdicts}}) == tier
+def test_media_findings_have_matching_report_labels(status, tier):
+    assert media_doubt_tier({'review_outcome': {'status': status}}) == tier
 
 
 def test_media_dimensions_and_unified_failure_names():
-    blocked = {'resources': [{'relative_path': 'a.png'}], 'review_outcome': {'status': 'unverified'},
+    blocked = {'resources': [{'relative_path': 'a.png'}], 'review_outcome': {'status': 'skipped'},
                'validation': {'capture_failed': True, 'review_failure': {'kind': 'capture'}}}
     assert media_dimensions(blocked) == {'generation': 'done', 'review': 'capture_failed', 'mount': 'pending_check',
                                          'playback': 'not_checked', 'failure_category': '截图环境'}
@@ -25,11 +22,10 @@ def test_media_dimensions_and_unified_failure_names():
     assert media_dimensions(stopped)['failure_category'] == '空答复'
     assert [failure_category(k) for k in ('network', 'truncation', 'shape', 'interrupted_unknown')] == \
         ['网络', '截断', '形状', '未知中断']
-    assert '音画同步' in MEDIA_VERIFIED_SCOPE and '浏览器实播' in MEDIA_VERIFIED_SCOPE
 
 
 def test_problem_summary_prefixes_media_tier():
-    data = {'units': {'U': {'reader_document': {'blocks': []}, 'review_outcome': {'status': 'unverified'},
+    data = {'units': {'U': {'reader_document': {'blocks': []}, 'review_outcome': {'status': 'skipped'},
                             'diagnostic_problems': [{'reason': 'dx 区间不对应', 'tier': '可修疑点'}]}}}
     with review_override(True):
         rows = reader_problem_summary(data, ['U'])

@@ -4,7 +4,6 @@ from pathlib import Path
 import sys
 from ..contracts.artifact import ArtifactRef
 from ..contracts.stage import StageResult
-from ..blocks.audit.contracts import RepairDirective
 from ..core.digest import digest_file,digest_of
 from ..core.jsonio import read_json_soft,write_json_atomic
 from ..errors import ContractError
@@ -128,19 +127,6 @@ def _unit_definition(ctx: StageContext, unit_id: str) -> dict | None:
             return unit
     return None
 
-
-def _ticket_directives(tickets, unit_id, lesson_hash):
-    from .repair import content_ticket_dispatch
-    from ..blocks.audit.contracts import ticket_verdict_content
-    directives = []
-    for ticket in tickets:
-        owner, kind, _ = content_ticket_dispatch(ticket)
-        directives.append(RepairDirective(unit_id=unit_id, ticket_ids=(ticket.ticket_id,),
-            owner=owner, kind=kind,
-            reason=('补齐依据、修复方法和逐条通过标准：' if owner == 'reviewer' else '') + ticket.problem,
-            artifact_hashes={f'lesson:{unit_id}': lesson_hash},
-            verdict_content=ticket_verdict_content(ticket)))
-    return directives
 
 # The loader is a whitelist, not a route to retired authors or validators.
 _ADAPTER_MODULES = {
