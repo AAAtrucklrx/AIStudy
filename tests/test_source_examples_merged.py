@@ -36,7 +36,7 @@ def test_same_line_examples_have_separate_statements_solutions_and_source_line()
 def test_source_obligations_use_exact_example_spans_instead_of_the_shared_whole_line():
     context = source_context_from_frozen(dict(book_id='B', unit_id='U', source_text=MERGED,
         original_text='U.md', original_sha256='sha256:frozen', source_inputs={},
-        unit={}, chapters={}, concept_index={}))
+        unit={}, chapters={}))
     obligations = [row for row in context.source_obligations if row.kind == 'example']
     assert len(obligations) == 4
     assert [row.source_excerpt for row in obligations] == [chunk.strip() for chunk in CHUNKS]
@@ -84,7 +84,7 @@ def test_repeated_example_text_keeps_distinct_original_offsets():
     text = '引言。' + chunk + chunk
     context = source_context_from_frozen(dict(book_id='B', unit_id='U', source_text=text,
         original_text='U.md', original_sha256='sha256:frozen', source_inputs={},
-        unit={}, chapters={}, concept_index={}))
+        unit={}, chapters={}))
     examples = [row for row in context.source_obligations if row.kind == 'example']
     assert [row.source_excerpt for row in examples] == [chunk, chunk]
     assert [row.source_refs[0].start for row in examples] == [3, 3 + len(chunk)]

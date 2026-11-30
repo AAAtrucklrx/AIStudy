@@ -31,6 +31,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from ..contracts.enums import ExecutionState, QualityState
 from ..contracts.stage import StageResult
+from ..blocks.concepts.registry import ConceptRegistry, FILENAME
 from ..core.digest import digest_file, digest_of
 from ..core.review_mode import review_enabled, review_override
 from ..errors import (EXIT_BUDGET, EXIT_CANCELLED, EXIT_OK, EXIT_QUALITY, EXIT_USAGE,
@@ -40,7 +41,7 @@ from .events import (KIND_BUDGET_STOP, KIND_RUN_FINISHED, KIND_RUN_STARTED,
                      KIND_STAGE_FINISHED, KIND_STAGE_SKIPPED, KIND_STAGE_STARTED)
 from .events import KIND_NOTE
 from .network_gate import NETWORK_PAUSE_REASON
-from .graph import GRAPH_VERSION, ExecutionGraph, Node, dispatch_quality_gate
+from .graph import GRAPH_VERSION, ExecutionGraph, Node, dispatch_quality_gate, lesson_order_edge
 from .execution_control import ExecutionScope
 from .services import Services, StageContext
 from .state import NodeState, RunStore
@@ -107,6 +108,9 @@ def _satisfies(node: Node, state: NodeState | None, *, consumer: Node | None = N
     """一个依赖是否"满足"。**不满足就传播阻断**，不拿旧输出接着跑。"""
     if state is None:
         return False
+    if consumer is not None and lesson_order_edge(consumer, node.node_id):
+        return state.execution_state in (ExecutionState.SUCCEEDED, ExecutionState.CACHED,
+                                         ExecutionState.FAILED, ExecutionState.BLOCKED)
     from .graph import stage
     if (consumer is not None and consumer.stage == 'render'
             and node.stage in stage('render').requires
@@ -330,6 +334,21 @@ class Runner:
         if node.stage in ("lesson", "text_audit", "media_plan"):
             from ..blocks.content.content_policy import PROFILE_PATH
             snapshot["learner_profile_resource"] = self._tree_digest(PROFILE_PATH)
+        if node.stage in ('lesson', 'render'):
+            units = []
+            for author in self.graph.nodes:
+                if author.stage != 'lesson':
+                    continue
+                if node.stage == 'lesson' and author.scope_key == node.scope_key:
+                    break
+                units.append(author.scope_key)
+            if node.stage == 'render':
+                chapter_units = [i for i, unit in enumerate(units) if unit.split('-', 1)[0] == node.scope_key]
+                units = units[:chapter_units[-1] + 1] if chapter_units else []
+            # Hash only the visible prefix. A later append must not evict any
+            # earlier lesson or chapter from the cache.
+            registry = ConceptRegistry.load(self._store_root() / 'products' / FILENAME)
+            snapshot['concept_registry'] = digest_of(registry.through(units))
         if node.stage == "figures" and self.graph.graph_version == GRAPH_VERSION:
             snapshot["media_resources"] = self._media_resource_identities(node)
         return snapshot
@@ -385,7 +404,6 @@ class Runner:
     def _cache_plan_identity(self) -> dict:
         identity = self._plan_obj.identity()
         # Preparation tasks describe remaining work, not generation inputs.
-        # Completing a concept shard must not invalidate the stages that made it.
         for name in ('request_digest', 'requires_preparation', 'preparation'):
             identity.pop(name, None)
         return identity
@@ -400,7 +418,7 @@ class Runner:
                         "cache_version":getattr(impl,"cache_version",None)}
         upstream = {}
         for dep in node.requires:
-            if dep in exclude_deps:
+            if dep in exclude_deps or lesson_order_edge(node, dep):
                 continue
             state = self._states.get(dep)
             upstream[dep] = None if state is None else {
@@ -499,14 +517,13 @@ class Runner:
         unit_order = {node.scope_key: index for index, node in enumerate(
             node for node in self.graph.nodes if node.stage == 'lesson')}
 
+        long_media = {'figures', 'interaction'}
+
         def dispatch_order(item):
             _, node = item
-            # Review an available draft before starting more drafts. Short
-            # downstream work can make an early chapter readable while later
-            # chapters are still being written; figures are not a book barrier.
-            priority = (0 if node.stage == 'text_audit' else
-                        1 if node.stage in {'media_plan', 'audit', 'interaction',
-                                            'render', 'delivery'} else 2)
+            # Publish a review receipt and start local media as soon as possible.
+            priority = 0 if node.stage == 'text_audit' else (
+                1 if node.stage in {'media_plan', 'audit', 'render', 'delivery'} else 2)
             return (priority, unit_order.get(node.scope_key, -1), node.node_id)
 
         def ready(node: Node) -> bool:
@@ -575,7 +592,8 @@ class Runner:
                     # 恢复：输入指纹一致 + 输出仍对得上 → 复用，不重跑
                     digest = self.inputs_digest(node)
                     previous = self._states.get(nid)
-                    upstream_reran = any(dep in self._rerun_nodes for dep in node.requires)
+                    upstream_reran = any(dep in self._rerun_nodes and not lesson_order_edge(node, dep)
+                                         for dep in node.requires)
                     # 声明过的输入文件被改过 → 不许复用（它在输出清单之外，别的检查看不见）
                     declared_ok = self._declared_inputs_unchanged(node)
                     # 用户 2026-10-20 定：上次审核因传输失败没做完（REVIEW_INCOMPLETE）→ 续跑时补审，不复用。
@@ -584,6 +602,8 @@ class Runner:
                     if (self.resume and previous is not None and not upstream_reran
                             and declared_ok and not review_incomplete
                             and self.store.reusable(previous, inputs_digest=digest)):
+                        if node.stage == 'lesson':
+                            self._restore_cached_concepts(node, previous)
                         self._mark(nid, node, ExecutionState.CACHED,
                                    inputs_digest=digest,
                                    outputs=list(previous.outputs),
@@ -602,18 +622,14 @@ class Runner:
                     policy = self.services.control.policy
                     parallelism = policy.parallelism
                     text_stages = {'lesson', 'text_audit'}
-                    # Without an explicit text limit, keep the old one-worker reserve.
-                    text_reserve = (min(policy.content_parallelism, parallelism - 1)
-                                    if policy.content_parallelism else 1)
                     if (node.stage in text_stages and policy.content_parallelism
                             and sum(n.stage in text_stages for _, n in running.values())
                                     >= policy.content_parallelism):
                         # Text depends on earlier reviewed units; keep its pace bounded.
                         continue
-                    if (node.stage == 'figures' and parallelism > 1
+                    if (node.stage in long_media and parallelism > 1
                             and any(n.stage in text_stages for n in pending.values())
-                            and sum(n.stage == 'figures' for _, n in running.values())
-                                    >= parallelism - text_reserve):
+                            and sum(n.stage in long_media for _, n in running.values()) >= parallelism - 1):
                         # A media stage may contain several long model/render
                         # attempts. Leave workers for pending text (including
                         # repairs), then release them when all text is finished.
@@ -662,6 +678,20 @@ class Runner:
 
         return self._finish(started)
 
+    def _restore_cached_concepts(self, node, state):
+        # Verified immutable lesson receipts suffice to restore a missing add
+        # without another model call or a second registry format.
+        from .content_stages import register_reviewed_concepts
+        from ..core.jsonio import read_json
+        for output in state.outputs:
+            if output.get('kind') == 'lesson.unit':
+                lesson = read_json(output['path'])['payload']
+                review = (lesson.get('review') or {}).get('review_outcome')
+                if review:
+                    register_reviewed_concepts(self._store_root() / 'products', node.scope_key,
+                                               lesson['content'], review)
+                break
+
     def _network_event(self, event, fields):
         """Record outage/probe/recovery notes; observers never alter the run."""
         labels = {'outage_started': '网络中断：暂停派发，开始探测', 'probe_failed': '网络探测仍失败',
@@ -697,10 +727,8 @@ class Runner:
                            services=self.services)
         impl = self.services.stages.get(node.stage)
         try:
-            # Concepts is a serial book-wide batch. Its actual API calls carry
-            # unit scopes; the enclosing batch is bounded by the run deadline.
-            # Treating 'book' as one unit would cap the entire index at 20min.
-            scope = (ExecutionScope(self.store.run_id) if node.stage in ('concepts', 'source_format')
+            # Source formatting fans out by material inside its own stage.
+            scope = (ExecutionScope(self.store.run_id) if node.stage == 'source_format'
                      and node.scope_key == 'book' else
                      ExecutionScope(self.store.run_id, node.scope_key, node.stage))
             with self.services.control.work_scope(scope):

@@ -36,7 +36,7 @@ SourceRef 引用约定：本节教材用 kind="textbook" 和当前 obligation_id
 
 自测的每个 misconception_feedback.id 都须有至少一条 test_cases 实际评分为 incorrect 且反馈命中该 ID；建议在用例 feedback 中写明预期分支 ID。不能只满足 correct/wrong/boundary 三种 coverage 就省略其他错因的用例。新增普通错误用例使用 coverage=wrong；真实错误的边界用例仍可使用 coverage=boundary。评分器按分支顺序匹配，同一个输入被更早分支命中时不算覆盖后面的分支。
 
-首次定理使用既有 explainables 的 kind=theorem、concept_id 和完整讲解字段，通过单独一段 EXPLAIN 标记在主线完整内嵌；条件、结论与直观解释可见，所有证明默认折叠、点击展开，也无需 body_markdown 再复制。后续正文与生成例题按真实 C-ID 用 CONCEPT 原地复用，所提供完整例题的推导仍须完整。名称优先正式名，否则准确描述性名，不冒充公认名；原编号保留于来源目录与原书资料，不按同名或同编号合并。available_theorem_names 只列前文定理名称，不附带其讲解或证明；根据数学知识核对当前用法，不能假称读过未提供的前文。现有审核核对当前正文所提供的证明、适用条件和来源对应，不要求补交前文证明，不增加审核项目或数量门槛。
+首次定理使用 kind=theorem 的 explainables 和单独一段 EXPLAIN 内嵌，展示条件、结论与直观解释。后文可用增量概念表中的真实 C-ID 复用核心定义与条件，证明和例题的必要推导按当前内容完整呈现。
 
 审核者的本次任务范围只取 frozen_context.criteria 数组，逐项复制其中的 criterion_id 与 version。宿主会分批调用以覆盖全部标准；candidate_content、machine_findings、math_findings 和 previous_tickets 用于理解证据，不是本批新增审核项目。不要因其中出现其他 criterion_id 而返回上一批或其他批的项目，也不要跳过本批项目。
 教学质量结合完整候选判断：允许复用正文和相邻讲解中已经讲清的材料，不要求每张概念卡重复全文。实例、反例、类比和易混项对照按实际理解困难选用；不按固定配套数量或格式偏好判 fail；独立补充和就地短链接按当前阅读规则核对，缺失时说明具体条件、推理或阅读缺口如何妨碍理解。

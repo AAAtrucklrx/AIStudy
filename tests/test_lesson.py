@@ -129,10 +129,10 @@ def test_revalidation_recomputes_current_checks_without_model_or_legacy_receipts
 def test_frozen_catalog_rename_changes_identity_of_source_context():
     _, source, _ = author_case()
     raw = source.as_dict()
-    raw['concept_index'] = {'concepts': [{'id': 'C', 'name': '原名', 'formal': '定义'}]}
-    old = reference_catalog_from_context(raw)
-    raw['concept_index']['concepts'][0]['name'] = '新名'
-    new = reference_catalog_from_context(raw)
+    concepts = [{'id': 'C', 'name': '原名', 'summary': '定义', 'introduced_in': 'EARLIER'}]
+    old = reference_catalog_from_context(raw, concepts)
+    concepts[0]['name'] = '新名'
+    new = reference_catalog_from_context(raw, concepts)
     assert old.digest != new.digest
     assert old.entries[0].label == '原名', 'freezing must not retain a mutable live registry'
 

@@ -4,7 +4,8 @@ from __future__ import annotations
 import re
 from copy import deepcopy
 from pathlib import Path
-from ..blocks.content.content_contracts import content_digest, as_dict, parse_content
+from ..blocks.concepts.registry import ConceptRegistry, FILENAME
+from ..blocks.content.content_contracts import content_digest, parse_content
 from ..blocks.content.content_policy import (
     load_content_policy,
 )
@@ -20,7 +21,7 @@ from ..core.review_mode import unreviewed, review_enabled
 from ..errors import CapabilityError, ContractError
 from .services import reraise_control_error
 
-VERSION = "content-local-review-1"
+VERSION = "content-local-review-2"
 
 
 def _t():
@@ -40,26 +41,12 @@ def _unit(ctx):
     return value
 
 
-def _theorem_names(explanations):
-    return list(dict.fromkeys(row['name'] for row in explanations or []
-        if isinstance(row, dict) and isinstance(row.get('name'), str) and row['name'].strip()))
-
-
-def _available_theorem_names(ctx, context):
-    from ..blocks.content.theorem_index import available_theorem_explanations
-    order = [unit['unit_id'] for unit in context['chapters'].get('lesson_units', [])
-             if unit.get('unit_id')]
-    return _theorem_names(available_theorem_explanations(
-        _root(ctx).parent.parent, _unit(ctx), unit_order=order))
-
-
-def _concept_index_file(ctx):
-    """Use this run's merged identities; old parse-only callers remain readable."""
-    if getattr(getattr(ctx, 'services', None), 'store', None) is not None:
-        product = _root(ctx) / 'concepts' / 'concepts.json'
-        if product.is_file():
-            return product.resolve()
-    return (Path(ctx.context.parse) / 'concepts.json').resolve()
+def register_reviewed_concepts(products, unit, content, review):
+    concepts = content.get('concepts')
+    if review['status'] in REVIEW_PASSED and isinstance(concepts, list):
+        items = (item for item in concepts
+                 if isinstance(item, dict) and item.get('role') == 'introduced')
+        ConceptRegistry.load(products / FILENAME).register_unit_concepts(unit, items)
 
 
 def _collect_source(ctx):
@@ -74,51 +61,6 @@ def _collect_source(ctx):
         raise ContractError("missing or unsafe textbook source")
     source_text = source.read_text(encoding="utf-8")
     chapters = read_json_soft(parse / "chapters.json") or {}
-    concept_file = _concept_index_file(ctx)
-    concept_document = read_json_soft(concept_file) or {}
-    concepts = concept_document.get('payload', concept_document)
-    rows = concepts.get("concepts") or concepts.get("items") or []
-    projected = []
-    required = []
-    for row in rows:
-        if not isinstance(row, dict):
-            raise ContractError("frozen concept index contains a non-object")
-        occurrences = row.get("occurrences") or []
-        introduced = next(
-            (o.get("unit_key") or o.get("unit_id") for o in occurrences
-             if o.get("role") == "introduced" and (o.get("unit_key") or o.get("unit_id"))),
-            None,
-        )
-        owner = row.get('ownership_unit')
-        if owner == '<unknown>':
-            owner = None
-        first = (
-            owner
-            or row.get("introduced_in")
-            or row.get("first_unit")
-            or row.get("unit_id")
-            or introduced
-            or next((o.get("unit_key") or o.get("unit_id") for o in occurrences
-                     if o.get("unit_key") or o.get("unit_id")), None)
-        )
-        item = {
-            key: deepcopy(row[key])
-            for key in ("id", "name", "type", "kind")
-            if key in row
-        }
-        item["first_unit"] = first
-        item["role_here"] = "introduced" if first == unit_id else "reused"
-        # A frozen cross-unit reference needs its actual definition. Keeping the
-        # catalog complete does not introduce its obligations into this unit:
-        # derive_source_obligations still selects first_unit/introduced only.
-        for key in ("formal", "definition", "conditions", "source_refs", "source_parts"):
-            if key in row:
-                item[key] = deepcopy(row[key])
-        projected.append(item)
-        if first == unit_id:
-            required.append(item)
-    # The full catalog includes identity and definition, not a prefix sample.
-    # Full raw source bytes remain frozen through source_inputs digests.
     catalog = {
         key: deepcopy(chapters[key])
         for key in ("book", "toc", "tree", "nodes")
@@ -142,10 +84,6 @@ def _collect_source(ctx):
         path = parse / filename
         if path.is_file():
             source_inputs[filename] = digest_file(path)
-    if concept_file.is_file():
-        # The selected merged product is an input, not the unused legacy table.
-        concept_key = 'concepts.json' if concept_file == parse / 'concepts.json' else str(concept_file)
-        source_inputs[concept_key] = digest_file(concept_file)
     from ..core.video_evidence import frozen_video_evidence, load_attached_videos
     try:
         videos = frozen_video_evidence(parse, book_id=ctx.context.book_id, unit_id=unit_id)
@@ -165,54 +103,40 @@ def _collect_source(ctx):
         "original_text": unit["original_text"],
         "original_sha256": digest_file(source),
         "chapters": catalog,
-        "concept_index": {"concepts": projected},
         "source_inputs": source_inputs,
     }
     for filename in ("notation.json", "book.json"):
         payload = read_json_soft(parse / filename)
         if payload:
             context[filename] = payload
-    context["source_context_hash"] = content_digest(
-        {
-            "book_id": ctx.context.book_id,
-            "unit_id": unit_id,
-            "source_inputs": source_inputs,
-            "unit": unit,
-        }
-    )
-    context["concept_ids"] = [str(r.get("id")) for r in projected]
-    context["required_concepts"] = required
-    from ..blocks.content.source_context import extract_source_examples
-    context["source_examples"] = extract_source_examples(source_text)
     return context
 
 
 def _structural_context(ctx):
     from ..blocks.content.source_context import source_context_from_frozen
     from ..blocks.content.content_policy import load_learner_profile
-    return source_context_from_frozen(_collect_source(ctx), learner_profile=load_learner_profile())
+    source = _collect_source(ctx)
+    plan = getattr(ctx, 'plan', None)
+    order = getattr(plan, 'resolved_scope', None)
+    if order is None:
+        order = [row['unit_id'] for row in source['chapters']['lesson_units']]
+    preceding = order[:order.index(source['unit_id'])]
+    concepts = ConceptRegistry.load(_root(ctx) / FILENAME).through(preceding)
+    return source_context_from_frozen(source, learner_profile=load_learner_profile(),
+                                      prior_concepts=concepts)
 
 
 def _frozen_context(ctx):
-    """Keep a published draft's exact source; new writing uses reviewed corrections."""
-    from ..blocks.content.concept_corrections import load_corrections, overlay_context
-    source = _structural_context(ctx).as_dict()
+    """Read the exact context used by the current lesson revision."""
     head = read_json_soft(_root(ctx)/'content'/_unit(ctx)/'current.json') or {}
-    if head:
-        if head.get('source_context_ref'):
-            ref = ArtifactRef.from_dict(head['source_context_ref'])
-            expected = (_root(ctx)/'content'/_unit(ctx)/'source-contexts').resolve()
-            if Path(ref.path).resolve().parent != expected:
-                raise ContractError('source context snapshot outside content store')
-            ref.verify()
-            frozen = read_json(ref.path)
-            # Preserve actual textbook/index drift detection; only run-local
-            # concept revisions are intentionally independent of the old source.
-            if (frozen.get('source_inputs') == source.get('source_inputs')
-                    and frozen.get('learner_profile') == source.get('learner_profile')):
-                return frozen
-        return source  # Old heads remain readable without fabricating a snapshot.
-    return overlay_context(source, load_corrections(_root(ctx)))
+    if head.get('source_context_ref'):
+        ref = ArtifactRef.from_dict(head['source_context_ref'])
+        expected = (_root(ctx)/'content'/_unit(ctx)/'source-contexts').resolve()
+        if Path(ref.path).resolve().parent != expected:
+            raise ContractError('source context snapshot outside content store')
+        ref.verify()
+        return read_json(ref.path)
+    return _structural_context(ctx).as_dict()
 
 
 def _artifact(ctx, path, kind, dependency):
@@ -384,18 +308,15 @@ def _spent_content_rounds(ctx, journal_dir):
     return earlier + rounds
 
 
-def _review_content_loop(ctx, authored, context, policy, client, *, journal_dir, theorem_names,
-                         response_sink, author_response_hash, published, spent_rounds):
-    from ..blocks.content.concept_corrections import (
-        correction_listing, overlay_context, proposed_corrections, publish_corrections,
-    )
+def _review_content_loop(ctx, authored, context, policy, client, *, journal_dir,
+                         response_sink, author_response_hash, spent_rounds):
     from ..blocks.content.repair import repair_content
     from ..blocks.content.review import review_content
     from .gateway_client import model_role_identity
 
     content, media = authored['content'], authored.get('media_requirements')
     if not review_enabled():
-        return content, media, context, unreviewed(), {}, author_response_hash
+        return content, media, unreviewed(), {}, author_response_hash
 
     reviewer, _ = _t()._gateway_client(ctx, role='text_judge', bucket='text_audit')
     if reviewer is None:
@@ -422,15 +343,11 @@ def _review_content_loop(ctx, authored, context, policy, client, *, journal_dir,
         else:
             candidate, candidate_media = content, media
 
-        proposals, _ = proposed_corrections(candidate, context)
-        reviewed_context = overlay_context(context, proposals)
-        corrections = correction_listing(candidate, published, proposals, unit_id=_unit(ctx))
-        identity = digest_of([VERSION, candidate, candidate_media, reviewed_context, judge, corrections])[7:]
+        identity = digest_of([VERSION, candidate, candidate_media, context, judge])[7:]
         try:
-            report = review_content(candidate, {}, reviewed_context, (), None, reviewer,
+            report = review_content(candidate, {}, context, (), None, reviewer,
                 correction_journal=journal_dir / f'review-{attempt}-{identity}.json',
-                author_media=candidate_media, available_theorem_names=theorem_names,
-                issues=result['issues'], shared_concept_corrections=corrections).as_dict()
+                author_media=candidate_media, issues=result['issues']).as_dict()
         except Exception as exc:
             reraise_control_error(exc)
             result['rounds'] = spent_rounds + attempt
@@ -443,10 +360,8 @@ def _review_content_loop(ctx, authored, context, policy, client, *, journal_dir,
         if attempt and 'media_requirements' in revised:
             author_response_hash = content_digest({'response': read_json(path)['attempts'][-1]['response']})
         if result['status'] != 'fail':
-            publish_corrections(_root(ctx), proposals, content=content, reviewed_context=reviewed_context, report=result)
-            context = reviewed_context
             break
-    return content, media, context, result, failure, author_response_hash
+    return content, media, result, failure, author_response_hash
 
 
 def lesson_stage(ctx):
@@ -456,31 +371,24 @@ def lesson_stage(ctx):
     T, unit = _t(), _unit(ctx)
     base = _root(ctx) / 'content' / unit
     try:
-        from ..blocks.content.concept_corrections import load_corrections, overlay_context
         from ..blocks.content.json_only import normalize_author_output
         from ..blocks.content.prompt import build_content_messages
         from ..blocks.interaction.spec import source_interaction_capabilities
         from .gateway_client import model_role_identity
         from .interaction_runtime import interaction_runtime_inputs
 
-        source = _structural_context(ctx).as_dict()
-        policy = load_content_policy(source['learner_profile'])
+        context = _structural_context(ctx).as_dict()
+        policy = load_content_policy(context['learner_profile'])
         imported_path = _root(ctx) / 'imported_content' / f'{unit}.json'
         imported = imported_path.is_file()
         imported_data = read_json(imported_path) if imported else None
-        interaction_caps = source_interaction_capabilities(source, **interaction_runtime_inputs(ctx))
-        author_identity = digest_of([VERSION, source, imported_data, interaction_caps,
+        interaction_caps = source_interaction_capabilities(context, **interaction_runtime_inputs(ctx))
+        author_identity = digest_of([VERSION, context, imported_data, interaction_caps,
             model_role_identity(ctx, 'lesson'), build_content_messages('author', {}, policy)])[7:]
         journal_dir = base / 'authoring' / author_identity
         inputs_path = journal_dir / 'input.json'
-        frozen = read_json(inputs_path) if inputs_path.exists() else None
-        if frozen is None:
-            published = load_corrections(_root(ctx))
-            context = overlay_context(source, published)
-            frozen = {'context': context, 'theorem_names': _available_theorem_names(ctx, context),
-                      'published': published}
-            write_json_atomic(inputs_path, frozen)
-        context, theorem_names = frozen['context'], frozen['theorem_names']
+        if not inputs_path.exists():
+            write_json_atomic(inputs_path, {'context': context})
 
         def preserve_response(data):
             path = base / 'responses' / (content_digest({'response': data})[7:] + '.json')
@@ -496,15 +404,15 @@ def lesson_stage(ctx):
                 raise CapabilityError('missing lesson model transport')
             journal = journal_dir / 'generation-journal.json'
             authored = generate_content(context, policy, client, preserve_response,
-                interaction_capabilities=interaction_caps, correction_journal=journal, available_theorem_names=theorem_names)
+                interaction_capabilities=interaction_caps, correction_journal=journal)
             author_response_hash = content_digest({'response': read_json(journal)['attempts'][-1]['response']})
         if imported and review_enabled() and ctx.services.control.policy.content_repair_rounds_per_object:
             client, _ = T._gateway_client(ctx, role='lesson', bucket='chapter')
 
-        content, media, context, review, failure, author_response_hash = _review_content_loop(
-            ctx, authored, context, policy, client, journal_dir=journal_dir, theorem_names=theorem_names,
+        content, media, review, failure, author_response_hash = _review_content_loop(
+            ctx, authored, context, policy, client, journal_dir=journal_dir,
             response_sink=preserve_response, author_response_hash=author_response_hash,
-            published=frozen['published'], spent_rounds=_spent_content_rounds(ctx, journal_dir))
+            spent_rounds=_spent_content_rounds(ctx, journal_dir))
         frozen, head, refs = _publish_revision(ctx, content, context,
             author_media=media, author_response_hash=author_response_hash)
         identity = content_identity(frozen, context['reference_catalog'], policy_digest=policy.digest)
@@ -516,6 +424,7 @@ def lesson_stage(ctx):
                 'generated_policy_digest': head['policy_digest'], 'transport': transport, 'review': audit},
             inputs={'content': head['content_hash'], 'source': context['source_context_hash'], 'policy': policy.digest},
             path=_root(ctx) / 'lesson' / f'{unit}.json')
+        register_reviewed_concepts(_root(ctx), unit, frozen, review)
         files = tuple(str(Path(ctx.context.parse) / name) for name in context['source_inputs'] if name != 'textbook')
         if 'video-evidence/current.json' not in context['source_inputs']:
             files += (str(Path(ctx.context.parse) / 'video-evidence/current.json'),)

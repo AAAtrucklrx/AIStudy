@@ -49,7 +49,7 @@ def test_frozen_source_does_not_leak_other_units_or_live_mutations():
     other[0]['body_markdown'] = '第二章新结果。'
     run_unit(other)
     detached = case[1].as_dict()
-    detached['concept_index']['foreign'] = 'cannot enter frozen source'
+    detached['reference_catalog']['entries'].clear()
     assert run_unit(case) == before
 
 

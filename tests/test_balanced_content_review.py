@@ -84,3 +84,162 @@ def test_format_correction_cannot_discard_an_already_read_blocking_issue():
     assert report['status'] == 'fail'
     assert report['issues'] == blocking
     assert len(client.calls) == 2
+
+
+def _rolling_run(tmp_path, *, first_status, selected, overlap=False, stop_after_first=False):
+    from dataclasses import replace
+    from threading import Event
+    from aiforstudy.contracts.stage import StageResult
+    from aiforstudy.core.jsonio import read_json, write_json_atomic
+    from aiforstudy.pipeline.content_stages import lesson_stage, text_audit_stage
+    from aiforstudy.pipeline.engine import build_engine
+    from aiforstudy.pipeline.graph import ExecutionGraph, PREPARATION_STAGES, build_graph
+    from aiforstudy.pipeline.runner import Runner
+    from aiforstudy.pipeline.services import Providers, StageRegistry
+    from aiforstudy.pipeline.state import RunStore
+    from support.runner_v5 import setup_book, TeachingTransport, _request
+
+    first, second, third = 'CH01', 'CH01-S01', 'CH01-S02'
+    workspace = setup_book(tmp_path)
+    parse = workspace.root / 'book/parse'
+    chapters = read_json(parse / 'chapters.json')
+    chapters['lesson_units'].append({'unit_id': third, 'chapter': 'CH01', 'level': 'section',
+                                     'title': '第三个单元', 'original_text': f'original_text/{third}.md'})
+    write_json_atomic(parse / 'chapters.json', chapters)
+    (parse / f'original_text/{third}.md').write_text(teaching_case()[1]['source_text'])
+    write_json_atomic(workspace.root / 'config/review_mode.json', {'review': first_status != 'skipped'})
+    config = workspace.root / 'config/execution.json'
+    write_json_atomic(config, {**read_json(config), 'content_repair_rounds_per_object': 0})
+    media_started, interaction_started, next_author_started = Event(), Event(), Event()
+
+    class Transport(TeachingTransport):
+        def __init__(self):
+            super().__init__()
+            self.author_concepts = {}
+
+        def _answer(self, system, user):
+            from support.prompt_context import expand_prompt_material
+            request, _ = json.JSONDecoder().raw_decode(user)
+            context = expand_prompt_material(request, request)['frozen_context']
+            if request['role_task'] == 'author':
+                unit = context['unit_id']
+                self.author_concepts[unit] = [row for row in context['reference_catalog']['entries']
+                                              if row['kind'] == 'CONCEPT']
+                if overlap and unit == second:
+                    next_author_started.set()
+                    assert media_started.wait(10) and interaction_started.wait(10)
+                response = json.loads(super()._answer(system, user))
+                if unit == first:
+                    response['content']['concepts'] = [
+                        {'role': 'introduced', 'name': '非负整数', 'summary': '大于或等于零的整数。'},
+                        {'role': 'introduced', 'name': '非负 整数', 'summary': '同名重复。'},
+                    ]
+                elif unit == third:
+                    response['content']['body_markdown'] += '\n\n[[EXPLAIN:LOCAL|非负整数]]'
+                    response['content']['explainables'] = [
+                        {'id': 'LOCAL', 'kind': 'definition', 'name': '非负整数',
+                         'what': '大于或等于零的整数。'},
+                    ]
+                elif self.author_concepts[unit]:
+                    cid = self.author_concepts[unit][0]['id']
+                    response['content']['body_markdown'] += f'复用[[CONCEPT:{cid}|非负整数]]。'
+                return json.dumps(response, ensure_ascii=False)
+            unit = context['candidate_content']['unit_id']
+            return json.dumps({
+                'blocking_issues': [{'message': '定义错误'}] if unit == first and first_status == 'fail' else [],
+                'warnings': [{'message': '可再举一例'}] if unit == first and first_status == 'warn' else [],
+            }, ensure_ascii=False)
+
+    def downstream(ctx):
+        if overlap and ctx.node.scope_key == first:
+            if ctx.node.stage == 'figures':
+                media_started.set()
+                assert next_author_started.wait(10) and interaction_started.wait(10)
+            elif ctx.node.stage == 'interaction':
+                interaction_started.set()
+        return StageResult.ok(ctx.node.stage)
+
+    transport = Transport()
+    registry = StageRegistry({'lesson': lesson_stage, 'text_audit': text_audit_stage,
+        **dict.fromkeys(('media_plan', 'figures', 'audit', 'interaction'), downstream)})
+    engine = build_engine(replace(_request(), parallelism=3), workspace,
+                          providers=Providers(llm=transport), stage_registry=registry)
+    plan = replace(engine.plan, resolved_scope=selected)
+    full = build_graph(plan, until='interaction')
+    nodes = tuple(replace(node, requires=tuple(dep for dep in node.requires if dep not in PREPARATION_STAGES))
+                  for node in full.nodes if node.stage not in (*PREPARATION_STAGES, 'source_format'))
+    graph = ExecutionGraph(nodes, goal='deliver', profile='release')
+    store = RunStore.create(tmp_path / 'runs', engine.request, plan, control=engine.services.control)
+    engine.services.store = store
+    if stop_after_first:
+        prefix = replace(graph, nodes=tuple(node for node in nodes if node.scope_key == first))
+        Runner(engine.services, prefix, store).run()
+    runner = Runner(engine.services, graph, store, resume=stop_after_first)
+    if not stop_after_first:
+        runner.run()
+    return transport, runner
+
+
+@pytest.mark.parametrize('status', ['pass', 'warn', 'fail', 'skipped'])
+def test_rolling_author_only_reuses_accepted_prior_concepts(tmp_path, status):
+    from aiforstudy.core.jsonio import read_json
+
+    first, second = 'CH01', 'CH01-S01'
+    transport, runner = _rolling_run(tmp_path, first_status=status, selected=(first, second))
+    assert list(transport.author_concepts) == [first, second]
+    assert transport.author_concepts[first] == []
+    table = runner.store.work / 'products/concept_registry.json'
+    if status in ('fail', 'skipped'):
+        assert transport.author_concepts[second] == []
+        assert not table.exists()
+        expected = 'blocked' if status == 'fail' else 'succeeded'
+        assert runner.store.node_states()[f'media_plan:{first}'].execution_state.value == expected
+    else:
+        [concept] = transport.author_concepts[second]
+        assert (concept['label'], concept['unit_id'], concept['markdown']) == (
+            '非负整数', first, '大于或等于零的整数。')
+        [stored] = read_json(table)['concepts']
+        assert stored['id'] == concept['id'] and stored['introduced_in'] == first
+        lesson = read_json(runner.store.work / f'products/lesson/{second}.json')['payload']
+        assert f"[[CONCEPT:{stored['id']}|非负整数]]" in lesson['content']['body_markdown']
+
+
+def test_first_media_and_interaction_start_while_next_lesson_is_writing(tmp_path):
+    _, runner = _rolling_run(tmp_path, first_status='pass', selected=('CH01', 'CH01-S01'), overlap=True)
+    states = runner.store.node_states()
+    for node in ('lesson:CH01-S01', 'figures:CH01', 'interaction:CH01'):
+        assert states[node].execution_state.value == 'succeeded', states[node].error
+
+
+def test_single_later_section_can_write_with_an_empty_registry(tmp_path):
+    from aiforstudy.core.jsonio import read_json
+
+    third = 'CH01-S02'
+    transport, runner = _rolling_run(tmp_path, first_status='pass', selected=(third,))
+    assert transport.author_concepts == {third: []}
+    assert runner.store.node_states()[f'lesson:{third}'].execution_state.value == 'succeeded'
+    lesson = read_json(runner.store.work / f'products/lesson/{third}.json')['payload']
+    assert '[[EXPLAIN:LOCAL|非负整数]]' in lesson['content']['body_markdown']
+    assert not (runner.store.work / 'products/concept_registry.json').exists()
+
+
+
+@pytest.mark.parametrize('remove_registry', [False, True])
+def test_resume_uses_accepted_concepts_without_reauthoring_first_lesson(tmp_path, remove_registry):
+    from aiforstudy.core.jsonio import read_json
+
+    first, second = 'CH01', 'CH01-S01'
+    transport, runner = _rolling_run(tmp_path, first_status='pass', selected=(first, second),
+                                     stop_after_first=True)
+    table = runner.store.work / 'products/concept_registry.json'
+    prior = table.read_bytes()
+    [concept] = read_json(table)['concepts']
+    if remove_registry:
+        table.unlink()
+    transport.author_concepts.clear()
+    runner.run()
+    assert list(transport.author_concepts) == [second]
+    assert [entry['id'] for entry in transport.author_concepts[second]] == [concept['id']]
+    assert table.read_bytes() == prior
+    state = runner.store.node_states()[f'lesson:{first}']
+    assert state.execution_state.value == 'cached' and state.attempt == 1

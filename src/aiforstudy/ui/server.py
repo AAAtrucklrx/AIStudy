@@ -352,8 +352,7 @@ class ControlServer:
             ctx = registry.resolve(book_id)
             books.append({"book_id": ctx.book_id, "title": ctx.title,
                           "revision": ctx.revision,
-                          "catalog_present": (ctx.parse / "chapters.json").is_file(),
-                          "concepts_present": (ctx.parse / "concepts.json").is_file()})
+                          "catalog_present": (ctx.parse / "chapters.json").is_file()})
         return {"books": books, "workspace": str(self.workspace.root),
                 "origin": self.origin, "token": self.token}
 

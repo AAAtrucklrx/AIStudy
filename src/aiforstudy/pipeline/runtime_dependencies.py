@@ -17,11 +17,11 @@ COMMON = ('contracts','core/digest.py','core/jsonio.py','core/document_fields.py
           'pipeline/stage_io.py','pipeline/work_paths.py','pipeline/graph.py',
           'pipeline/gateway_client.py','providers/gateway.py','providers/llm.py','providers/review_failures.py',
           'providers/response.py','providers/response_evidence.py') + TRANSPORT_COMPONENTS
-PREPARATION = ('vendor','pipeline/preparation.py','pipeline/preparation_checks.py','pipeline/snapshot.py',
+PREPARATION = ('vendor','pipeline/preparation.py','pipeline/preparation_checks.py',
                'core/identity.py','core/source_materials.py','core/source_boundaries.py',
-               'blocks/parse','blocks/concepts','providers/mineru.py','providers/http_exchange.py')
+               'blocks/parse','providers/mineru.py','providers/http_exchange.py')
 MATH = ('blocks/math',)
-CONTENT = ('core/source_boundaries.py','core/video_evidence.py','core/course_library.py','blocks/content',
+CONTENT = ('core/source_boundaries.py','core/video_evidence.py','core/course_library.py','blocks/content','blocks/concepts',
            'blocks/media/author_requirements.py','blocks/media/author_diagnostics.py','blocks/media/media_requirements.py',
            'pipeline/content_stages.py','resources/teaching_profiles.json') + MATH
 MEDIA = ('blocks/media','core/resource_files.py','pipeline/media_stages.py','pipeline/media.py','pipeline/resource_binding.py',
@@ -69,7 +69,7 @@ STAGE_PACKAGE_PATHS['delivery'] = tuple(dict.fromkeys(
     STAGE_PACKAGE_PATHS['delivery'] + STAGE_PACKAGE_PATHS['render']))
 STAGE_ROLES = {
     'source_format':('lesson',),
-    'concepts':('concepts',),'lesson':('lesson','text_judge'),
+    'lesson':('lesson','text_judge'),
     'text_audit':('text_judge',),'media_plan':('figures','judge'),'figures':('figures','judge'),
     'audit':('judge',),'interaction':('interaction',),'toc':('toc_review',),'body':('source_repair',),
 }

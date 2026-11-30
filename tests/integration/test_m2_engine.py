@@ -297,7 +297,7 @@ def test_release_profile_is_honestly_blocked_until_stages_are_migrated(tmp_path)
     这条是"不许用 skipped/空实现算通过"（§15 A26）在引擎层的落点。
 
     ⚠️ 2026-10-05（M10）**前提变了**：release 档的确定性前缀已经由过渡壳真跑
-    （`pipeline/transitional.py`：mineru/toc/structure/export/body/concepts），
+    （`pipeline/transitional.py`：mineru/toc/structure/export/body），
     所以"第一个节点就报'尚未迁入'"不再成立。判据本身没有放宽，只是分成两半落在
     真正挡路的对象上：合成夹具没有 MinerU 产物 → `mineru` 明确 blocked
     （**且不回退 OCR**）；未迁入的模型阶段仍必须写明"尚未迁入"——直接问注册表要，
@@ -412,7 +412,7 @@ def test_process_level_smoke_run_via_cli(tmp_path):
     assert (run_dir / "events.jsonl").is_file()
 
 
-def test_process_level_prepare_stops_at_concepts(tmp_path):
+def test_process_level_prepare_stops_at_body(tmp_path):
     workspace, book = make_workspace(tmp_path)
     proc = subprocess.run(
         [PYTHON, "-P", "-m", "aiforstudy", "--workspace", str(tmp_path), "prepare",

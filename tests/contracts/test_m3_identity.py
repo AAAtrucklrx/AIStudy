@@ -235,7 +235,7 @@ def test_source_change_invalidates_every_consumer():
     same = CanonicalSource.build(b"raw1", b"sel1", revision="parse-v2")
     assert same.invalidates(before) == ()
     after = CanonicalSource.build(b"raw1", b"sel2", revision="parse-v2")
-    assert set(after.invalidates(before)) >= {"concepts", "lesson", "audit", "render"}
+    assert set(after.invalidates(before)) >= {"lesson", "audit", "render"}
 
 
 def test_repair_is_off_by_default_and_needs_a_requester():

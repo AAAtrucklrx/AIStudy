@@ -30,7 +30,7 @@ from .request import Selectors
 
 @dataclass(frozen=True)
 class PreparationTask:
-    """为了能开始本次范围而必须先做的基础工作（全书解析/概念索引等）。"""
+    """为了能开始本次范围而必须先做的基础工作（解析、目录与原文拆节）。"""
     stage: str
     reason: str
     scope: str = "book"          # book | chapter:<key> | unit:<key>

@@ -313,7 +313,8 @@ def interaction_stage(ctx):
             generator=_legacy('model_generate'); client=_client(ctx,'interaction','interaction')
             if client is None: raise CapabilityError('委派交互目标缺 interaction 传输')
             generated=generator.generate_assigned_models(content,assignments=assignments,client=client,
-                unit_id=content['unit_id'],parse_dir=Path(ctx.context.parse),requirements_hash=digest_of(requirements))
+                unit_id=content['unit_id'],reference_catalog=approval.get('reference_catalog'),
+                requirements_hash=digest_of(requirements))
             payload.update(generated)
         from ..blocks.interaction.spec import validate_assignment_coverage
         report=validate_assignment_coverage(requirements,payload,content_hash(content),structural=True)

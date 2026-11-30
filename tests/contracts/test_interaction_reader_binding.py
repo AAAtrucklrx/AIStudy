@@ -99,7 +99,7 @@ def test_assigned_generator_emits_model_id_bound_placement_and_v2_identity(tmp_p
         def chat_json(self, messages, **kwargs):
             return {'data':{'models':[{**result['models'][0], 'target_id':'G', 'placement':result['results'][0]['placement']}]}}
     actual = _legacy('model_generate').generate_assigned_models(content,
-        assignments=requirements['decisions'], client=Client(), unit_id='U', parse_dir=tmp_path,
+        assignments=requirements['decisions'], client=Client(), unit_id='U',
         requirements_hash=digest_of(requirements))
     assert actual.get('schema_version') == 'InteractionResultV2'
     assert actual['results'][0]['state'] == 'verified', actual
@@ -121,7 +121,7 @@ def historical_reader_fixture(unit_id='U'):
                                       'placement':supplied['results'][0]['placement']}]}}
     interaction=_legacy('model_generate').generate_assigned_models(content,
         assignments=requirements['decisions'],client=OfflineAssignmentClient(),unit_id=unit_id,
-        parse_dir=Path(__file__).parent,requirements_hash=digest_of(requirements))
+        requirements_hash=digest_of(requirements))
     assert interaction['results'][0]['state']=='verified',interaction
     reader=project_reader(content,catalog()).as_dict()
     mounts=bind(content,requirements,interaction)

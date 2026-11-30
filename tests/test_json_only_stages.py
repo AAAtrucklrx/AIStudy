@@ -68,7 +68,7 @@ def test_interaction_preserves_raw_parameters_without_publishing_invalid_models(
     client=Client()
     with review_override(False):
         result=module.generate_assigned_models(content, assignments=[{'target_id':'G'}],
-            client=client,unit_id='U',parse_dir=tmp_path,requirements_hash='source')
+            client=client,unit_id='U',requirements_hash='source')
     assert client.calls==1
     assert result['unreviewed_response']==raw
     assert result['unreviewed_response']['models'][0]['params']['real']==100

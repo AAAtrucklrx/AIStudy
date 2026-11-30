@@ -327,7 +327,7 @@ def _a04_case(tmp_path: Path, state: str):
         ingest["source_sha256"] = "sha256:" + hashlib.sha256(pdf.read_bytes()).hexdigest()
         (book.parse / "ingest.json").write_text(json.dumps(ingest, ensure_ascii=False),
                                                 encoding="utf-8")
-        (book.parse / "concepts.json").unlink()      # 解析链还没走完
+        (book.parse / "concepts.json").unlink()      # 当前计划只需要解析与拆节
     _write_registry(root, {"m10-book": book})
     return Workspace(root=root), book, reference
 
@@ -394,18 +394,14 @@ def test_a04_nine_combinations_target_exactly_the_expected_units(tmp_path, state
 
     assert tuple(plan.resolved_scope or ()) == expected
     assert set(plan.resolved_scope or ()) == set(expected)
-    if state == "已有MinerU":
-        assert plan.requires_preparation is True
-        assert [task.stage for task in plan.preparation] == ["concepts"]
-    else:
-        assert plan.requires_preparation is False
+    assert not plan.requires_preparation
 
 
 def test_a04_the_same_engine_runs_one_graph_order_for_every_reusable_combination(tmp_path):
     """**A04**：可执行的 6 个组合跑的是**同一台引擎、同一份阶段表、同一张图的形状**。
 
-    判据三条：(1) 6 张图的去重阶段顺序两两一致，且**等于唯一阶段表
-    `CANONICAL_STAGES` 的顺序**（没有第二套编排）；(2) 单元级节点集合精确等于
+    判据三条：(1) 6 张图的去重阶段顺序两两一致，阶段集合来自 `CANONICAL_STAGES`；
+    (2) 单元级节点集合精确等于
     catalog 推出的期望集合（不补不丢）；(3) 整链真的跑完（smoke 档每个节点都 succeeded）。
     另外扫一遍包：`build_graph` 只有一处实现 —— "同一引擎"这句得有个机器证据。
     """
@@ -433,7 +429,7 @@ def test_a04_the_same_engine_runs_one_graph_order_for_every_reusable_combination
 
     orders = {tuple(_stage_order(graph)) for graph in graphs.values()}
     assert len(orders) == 1, f"不同组合的阶段顺序漂移了：{orders}"
-    assert orders.pop() == tuple(canonical)
+    assert set(orders.pop()) == set(canonical)
     first = next(iter(graphs.values()))
     for graph in graphs.values():
         assert graphs_equivalent_for_scope(first, graph)

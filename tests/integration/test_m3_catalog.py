@@ -288,14 +288,14 @@ def test_real_book_every_reference_resolves(tmp_path):
         _w(lessons / 'lessons' / f'{key}.json', {'unit_id': ref.content_unit_id})
         _w(audit / f'{key}.audit.json', {'unit_id': key})
     _w(audit / '原文疑似有错.json', {'summary': []})
-    refs = verify_references(REAL_PARSE, lessons, catalog)
+    refs = verify_references(lessons, catalog)
     assert refs["ok"] is True, refs["missing"][:5]
-    assert refs["concept_occurrences"] > 900 and refs["lesson_files"] == 76
+    assert refs["lesson_files"] == 76
     assert refs['audit_files'] == 76
     assert refs["non_unit_files"] == ['原文疑似有错.json']
     # 故意破坏一份正文内引用：证明检查实际读了新夹具，而非只数文件名。
     _w(lessons / 'lessons' / f"{units[0]['unit_id']}.json", {'unit_id': 'U-fffffffffe'})
-    broken = verify_references(REAL_PARSE, lessons, catalog)
+    broken = verify_references(lessons, catalog)
     assert broken['ok'] is False
     assert broken['missing'] == [{'kind': 'lesson-unit_id', 'token': 'U-fffffffffe',
                                   'where': f"{units[0]['unit_id']}.json"}]

@@ -10,7 +10,8 @@ from ...core.digest import digest_of, digest_file
 from ...core.jsonio import read_json, write_json_atomic
 from ...core.review_mode import unreviewed, review_enabled
 from ...errors import ContractError, ConfigError
-from ..content.reader_document import project_reader
+from ..concepts.registry import ConceptRegistry, FILENAME
+from ..content.reader_document import REFERENCE_PATTERN, project_reader
 from ..media.media_requirements import content_hash
 from .layout import layout_from_reader_media
 from ...contracts.review import REVIEW_PASSED, REVIEW_STATUSES
@@ -270,6 +271,7 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
             'concepts':{},'diagrams':{},'models':{},'tree':[],'toc_gaps':[],'concept_figures':{},
             'number_refs':{},'animations':{},'counts':{'canvas_models':0},'preview_only':not require_complete_units,'production_accepted':False}
     missing=[]; problems=[]; placements=[]; animations=[]; outcomes=[]; theorem_rows=[]
+    concept_ids = set()
     for unit in unit_ids:
         def product(stage, optional=False):
             return _input(run,f'work/products/{stage}/{unit}.json',sources,optional=optional).get('payload') or {}
@@ -319,12 +321,6 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
             if not review: content_state=unreviewed()
             manifest=media_product('figures')
             catalog=current_identity.get('reference_catalog') or reviewed.get('reference_catalog') or {}
-            from ..content.concept_corrections import project_current_catalog, catalog_review_outcome
-            current_catalog = project_current_catalog(run/'work/products', catalog,
-                read=lambda relative:_input(run,'work/products/'+relative,sources,optional=True))
-            if current_catalog != catalog:
-                content_state = catalog_review_outcome(content,current_catalog,audit,content_state)
-            catalog = current_catalog
             reader=project_reader(content,catalog).as_dict()
             reqs=media_product('media_plan')
         except (ContractError,ConfigError,OSError,ValueError,TypeError,KeyError,AttributeError) as exc:
@@ -336,6 +332,10 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
                                 'review_outcome':content_state,'diagnostic_problems':[problem]}
             data['tree'].append({'id':unit,'title':unit+'（输入异常）','unit':True,'children':[]})
             continue
+        concept_ids.update(match.group(2).strip() for block in reader['blocks']
+                           if block['group'] != 'exercise_regions'
+                           for match in REFERENCE_PATTERN.finditer(block['raw_text'])
+                           if match.group(1) == 'CONCEPT')
         theorem_rows.append({'content':content,'reader_document':reader,
                              'reference_catalog':catalog,'review_outcome':content_state})
         media=[]; unit_outcomes=[content_state,*media_input_outcomes]
@@ -515,7 +515,11 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
     # A chapter can review an earlier theorem without carrying that chapter's
     # page or changing the current route. Reuse actual authored objects only.
     from ..content.theorem_index import build_theorem_index, load_theorem_rows
-    other_units={path.stem for path in (run/'work/products/lesson').glob('*.json')}-set(unit_ids)
+    data['concepts'] = ConceptRegistry.load(run / 'work/products' / FILENAME).as_reader_map(concept_ids)
+    other_units = {entry['unit_id'] for row in theorem_rows
+                   for entry in row['reference_catalog'].get('entries', [])
+                   if entry.get('kind') == 'CONCEPT' and entry['id'] in concept_ids
+                   and entry.get('unit_id')} - set(unit_ids)
     theorem_rows.extend(load_theorem_rows(run,unit_ids=other_units,
         read=lambda relative:_input(run,relative,sources,optional=True)))
     data['theorem_index']=build_theorem_index(theorem_rows)

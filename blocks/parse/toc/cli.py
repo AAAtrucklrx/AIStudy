@@ -309,7 +309,7 @@ AUTHORITY_OUTPUTS = ('toc.alignment.json', 'toc.decisions.json', 'toc.regions.js
 DERIVED_PRODUCTS = (
     'toc.authority.json', 'toc.alignment.json', 'toc.decisions.json', 'toc.regions.json',
     'structure.json', 'structured.md', 'structured.anchor3.md', 'body.json',
-    'chapters.json', 'concepts.json', 'concepts.parts', 'original_text', '_norm',
+    'chapters.json', 'original_text', '_norm',
     'exercises.json',
 )
 

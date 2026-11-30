@@ -79,10 +79,7 @@ def _pretty(payload: dict) -> None:
             print(f"  {book['book_id']:<24} {book['title']}")
             print(f"      解析 {book['parse']}")
             print(f"      教案 {book['lessons']}")
-            if book.get("parse_present"):
-                pass
-            print(f"      catalog：{'有' if book['catalog_present'] else '缺'}"
-                  f"｜概念索引：{'有' if book['concepts_present'] else '缺'}")
+            print(f"      catalog：{'有' if book['catalog_present'] else '缺'}")
         return
     if kind == "plan_view":
         print(f"书：{payload['book_id']}（{payload['title']}）")
@@ -162,7 +159,6 @@ def cmd_books(args) -> int:
             "book_id": ctx.book_id, "title": ctx.title, "revision": ctx.revision,
             "parse": str(ctx.parse), "lessons": str(ctx.lessons),
             "catalog_present": (ctx.parse / "chapters.json").is_file(),
-            "concepts_present": (ctx.parse / "concepts.json").is_file(),
             "sources": [s.as_dict() for s in ctx.sources],
         })
     _emit({"_meta": {"file_type": "books_view", "schema_version": "1.0"},
@@ -346,12 +342,7 @@ def cmd_run(args) -> int:
 
 
 def cmd_prepare(args) -> int:
-    """`aifs prepare`：只做**全书基础准备**（方案 §4）。
-
-    §4 原话：「`prepare` 命令的目标天然为全书基础准备，**不要求用户另选章节**。」
-    所以这里不接受 --chapters/--units：它做的事本来就是整本的（解析 + 完整概念索引），
-    让它"看起来只解析了所选章"是一种误导。
-    """
+    """Prepare the full textbook and split its source into units."""
     from .contracts.enums import DeliveryFormat, Goal, PreparePolicy, Profile
     from .contracts.request import RunRequest, Selectors
     from .contracts.enums import SelectorKind
@@ -650,7 +641,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--until", choices=tuple(STAGE_BY_NAME), help="开发用早停：只跑到这个阶段。结果标为阶段完成、**未交付**")
     p.set_defaults(func=cmd_run)
 
-    p = _sub("prepare", help="只做全书基础准备（解析 + 完整概念索引）；不要求选章节")
+    p = _sub("prepare", help="只做全书基础准备（解析与原文拆节）；不要求选章节")
     p.add_argument("--book", required=True)
     p.add_argument("--profile", choices=[pr.value for pr in Profile], default=Profile.RELEASE.value)
     p.add_argument("--prepare", choices=[pp.value for pp in PreparePolicy],

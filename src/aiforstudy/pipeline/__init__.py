@@ -31,8 +31,6 @@ from .planner import Catalog, Unit, expand_selector_tokens, plan, read_catalog
 from .runner import Runner, RunResult
 from .services import (CancelToken, Providers, Services, StageContext, StageRegistry,
                        not_implemented, stub_impls)
-from .snapshot import (CONTEXT_MISSING, CONTEXT_TOO_LARGE, ContextBundle, RunSnapshot,
-                       all_unit_contexts, freeze, unit_context)
 from .state import NodeState, RunStore, book_runs_root, latest_run_id, read_state_summary
 
 __all__ = [
@@ -46,7 +44,5 @@ __all__ = [
     "Runner", "RunResult",
     "CancelToken", "Providers", "Services", "StageContext", "StageRegistry",
     "not_implemented", "stub_impls",
-    "CONTEXT_MISSING", "CONTEXT_TOO_LARGE", "ContextBundle", "RunSnapshot",
-    "all_unit_contexts", "freeze", "unit_context",
     "NodeState", "RunStore", "book_runs_root", "latest_run_id", "read_state_summary",
 ]

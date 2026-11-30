@@ -139,7 +139,7 @@ def test_success_updates_authority_and_invalidates_only_this_run_derivatives(tmp
     decisions = json.loads((ctx.context.parse / 'toc.decisions.json').read_text())
     assert [(d['line'], d['title']) for d in decisions['decisions']] == [
         (4, '甲'), (6, '甲之一节')]
-    for name in ('body.json', 'chapters.json', 'concepts.json', 'concepts.parts', 'original_text'):
+    for name in ('body.json', 'chapters.json', 'original_text'):
         assert not (ctx.context.parse / name).exists(), name
     assert (ctx.context.parse / 'toc.authority.json').is_file()
     assert not (ctx.services.store.work / 'toc.review.suggested.json').exists()

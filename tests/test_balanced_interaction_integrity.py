@@ -193,7 +193,7 @@ def test_dead_template_sampler_is_not_bypassed_in_limited_modes(tmp_path,monkeyp
     for mode in [True,False]:
         with review_override(mode):
             actual=_legacy('model_generate').generate_assigned_models(content,assignments=assignments,
-                client=client,unit_id='U',parse_dir=tmp_path,requirements_hash=digest_of(requirements))
+                client=client,unit_id='U',requirements_hash=digest_of(requirements))
             assert actual['results'][0]['state']=='failed'
             assert '状态' in actual['results'][0]['reason'],actual
             assert not validate_assignment_coverage(requirements,actual,digest_of(content),structural=True)['ok']

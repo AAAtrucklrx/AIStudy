@@ -162,46 +162,13 @@ def test_local_mineru_cold_start_builds_catalog_without_old_products(tmp_path):
     assert not (book.parse / 'chapters.json').exists(), '原始导入目录保持不变'
 
 
-def test_missing_concept_part_is_generated_and_next_run_reuses_preparation(tmp_path):
-    from support.preparation_book import _mini_book, _request
-    ws = _mini_book(tmp_path)
-    original = ws.root / 'book/parse'
-    (original / 'concepts.parts/CH01-S01.json').unlink()
-    calls = []
-    def transport(**kwargs):
-        calls.append(kwargs)
-        return json.dumps({'concepts': [{'name': '甲定义', 'type': 'definition',
-                                        'formal': '甲', 'source_quote': '甲之一节'}],
-                           'named_results': ['甲定义']}), {'total_tokens': 10}
-    engine = build_engine(_request('mini-book'), ws, until='concepts',
-                          providers=Providers(llm=transport, is_stub=True))
-    result, store = execute(engine)
-    assert store.node_states()['concepts'].execution_state.value == 'succeeded'
-    assert len(calls) == 1
-    assert not (original / 'concepts.parts/CH01-S01.json').exists()
-    assert (engine.services.context.parse / 'concepts.parts/CH01-S01.json').is_file()
-    second = build_engine(_request('mini-book'), ws, until='concepts',
-                          providers=Providers(llm=transport, is_stub=True))
-    execute(second)
-    assert len(calls) == 1, '后续章节必须复用新准备的全书索引'
-
-
-def test_changed_concept_text_does_not_reuse_old_complete_part(tmp_path):
-    from support.preparation_book import _mini_book, _request
-    ws = _mini_book(tmp_path)
-    (ws.root / 'book/parse/original_text/CH01-S01.md').write_text('新定义，与旧文本不同')
-    result, store = execute(build_engine(_request('mini-book'), ws, until='concepts',
-                                        providers=Providers()))
-    assert store.node_states()['concepts'].execution_state.value == 'blocked'
-
-
 def test_resume_preserves_execution_history_without_repeating_completed_stages(tmp_path):
     from aiforstudy.pipeline.engine import run_request, resume_request
     ws, book = make_workspace(tmp_path)
     request = request_for(book.book_id, ('CH01-S01',))
     result, store, engine = run_request(request, ws)
     assert result.status == 'succeeded'
-    assert engine.graph.graph_version == '7.0'
+    assert engine.graph.graph_version == '9.0'
     completed = {node_id: state.attempt for node_id, state in store.node_states().items()}
     assert len(completed) == 14 and 'media_plan:CH01-S01' in completed and 'exercises' not in completed
     before = json.loads((store.root/'execution.json').read_text())

@@ -1,8 +1,7 @@
 """One execution graph shared by single units, chapters and whole books.
 
-Prepare book sources and concepts first. The author emits content and media
-intent together; content review precedes media compilation/execution. Media and
-interaction results are then composed with the approved reader content.
+Prepare book sources, then author and review lessons in textbook order.
+Media and interactions can run while later lessons are being written.
 """
 from __future__ import annotations
 
@@ -13,7 +12,7 @@ from ..errors import ContractError
 
 #: 阶段图版本。**旧 run 缺这个字段就视作 legacy**（§6.3：不原地升级、不混新节点）。
 #: 3.0 = 新增 `text_audit` 正文前置门 + `figures` 依赖它。
-GRAPH_VERSION = "8.0"
+GRAPH_VERSION = "9.0"
 
 # Review outcomes belong to the actual content/media contract. Technical review
 # failures can produce unverified previews; they are never promoted to accepted.
@@ -64,11 +63,9 @@ CANONICAL_STAGES: tuple[StageSpec, ...] = (
               description="规范化与导出（chapters.json 等）"),
     StageSpec("body", GRAIN_BOOK, ("export",), ("parse.body",), in_prepare=True,
               description="正文归属：目录声明节点 / 内容承载节点 / 空节 / 孤儿"),
-    StageSpec("concepts", GRAIN_BOOK, ("body",), ("parse.concepts",), in_prepare=True,
-              description="全书概念抽取 + 单写方合并 + 完整索引（冻结后才生成讲解）"),
     StageSpec("source_format", GRAIN_BOOK, ("body",), ("source.formatted",), required=False,
               description="未进入正文单元的独立资料整理格式；保留原文，失败回退，不作数学审核"),
-    StageSpec("lesson", GRAIN_UNIT, ("concepts",), ("lesson.unit",),
+    StageSpec("lesson", GRAIN_UNIT, ("body",), ("lesson.unit",),
               description="作者同次生成正文 JSON、习题原文区与图片/动画需求"),
     StageSpec("text_audit", GRAIN_UNIT, ("lesson",), ("audit.text",),
               description="内容审核与通过收据"),
@@ -78,7 +75,7 @@ CANONICAL_STAGES: tuple[StageSpec, ...] = (
               description="已批准需求 → 图片、过程图与动画 → 逐项结果台账"),
     StageSpec("audit", GRAIN_UNIT, ("lesson", "text_audit", "media_plan", "figures"), ("audit.unit",),
               description="媒体验收：需求、实际资源及冻结内容版本核验"),
-    StageSpec("interaction", GRAIN_UNIT, ("lesson", "text_audit", "media_plan", "figures", "audit"), ("interaction.unit",),
+    StageSpec("interaction", GRAIN_UNIT, ("lesson", "text_audit", "media_plan"), ("interaction.unit",),
               allow_not_applicable=True,
               description="冻结教案之后生成教学交互规格并验证"),
     StageSpec("render", GRAIN_CHAPTER, ("text_audit", "audit", "interaction", "source_format"), ("render.chapter",),
@@ -89,10 +86,8 @@ CANONICAL_STAGES: tuple[StageSpec, ...] = (
 
 STAGE_BY_NAME: dict[str, StageSpec] = {spec.name: spec for spec in CANONICAL_STAGES}
 
-# Preparation consumers share the graph's order and membership. Parsing stops
-# at body; concepts completes the full preparation workflow.
 PREPARATION_STAGES = tuple(spec.name for spec in CANONICAL_STAGES if spec.in_prepare)
-PARSE_STAGES = PREPARATION_STAGES[:PREPARATION_STAGES.index('body') + 1]
+PARSE_STAGES = PREPARATION_STAGES
 
 
 def stage(name: str) -> StageSpec:
@@ -103,7 +98,7 @@ def stage(name: str) -> StageSpec:
 
 @dataclass(frozen=True)
 class Node:
-    """图里的一个节点。`node_id` 形如 `concepts`、`lesson:CH03-S01`、`render:CH03`。"""
+    """图里的一个节点。`node_id` 形如 `body`、`lesson:CH03-S01`、`render:CH03`。"""
     node_id: str
     stage: str
     scope_key: str
@@ -115,6 +110,11 @@ class Node:
         return {"node_id": self.node_id, "stage": self.stage, "scope_key": self.scope_key,
                 "requires": list(self.requires), "required": self.required,
                 "allow_not_applicable": self.allow_not_applicable}
+
+
+def lesson_order_edge(node: Node, dependency: str) -> bool:
+    """A prior lesson orders dispatch; only its registry entries are inputs."""
+    return node.stage == 'lesson' and dependency.startswith('lesson:')
 
 
 @dataclass(frozen=True)
@@ -204,6 +204,7 @@ def build_graph(plan: ScopePlan, *, until: str | None = None) -> ExecutionGraph:
     active = {s.name for s in stages}
 
     units = list(plan.resolved_scope)
+    previous_unit = dict(zip(units[1:], units))
     chapters: list[str] = []
     for chapter in _units_by_chapter(plan).keys():
         if chapter not in chapters:
@@ -267,10 +268,10 @@ def build_graph(plan: ScopePlan, *, until: str | None = None) -> ExecutionGraph:
         return tuple(dict.fromkeys(out))
 
     for spec in stages:
-        if spec.grain == GRAIN_BOOK and spec.name == "mineru":
-            pass
         for scope in scope_for(spec):
             requires = resolve_requires(spec, scope)
+            if spec.name == 'lesson' and scope in previous_unit:
+                requires += (f'lesson:{previous_unit[scope]}',)
             nodes.append(Node(node_id=node_id(spec, scope), stage=spec.name, scope_key=scope,
                               requires=requires, required=spec.required,
                               allow_not_applicable=spec.allow_not_applicable))

@@ -1,4 +1,4 @@
-"""Graph 8 reuses intact graph 7 preparation without upgrading historical runs."""
+"""The current graph reuses intact graph 7 and 8 preparation without upgrading historical runs."""
 import shutil
 
 import pytest
@@ -35,9 +35,8 @@ def tree_identity(root):
             for path in root.rglob('*')}
 
 
-@pytest.mark.parametrize('version', ['7.0', '8.0'])
-def test_graph8_reuses_intact_prepared_sources_read_only(tmp_path, version):
-    assert GRAPH_VERSION == '8.0'
+@pytest.mark.parametrize('version', ['7.0', '8.0', GRAPH_VERSION])
+def test_current_graph_reuses_intact_prepared_sources_read_only(tmp_path, version):
     workspace, context, prepared, _ = prepared_book(tmp_path, version)
     assert is_current(prepared)
     before = tree_identity(workspace.root)
@@ -96,7 +95,7 @@ def test_graph7_run_resume_is_rejected_before_any_workspace_write(tmp_path, lega
     request = _request(profile=Profile.SMOKE)
     result, store, _ = run_request(request, workspace)
     assert result.status == 'succeeded', result.as_dict()
-    assert store.load_state()['graph_version'] == '8.0'
+    assert store.load_state()['graph_version'] == GRAPH_VERSION
     targets = [store.state_path] if legacy_declaration == 'state' else [store.plan_path]
     if legacy_declaration == 'both':
         targets = [store.state_path, store.plan_path]

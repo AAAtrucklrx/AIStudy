@@ -113,7 +113,7 @@ def test_chapter_node_waits_for_all_its_units():
 
 def test_topological_order_starts_with_the_book_stages():
     graph = build_graph(make_plan(UNITS))
-    assert graph.order()[:6] == ("mineru", "toc", "structure", "export", "body", "concepts")
+    assert graph.order()[:5] == ("mineru", "toc", "structure", "export", "body")
     assert graph.order()[-1] == "delivery"
 
 
@@ -135,7 +135,7 @@ def test_no_unreachable_nodes():
 
 def test_grain_of_each_canonical_stage():
     grains = {s.name: s.grain for s in CANONICAL_STAGES}
-    assert grains["concepts"] == GRAIN_BOOK
+    assert grains["body"] == GRAIN_BOOK
     assert grains["lesson"] == GRAIN_UNIT
     assert grains["render"] == GRAIN_CHAPTER
     assert grains["delivery"] == GRAIN_SCOPE
@@ -147,8 +147,8 @@ def test_prepare_goal_only_builds_the_book_stages():
     """§4：`aifs prepare` 的目标天然是全书基础准备。"""
     graph = build_graph(make_plan(UNITS, goal=Goal.PREPARE))
     assert {n.stage for n in graph.nodes} == {"mineru", "toc", "structure", "export",
-                                              "body", "concepts"}
-    assert graph.nodes[-1].stage == "concepts"
+                                              "body"}
+    assert graph.nodes[-1].stage == "body"
 
 
 def test_until_truncates_and_is_marked():
@@ -157,7 +157,7 @@ def test_until_truncates_and_is_marked():
     assert graph.truncated_at == "lesson"
     assert max(graph.order().index(n) for n in graph.order()) < len(graph.order())
     assert {n.stage for n in graph.nodes} == {"mineru", "toc", "structure", "export", "body",
-                                              "concepts", "source_format", "lesson"}
+                                              "source_format", "lesson"}
     assert any("未交付" in note or "release_ready" in note for note in graph.notes)
     with pytest.raises(ContractError, match="不是一个阶段"):
         build_graph(make_plan(UNITS), until="没有这个阶段")
@@ -201,7 +201,7 @@ def test_unknown_review_is_not_blocked_by_an_accepted_only_graph_edge():
     for consumer, producer in (
         ("text_audit", "lesson"), ("media_plan", "text_audit"),
         ("figures", "media_plan"), ("audit", "figures"),
-        ("interaction", "audit"), ("render", "text_audit"),
+        ("interaction", "media_plan"), ("render", "text_audit"),
         ("render", "audit"), ("render", "interaction"), ("delivery", "render"),
     ):
         assert dispatch_quality_gate(consumer, producer) is None
@@ -210,10 +210,10 @@ def test_unknown_review_is_not_blocked_by_an_accepted_only_graph_edge():
 
 
 def test_graph_version_is_recorded_for_new_graphs():
-    """§6.3：缺 graph_version 视作 legacy；新图记录独立资料格式整理版本。"""
+    """§6.3：缺 graph_version 视作 legacy；新图记录增量概念表版本。"""
     graph = build_graph(make_plan(("CH01-S01",)))
-    assert graph.graph_version == GRAPH_VERSION == "8.0"
-    assert graph.as_dict()["graph_version"] == "8.0"
+    assert graph.graph_version == GRAPH_VERSION == "9.0"
+    assert graph.as_dict()["graph_version"] == "9.0"
 
 
 def test_prepare_and_until_do_not_publish():

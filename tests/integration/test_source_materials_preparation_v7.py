@@ -17,7 +17,7 @@ from test_m2_engine import make_workspace, request_for, snapshot_tree
 def test_prepare_graph_dispatches_structure_directly_after_toc(tmp_path):
     workspace, book = make_workspace(tmp_path)
     engine = build_engine(request_for(book.book_id), workspace)
-    assert engine.graph.order()[:6] == ('mineru', 'toc', 'structure', 'export', 'body', 'concepts')
+    assert engine.graph.order()[:5] == ('mineru', 'toc', 'structure', 'export', 'body')
     assert engine.graph.by_id()['structure'].requires == ('toc',)
     assert 'exercises' not in engine.graph.by_id()
 

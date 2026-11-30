@@ -382,7 +382,7 @@ def external_review_items(content, policy, tickets=()):
 
 
 BALANCED_CRITERIA = (
-    ('CONTENT-KNOWLEDGE', '对照本节实际教材范围保留主要知识、原例题及完整题设、必要条件、量词和结论，不漏讲或擅改；允许正确纠正原文识别及排版错误。知识、定义、公式和必要条件正确；含义、符号、适用条件及理解所需讲解清楚，不能只列公式；正文、批注、解释、例题、自测和图注同用此标准。直觉和类比须说明对象对应及适用范围，不能把特例说成一般情况；具体误区说明须保留正确条件和算式。按读者起点在首次依赖处补足真正必需的先修解释和当前用法，核对正文、解析、例题的顺序、术语与结论连贯一致。缺失实质阻碍学习时须定位并说明当前讲解为何不足及应补什么。定义和概念不要求额外证明；首次概念核心留正文，细解释及易错、直觉按独立补充与就地短链接组织。完整核对卡内内容、显示文字与目标的语义对应；错绑、必要内容藏入浮窗或补充入口缺失影响理解时，指出实际词句、对应对象、影响和修复要求。不能以正文已有为由免除补充组织，也不要求复制讲解或凑卡数。定理名称采用正式名或准确描述性名称，核对其来源 C-ID、条件与结论及当前引用适用性，不能仅按同名同编号合并；原编号留在来源资料供核对，不按教学标题中的编号或名称字数判错。额外类比及不影响理解的审美、格式偏好仅在reason标为建议。逐概念、定理、例题检查有明确教学收益的图片或动画是否已具体申请，缺口须指出实际位置、难点和可观察收益，不按数量或审美偏好判失败。'),
+    ('CONTENT-KNOWLEDGE', '对照本节实际教材范围保留主要知识、原例题及完整题设、必要条件、量词和结论，不漏讲或擅改；允许正确纠正原文识别及排版错误。知识、定义、公式和必要条件正确；含义、符号、适用条件及理解所需讲解清楚，不能只列公式；正文、批注、解释、例题、自测和图注同用此标准。直觉和类比须说明对象对应及适用范围，不能把特例说成一般情况；具体误区说明须保留正确条件和算式。按读者起点在首次依赖处补足真正必需的先修解释和当前用法，核对正文、解析、例题的顺序、术语与结论连贯一致。缺失实质阻碍学习时须定位并说明当前讲解为何不足及应补什么。定义和概念不要求额外证明；首次概念核心留正文，细解释及易错、直觉按独立补充与就地短链接组织。完整核对卡内内容、显示文字与目标的语义对应；错绑、必要内容藏入浮窗或补充入口缺失影响理解时，指出实际词句、对应对象、影响和修复要求。不能以正文已有为由免除补充组织，也不要求复制讲解或凑卡数。定理名称采用正式名或准确描述性名称，核对引用的真实 C-ID、条件与结论。核对本节登记的 summary 是否忠实于正文及教材，并包含全部必要条件；原编号留在来源资料供核对，不按教学标题中的编号或名称字数判错。额外类比及不影响理解的审美、格式偏好仅在reason标为建议。逐概念、定理、例题检查有明确教学收益的图片或动画是否已具体申请，缺口须指出实际位置、难点和可观察收益，不按数量或审美偏好判失败。'),
     ('CONTENT-STEPS', '定理以及需要推导的性质、推论、例题的必要步骤完整、每步有依据，并解释结论含义、方法选择理由及可迁移的方法回顾；实际展示推导链，不能仅报所用法则或说可验证，不循环使用待证结论。关键变化缺解释导致读者不能复现或区分易混对象时，指出具体缺口、当前文字为何不足及应补步骤。首次定理经独立 EXPLAIN 段完整内嵌的 what、why、steps/markdown 属于完整教学内容，条件、结论与直观解释可见，所有证明默认折叠、点击展开，须完整审核核心与证明，无需 body_markdown 重复；后续 CONCEPT 按名称引用前文定理，依据数学知识检查当前适用条件，不要求补交前文证明；当前例题仍须保留应有步骤。不按标题将性质豁免为概念，不以留给读者替代应讲推导，不要求为定义补证明；直觉和动画不能替代必要证明。按题目实际难点考虑具体错法、错因、正确区别或简短反例，不要求列举所有可能错法；认为易错支持确有缺口时须说明会混淆什么、现有讲解为何不足、补哪一句或哪个反例能解决。必要方法回顾保留主线；补充易错提醒用独立annotation并在相关步骤短链接，key_points或pitfalls可链接复用，不复制整段说明。'),
     ('CONTENT-SELF-CHECKS', '已有自测只考已教内容，题意、提示、答案和具体错因反馈一致且正确；自动评分题的评分输入与答案一致，开放自评题有可对照的解释且不假称自动判断；不要求每目标新增题。'),
 )
@@ -392,7 +392,7 @@ BALANCED_REVIEW_ID = 'CONTENT-SUBSTANTIVE'
 
 def review_content(content, reader_document, source_context, items, math_report, client,
                    *, response_sink=None, correction_journal=None, author_media=None,
-                   available_theorem_names=None, issues=(), shared_concept_corrections=()):
+                   available_theorem_names=None, issues=()):
     """Review the complete candidate once, with bounded JSON format corrections."""
     from ...contracts.review import parse_review_result, review_result
     from ...core.review_mode import review_enabled, unreviewed
@@ -409,7 +409,6 @@ def review_content(content, reader_document, source_context, items, math_report,
         'criteria': [{'criterion_id': key, 'expected': expected} for key, expected in BALANCED_CRITERIA],
         'author_media': author_media, 'previous_issues': list(issues),
         'available_theorem_names': available_theorem_names or [],
-        'shared_concept_corrections': list(shared_concept_corrections),
     }
     messages = build_content_messages('reviewer', request, load_content_policy(context.get('learner_profile')))
     unit = context['unit_id']

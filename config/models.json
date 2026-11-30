@@ -22,12 +22,6 @@
   "api_key_ref": "env:DEEPSEEK_API_KEY",
   "secrets_file": ".secrets/deepseek.env",
   "roles": {
-    "concepts": {
-      "model": "deepseek-flash",
-      "effort": "high",
-      "max_tokens": 64000,
-      "note": "全书概念抽取；单写方合并"
-    },
     "lesson": {
       "model": "deepseek-flash",
       "effort": "high",

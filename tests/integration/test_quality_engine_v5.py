@@ -7,20 +7,20 @@ from aiforstudy.pipeline.resource_binding import resume_guard
 
 
 def test_current_graph_has_fourteen_stages_without_question_extraction():
-    assert GRAPH_VERSION == '7.0'
+    assert GRAPH_VERSION == '9.0'
     assert len(CANONICAL_STAGES) == 14
     from aiforstudy.pipeline.registry import release_registry
     registry = release_registry()
-    assert registry.graph_version == '7.0'
+    assert registry.graph_version == GRAPH_VERSION
     for stage in CANONICAL_STAGES:
         assert registry.get(stage.name).__module__ != 'aiforstudy.pipeline.transitional'
 
 
-@pytest.mark.parametrize('version', ['3.0','4.0','5.0','6.0'])
+@pytest.mark.parametrize('version', ['3.0','4.0','5.0','6.0','7.0','8.0'])
 def test_historical_graph_cannot_be_registered_or_resumed(version):
     assert not resume_guard(state={'graph_version':version}, plan={}).allowed
     from aiforstudy.pipeline.registry import release_registry
-    with pytest.raises(ContractError, match='只读|read.only|7.0'):
+    with pytest.raises(ContractError, match='只读|read.only'):
         release_registry(graph_version=version)
 
 
@@ -88,12 +88,10 @@ def test_static_resource_generation_is_independent_of_reviewer_module(tmp_path,m
 
 
 def test_notation_discovery_preserved_without_retired_writing_rules():
-    from blocks.parse.concepts.extract_concepts import notation_gaps
+    from blocks.parse.concepts.notation_inventory import notation_gaps
     gaps=notation_gaps('这里使用矩阵的秩与行列式。',[])
     assert {'秩','行列式'} <= {r['key'] for r in gaps}
     assert not notation_gaps('行列式', [{'name':'行列式','formal':'定义'}])
-    from blocks.parse.concepts import notation_inventory
-    assert notation_inventory.notation_gaps is not None
 
 
 def test_production_distribution_excludes_retired_authors():
@@ -114,7 +112,7 @@ def test_retired_tools_offer_no_callable_author_path(name,tmp_path):
     assert not list(tmp_path.iterdir())
 
 
-@pytest.mark.parametrize('version',['3.0','4.0','5.0','6.0'])
+@pytest.mark.parametrize('version',['3.0','4.0','5.0','6.0','7.0','8.0'])
 def test_runner_rejects_retired_graph_before_binding_store(version):
     from aiforstudy.pipeline.runner import Runner
     from aiforstudy.pipeline.graph import ExecutionGraph

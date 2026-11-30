@@ -42,25 +42,17 @@ READER_SUPPORT_RULES = r'''连续讲课以教材章节顺序和先修依赖为�
 不设固定字数、卡片数、链接数，不要求每节凑齐所有 kind；没有实际补充需要时不编空卡。以上是生成、返修和现有内容审核的阅读规则，不新增字段、数量或格式的机器拦截，也不增加审核轮次。
 现有审核须完整检查卡内内容及其实际链接上下文，核对显示文字、目标对象、数学条件和解释的语义对应，不能只因卡片存在或 ID 可解析就宣布通过。知识或算式错误、链接到另一概念或误区、必要知识被藏起、缺少所需说明或入口而影响当前理解，都应在现有 reason 中指出具体词句、目标或应出现的位置，说明影响及应改什么；不要只报数组为空或链接数不足。额外类比、纯审美或不影响理解的格式偏好仅作建议，不据此判 fail/unknown。'''
 
-THEOREM_INDEX_RULES = r'''定理讲解与复用：复用现有 ExplainableV4，在 content.explainables 中用 kind=theorem；concept_id 指向冻结来源目录中准确对应的现有 C-ID，不编造 ID，也不把不同数学结论绑定到同一条目。
-name 优先用已知的正式定理名称；没有公认名称时，根据真实条件与结论用准确的描述性名称，不冒充公认名称。原编号保留在来源目录与原书资料中供核对，不作主要教学标签，也不篡改原书编号；不新加命名调用或字段。
-what 写完整条件与结论，why 简短说明含义或用途，如提供证明，在 steps 或 markdown 给出完整证明，每一步说明变换与依据。首次主线在适当位置单独一段写 [[EXPLAIN:本定理解释ID|定理名称]]；阅读器把该既有对象完整内嵌，条件、结论和直观解释可见，所有证明默认折叠、点击展开，无需再在 body_markdown 复制整段条件、结论和证明，也不另造一张概念核心块重复此定理。
-之后正文和生成例题用 [[CONCEPT:C-ID|定理名称]] 原地浮窗复用同一定理，窗内证明默认折叠、可以展开，不要求跳节；引用处仍交代当前适用的条件和使用理由，不用链接替代当前例题应展示的推导。
-frozen_context.available_theorem_names 只提供前文已完成定理的名称列表，可为空，不附前文条件、结论、解释或证明。依据定理名称、自身数学知识及当前教材和正文核对当前用法，引用身份仍从已有来源目录选取，不凭名称编造 C-ID。沿用准确名称，不重复生成同一定理的完整讲解；完整前文供阅读器复用，不再加入模型请求。仅凭名称不得假称读过或已核验前文证明；主线必要的方法和依据仍须完整；所提供的证明和完整例题须逐步完整。
-同一数学定理只保存并复用一份完整解释，不能仅因同名或同编号合并；核对准确来源 C-ID、条件和结论，遇到具体矛盾如实指出，不把相关但不同的定理当成同一个。
-定向返修保留已有解释 ID、正确 concept_id、名称及正确链接，仅修改被指出的错误及必要关联；若来源确实错绑，依据当前真实目录修正对应关系，不通过换 ID、删证明或复制整段来消除问题。
-现有知识与步骤审核完整阅读本次正文中首次内嵌定理的 what、why、steps/markdown 及当前引用上下文；前文只给名称，根据数学知识检查当前应用的条件和推导，不要求补交前文证明。不要因为证明存于 explainables 而要求 body_markdown 再抄一份，也不能把首次定理当成可选补充漏审。实际知识错误、必要条件遗漏、证明缺步或来源错绑写清位置、原句或公式、影响及修改要求。不按卡数、名称字数、原编号是否出现在教学标题或字段外观拒收，不新增 schema、机器硬门、审核项目、调用或轮次。'''
+THEOREM_INDEX_RULES = r'''定理讲解与复用：首次用 kind=theorem 的 explainables 对象，名称用正式名称或准确的描述性名称。what 写完整条件与结论，why 简短说明含义或用途，若提供证明，在 steps 或 markdown 给出完整证明。
+首次主线用独立一段 [[EXPLAIN:本定理解释ID|定理名称]] 内嵌对象。条件、结论和直观解释可见，证明默认折叠。前文已有准确对应条目时，用 [[CONCEPT:真实ID|定理名称]] 复用其核心定义和必要条件，当前应用仍须交代适用条件和必要推导。
+现有知识与步骤审核完整阅读当前定理的 what、why、steps/markdown 及引用上下文。核对实际知识错误、必要条件遗漏、证明缺步或链接错绑；提供的证明和完整例题仍须逐步完整。'''
 
 CONVENTION_RULES = '''教材约定与勘误：教材明确约定了本书符号、对象或运算的含义与适用范围，且当前使用自洽时，按该约定判断。不同于模型常用约定本身不是错误，不得把另一套惯例强加给本书。要求修改必须指出具体矛盾、反例或推导问题，并交代在本书条件下为何成立；确实无法确认时记录具体疑点，不擅自改正文。约定不能掩盖同一适用范围内的自相矛盾或错误推导，明确的数学错误仍需修正。原文 LaTeX、排版、错别字和识别错误可依据数学知识纠正，但要区分纠正误识别与改变原书约定。
 记号写法与教材不同，但正文已明确说明含义且前后自洽时，不判 fail，只可作为润色建议（例如算术根是否加圆括号）。
 多值函数的分支选择会影响结果或符号时，必须明确写出所用分支及其取值范围；未写明而影响结论的，按缺少必要条件处理。'''
 
-SHARED_CONCEPT_RULES = '''公共概念勘误：发现冻结目录中的公共概念条目有明确知识、公式或条件错误时，除修复本节受影响内容，还在现有 content.corrections 中提出公共修正版；不能只删除 CONCEPT 链接或换成本地 EXPLAIN 来绕过错误卡片。每条使用现有 id、original、corrected、reason、source_refs；source_refs 用 kind="concept"、真实 concept_id 和 json_pointer="/formal" 或 "/definition" 定位公共字段，original 为该字段完整当前值，corrected 为完整修正版，reason 说明具体错误与依据。不编造 ID，不借勘误改其他概念。审核应对照公共原值、修正版、本节用法及教材约定核对这一修正；当前既有正文审核确认后，程序才在同一次运行内同步公共条目。未核实的提案不当成已确认事实，历史审核记录不改写。
-frozen_context/source_context 的 concept_index 显示的是叠加修正之后的值；审核材料 shared_concept_corrections 逐条给出公共原值 before、现值 after、来源单元和状态（已发布、本节提案、本节保留）。不能因为“显示值已经等于修正版”就要求删除本节的修正提案：删除后公共原值会恢复旧错。旧正文若实际写入错误原句或公式，只按已有定向返修处理受影响内容；仅引用卡片时复用修正后的卡片，不重写整节。'''
-
 REVIEW_STABILITY_RULES = """审核与复审：按当前候选集中列出确认的实质问题，分别写明位置、原句或公式、原因及修改要求。
 复审先检查 previous_issues 是否仍存在，只把仍在或新发现的硬错写入 blocking_issues。仅凭偏好变化不能把已有建议升级为硬错。
-source_obligations 的 source_excerpt 是教材原文，可能有 OCR 旧字。核对共享条目时以 concept_index 当前值为准。"""
+source_obligations 的 source_excerpt 是教材原文，可能有 OCR 旧字。核对引用时参照 reference_catalog 中已有的定义及条件。"""
 
 
 PROFILE_PATH = Path(__file__).resolve().parents[4] / 'config' / 'teaching_profiles.json'
@@ -275,8 +267,6 @@ def _references(st):
     repairable_refs=set()
     concept_entries={x['id']:x for x in s['reference_catalog']['entries'] if x['kind']=='CONCEPT'}
     concepts=set(concept_entries)
-    concept_sources={x['id']:x for x in s.get('concept_index',{}).get('concepts',[])
-                     if isinstance(x,dict) and isinstance(x.get('id'),str)}
     obligations={x['id'] for x in s['source_obligations']}
     models={x['model_id'] for x in c['math_models']}
     source_examples={x['id']:x for x in s['source_examples']}
@@ -304,17 +294,9 @@ def _references(st):
         if ref.get('id') and ref['id']!=identity: return False
         if ref.get('unit_id') and ref['unit_id']!=entry['unit_id']: return False
         if any(ref.get(key) for key in ('obligation_id','example_id','claim_id')): return False
-        # A catalog identity is sufficient; optional file provenance must also
-        # resolve to one frozen source record, never to the current unit by fiat.
-        fields=('path','sha256','json_pointer','start','end','source_line')
-        supplied={key:ref[key] for key in fields if ref.get(key) not in (None,'')}
-        if supplied:
-            sources=concept_sources.get(identity,{}).get('source_refs') or []
-            if not isinstance(sources,list): return False
-            if not any(isinstance(row,dict) and all(row.get(key)==value for key,value in supplied.items())
-                       and (not row.get('unit_id') or row['unit_id']==entry['unit_id']) for row in sources):
-                return False
-        return True
+        # Registry summaries have an origin unit but no raw source spans.
+        return not any(ref.get(key) not in (None, '') for key in
+                       ('path', 'sha256', 'json_pointer', 'start', 'end', 'source_line'))
 
     def grounded(ref,seen):
         # MathModelV1 deliberately uses stable string references, while reader

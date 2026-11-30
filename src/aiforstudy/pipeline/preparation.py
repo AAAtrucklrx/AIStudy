@@ -37,9 +37,8 @@ def prepared_context(context):
     """Read-only cache resolution; reuse requires unchanged original inputs and outputs."""
     pointer = context.workspace / 'data/books' / context.book_id / 'prepared/current.json'
     data = read_json_soft(pointer) or {}
-    # Graph 8 adds delivery-only formatting; graph 7's preparation is unchanged.
-    # Reuse still requires every original and prepared file hash plus boundaries.
-    if (not data or data.get('graph_version') not in (GRAPH_VERSION, '7.0')
+    # Graphs 7 and 8 produced the same source boundaries. Reuse still verifies both trees.
+    if (not data or data.get('graph_version') not in (GRAPH_VERSION, '7.0', '8.0')
             or data.get('source_digest') != source_fingerprint(context)):
         return context
     path = Path(data.get('parse', ''))
@@ -77,6 +76,8 @@ def _mutable(ctx):
 
 
 def _cache(ctx):
+    if ctx.services.store is None:
+        return
     target = ctx.services.store.work / 'prepared-parse'
     if ctx.context.parse != target:
         return
@@ -173,22 +174,6 @@ def _directory_freshness(parse, pdf):
     return dual.is_current(parse, pdf), cli.authority_is_current(parse)
 
 
-def _concept_preparation(context):
-    from . import preparation_checks as old
-    catalog, _ = old.build_catalog(context.parse, book_id=context.book_id,
-                                   revision=context.revision)
-    index = old.build_index(context.parse, catalog, book_id=context.book_id)
-    missing = {p.unit_key for p in index.blocking_parts()}
-    for unit in read_json(context.parse / 'chapters.json').get('lesson_units', []):
-        part = read_json_soft(context.parse / 'concepts.parts' / f"{unit['unit_id']}.json") or {}
-        meta = part.get('_meta') or {}
-        saved = str(meta.get('source_sha256') or meta.get('text_sha256') or '')
-        source = context.parse / str(unit.get('original_text') or '')
-        if saved and source.is_file() and saved.removeprefix('sha256:') != digest_file(source).removeprefix('sha256:'):
-            missing.add(unit['unit_id'])
-    return catalog, index, missing
-
-
 def preparation_freshness(context, *, refresh=False):
     """Read-only stage requirements, using the execution predicates above.
 
@@ -242,12 +227,6 @@ def preparation_freshness(context, *, refresh=False):
     if not (parse / 'body.json').is_file():
         for stage in ('structure', 'export', 'body'):
             reasons[stage] = '正文归属缺失，需要根据目录权威重新生成并检查'
-    if not (parse / 'concepts.json').is_file():
-        reasons['concepts'] = '缺少完整全书概念索引'
-    else:
-        _, _, missing = _concept_preparation(context)
-        if missing:
-            reasons['concepts'] = '概念覆盖缺失或原文指纹过期：' + ', '.join(sorted(missing))
     return {'invalidates_catalog':False, 'required':reasons}
 
 
@@ -311,7 +290,7 @@ def mineru_stage(ctx):
         needs_adapt = True
         # A new MinerU response invalidates all derived parse products, only in this run's copy.
         for name in ('toc.v2.json', 'toc.review.json', 'toc.decisions.json', 'body.json',
-                     'chapters.json', 'concepts.json', 'structure.json', 'concepts.parts',
+                     'chapters.json', 'structure.json',
                      'original_text', '_norm', 'source_materials.json'):
             path = parse / name
             if path.is_dir():
@@ -503,65 +482,10 @@ def export_stage(ctx):
         *old.parse_input_files(ctx, unit_sources=True)))
 
 
-CONCEPT_REEXTRACT_ROUNDS = 2
+def body_stage(ctx):
+    from .preparation_checks import body_stage as check_body
 
-
-class _RetaggedClient:
-    """Same client, distinct request tags: a re-extraction is a new logical request."""
-
-    def __init__(self, client, suffix):
-        self._client, self._suffix = client, suffix
-
-    def __getattr__(self, name):
-        return getattr(self._client, name)
-
-    def __setattr__(self, name, value):
-        if name in ('_client', '_suffix'):
-            object.__setattr__(self, name, value)
-        else:
-            setattr(self._client, name, value)
-
-    def chat_json(self, messages, *, tag='', **kwargs):
-        return self._client.chat_json(messages, tag=f'{tag}:{self._suffix}', **kwargs)
-
-
-def concepts_stage(ctx):
-    from . import preparation_checks as old
-    catalog, index, missing = _concept_preparation(ctx.context)
-    refresh = ctx.request.prepare_policy.value == 'refresh'
-    if missing or refresh:
-        client, _ = old._gateway_client(ctx, role='concepts', bucket='prepare')
-        if client is None:
-            result = old.concepts_stage(ctx)
-            if missing and not index.blocking_parts():
-                return StageResult.blocked('concepts', '概念分片原文指纹已变化，且未配置模型服务，不能复用旧片',
-                                           outputs=result.outputs)
-            return result
-        parse = _mutable(ctx)
-        extractor = old._legacy('blocks.parse.concepts.extract_concepts')
-        def unit_progress(_done, _total, unit_id):
-            ctx.services.cancel.checkpoint()
-            # Serial extraction: charge each actual unit, including its retries,
-            # instead of exhausting one fictitious 'book' unit's attempt limit.
-            client.unit_key = unit_id
-        extraction = extractor.extract_concepts(
-            parse, client=client, only_units=None if refresh else sorted(missing),
-            force=True, parallel=1, retries=1, prefer_cleaned=False,
-            progress=unit_progress, log=ctx.log)
-        # 用户 2026-10-20 定：抽取失败加重新抽取。失败单元再抽至多 CONCEPT_REEXTRACT_ROUNDS 轮；
-        # 每轮换请求标签（新的逻辑请求、各自的运输额度），不会撞上同一请求的次数上限。
-        for round_no in range(1, CONCEPT_REEXTRACT_ROUNDS + 1):
-            failed = sorted({row['unit_id'] for row in extraction.get('failed') or []})
-            if not failed:
-                break
-            ctx.services.cancel.checkpoint()
-            ctx.log(f'概念抽取失败 {len(failed)} 个单元，第 {round_no} 轮重新抽取：{failed[:5]}')
-            extraction = extractor.extract_concepts(
-                parse, client=_RetaggedClient(client, f're{round_no}'), only_units=failed,
-                force=True, parallel=1, retries=1, prefer_cleaned=False,
-                progress=unit_progress, log=ctx.log)
-        ctx.log('全书概念准备完成', result=extraction)
-    result = old.concepts_stage(ctx)
+    result = check_body(ctx)
     if result.quality_state is QualityState.ACCEPTED:
         _cache(ctx)
     return result
@@ -569,4 +493,4 @@ def concepts_stage(ctx):
 
 def preparation_stages():
     return {'mineru': mineru_stage, 'toc': toc_stage, 'structure': structure_stage,
-            'export': export_stage, 'concepts': concepts_stage}
+            'export': export_stage, 'body': body_stage}

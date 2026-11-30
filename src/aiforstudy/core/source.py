@@ -11,7 +11,7 @@
 > 修复后先通过来源/公式差异检查，再成为 canonical source。**默认不全书自动清洗。**
 > 此能力有单独的主线分支与测试，不保留第二套 OCR 教案生产路线。
 
-> source-repair 位于 raw export/body/catalog **之后**、概念抽取**之前**。
+> source-repair 位于 raw export/body/catalog **之后**、正文生成**之前**。
 > 原 U 始终按 raw body 的既有内容寻址规则计算；修复文本另以 `selected_text` hash /
 > `source revision` 标识，**不重定义 U**。修复版本改变使所有消费 `selected_text` 的阶段失效。
 > **只修公式表示而未改变正文切分时不重切目录**；确需改切分则回到解析阶段形成新版本。
@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from ..errors import ContractError
 
 #: 消费 selected_text 的阶段 —— 修复版本一变，这些全部失效（方案 §7 末句）
-SELECTED_TEXT_CONSUMERS = ("concepts", "lesson", "audit", "render", "interaction",
+SELECTED_TEXT_CONSUMERS = ("lesson", "audit", "render", "interaction",
                            "figures")
 
 #: 修复可以动的范围（用于差异检查与体积约束）

@@ -1,21 +1,17 @@
 """Read existing preparation products and prove their identity before reuse."""
 from __future__ import annotations
 from pathlib import Path
-from ..blocks.concepts.index import build_index
 from ..blocks.parse.catalog import build_catalog,build_toc_nodes,build_units,detect_shape,verify_references
 from ..blocks.parse.review import apply_review,expected_inputs_digest,load_review,review_needs
 from ..contracts.enums import QualityState
 from ..contracts.stage import StageResult
 from ..core.digest import digest_file,digest_of,digest_text
 from ..core.jsonio import read_json,read_json_soft,write_json_atomic
-from ..core.source import CanonicalSource, RepairRecord
 from ..errors import CapabilityError,ContractError
 from ..providers import mineru
 from .services import StageContext,reraise_control_error
-from .graph import PREPARATION_STAGES as DETERMINISTIC_STAGES
-from .snapshot import freeze
 from .stage_io import (_store_root,_emit,_file_digest,_blocked_if_missing,_legacy,_gateway_client,
-                       KIND_BY_STAGE,KIND_CONTEXT)
+                       KIND_BY_STAGE)
 
 # Dependencies belong to the consumer, never to the entire mutable parse tree.
 # Include absent optional files so their later appearance invalidates that proof.
@@ -403,9 +399,7 @@ def body_stage(ctx: StageContext) -> StageResult:
                                      revision=ctx.context.revision)
     recon = details["reconciliation"]
     materials = read_json_soft(parse_root / "source_materials.json") or {}
-    # Concept files are produced by the next stage. Check their references there,
-    # after generation, so body never freezes a pre-generation concept directory.
-    references = verify_references(parse_root, ctx.context.lessons, catalog, include_concepts=False)
+    references = verify_references(ctx.context.lessons, catalog)
     findings: list[dict] = []
     if not recon["consistent"]:
         findings += [{"code": "lesson-unit-unmatched", "why": row.get("why"),
@@ -444,167 +438,10 @@ def body_stage(ctx: StageContext) -> StageResult:
             f"必须可对账，对不上就是谱系缺环。",
             outputs=(ref,), quality_state=QualityState.REJECTED, findings=findings)
     ctx.log(f"对账 {recon['lesson_units']} 条 lesson_units；引用 "
-            f"{references['concept_occurrences'] + references['concepts_parts'] + references['lesson_files'] + references['audit_files']} "
+            f"{references['lesson_files'] + references['audit_files']} "
             f"处全部解析出来；保留原文资料 {len(materials.get('materials') or [])} 处")
     return StageResult.ok(ctx.node.stage, outputs=(ref,), quality_state=QualityState.ACCEPTED,
                           findings=findings, input_files=catalog_input_files(ctx))
 
 
-def _available_figures(parse_root: Path) -> tuple[tuple[str, ...], str]:
-    """快照的"可用图"。**形状不认就留空并说明**，不去猜字段名。"""
-    payload = read_json_soft(Path(parse_root) / "figures.json")
-    if not isinstance(payload, dict):
-        return (), "figures.json 不在位或不是对象"
-    rows = payload.get("images")
-    if not isinstance(rows, list):
-        return (), "figures.json 里没有 images 数组（形状不认，不猜）"
-    ids: list[str] = []
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        token = row.get("figure_id") or row.get("id")
-        if token:
-            ids.append(str(token))
-    return tuple(ids), ""
-
-
-def _prior_approved(lessons_root: Path) -> dict[str, str]:
-    """起跑前就"已通过"的前序信息（§7 要求快照冻结它，而不是读本趟实时结果）。
-
-    来源只能是**本次运行开始之前**就存在的教案索引；只取 `status == "done"` 的行，
-    并把每行压成一行摘要。读不到就空 —— 不拿"模型可能记得"兜底。
-    """
-    payload = read_json_soft(Path(lessons_root) / "lessons.index.json")
-    if not isinstance(payload, dict):
-        return {}
-    out: dict[str, str] = {}
-    for row in payload.get("units") or []:
-        if not isinstance(row, dict) or str(row.get("status") or "") != "done":
-            continue
-        token = str(row.get("unit_id") or "")
-        if token:
-            out[token] = str(row.get("title") or "")[:120]
-    return out
-
-
-def _canonical_source(ctx: StageContext) -> CanonicalSource | None:
-    """Freeze the immutable source and the single source-anchored teaching view."""
-    raw_path = Path(ctx.context.parse) / "document.md"
-    if not raw_path.is_file():
-        return None
-    projection = read_json_soft(raw_path.parent / 'source.projection.json')
-    if projection:
-        selected_path = raw_path.parent / 'document.selected.md'
-        for path, key in ((raw_path, 'raw_sha256'), (selected_path, 'selected_sha256')):
-            if not path.is_file() or digest_file(path).removeprefix('sha256:') != projection[key]:
-                raise ContractError('正文源视图与来源记录不一致：' + str(path))
-        revision = 'parse-projection-' + projection['selected_sha256'][:20]
-        repair = RepairRecord(version=revision, scope='spans',
-            basis='source-reference roles and independently verified page-image corrections',
-            diff_digest=digest_of(projection), enabled_by='automatic-source-policy-v3',
-            checked={'raw_identity': True, 'selected_identity': True}, formula_only=False)
-        return CanonicalSource.build(raw_path.read_bytes(), selected_path.read_bytes(),
-            revision=revision, repairs=(repair,), spans_changed=True,
-            raw_path=str(raw_path), selected_path=str(selected_path))
-    return CanonicalSource.build(raw_path.read_bytes(), revision=ctx.context.revision,
-                                 raw_path=str(raw_path), selected_path=str(raw_path))
-
-
 _STRUCTURE_SCOPED_BLOCKING = True
-
-
-def concepts_stage(ctx: StageContext) -> StageResult:
-    """`concepts`：全书概念索引（单写方合并）+ 冻结上下文快照。
-
-    索引没冻结时：**照写产物、照冻快照，但本阶段 `blocked`**（理由见模块 docstring）。
-    """
-    ctx.services.cancel.checkpoint()
-    parse_root = Path(ctx.context.parse)
-    for name, what in (("toc.v2.json", "目录产物"), ("body.json", "正文归属产物"),
-                       ("chapters.json", "导出产物")):
-        missing = _blocked_if_missing(ctx, parse_root / name, f"{what} {name}")
-        if missing is not None:
-            return missing
-    catalog, _details = build_catalog(parse_root, book_id=ctx.context.book_id,
-                                      revision=ctx.context.revision)
-    references = verify_references(parse_root, ctx.context.lessons, catalog)
-    # 用户 2026-10-20 定：引用对不上只记警告——指向不存在单元的引用本来就不会生成任何内容。
-    reference_findings = [{'code':'reference-missing', **row} for row in references['missing']]
-    index = build_index(parse_root, catalog, book_id=ctx.context.book_id)
-    # 用户 2026-10-20 定：概念 id 重复时先审核再决定合并或分开，不让整个概念阶段失败。
-    from ..blocks.concepts.duplicates import resolve_duplicate_ids
-    ids = [c.concept_id for c in index.concepts]
-    judge = _gateway_client(ctx, role='concepts', bucket='prepare')[0] if len(set(ids)) != len(ids) else None
-    duplicate_decisions = resolve_duplicate_ids(index, judge)
-    if duplicate_decisions:
-        from ..core.jsonio import write_json_atomic as _write
-        _write(_store_root(ctx)/'products'/'concepts'/'duplicate-review.json',
-               {'schema_version':'ConceptDuplicateReviewV1','decisions':duplicate_decisions})
-    verify = index.verify()
-    blocking = index.blocking_parts()
-    findings = [{"code": "concept-part-blocking", "unit_key": p.unit_key, "state": p.state,
-                 "why": p.why} for p in blocking]
-    findings += reference_findings
-    findings += [{"code": "concept-duplicate-" + d['decision'], "concept_id": d['concept_id'], "why": d['reason']}
-                 for d in duplicate_decisions]
-    if not verify["ok"]:
-        findings += [{"code": "concept-index-problem", "why": why}
-                     for why in verify["problems"]]
-    index_ref = _emit(ctx, name="concepts", kind=KIND_BY_STAGE["concepts"],
-                      file_type="concept_index", payload=index.as_dict(),
-                      inputs={"book_id": ctx.context.book_id, "revision": ctx.context.revision,
-                              "source_digest": index.source_digest,
-                              "parts": {p.unit_key: p.text_sha256 for p in index.parts}},
-                      findings=findings)
-    if not verify["ok"]:
-        return StageResult.failed(
-            ctx.node.stage,
-            f"概念索引自检不通过（{len(verify['problems'])} 处）：{verify['problems'][:3]}",
-            outputs=(index_ref,), quality_state=QualityState.REJECTED, findings=findings)
-
-    source = _canonical_source(ctx)
-    if source is None:
-        return StageResult.blocked(
-            ctx.node.stage,
-            f"缺原文 {parse_root / 'document.md'} —— 快照必须钉住 selected_text 指纹，"
-            f"缺原文不能用'模型可能记得'兜底（方案 §7）。",
-            outputs=(index_ref,), quality_state=QualityState.NEEDS_REVIEW, findings=findings)
-
-    figures, figures_note = _available_figures(parse_root)
-    notes: list[str] = []
-    if figures_note:
-        notes.append(f"可用图未识别：{figures_note}")
-    if blocking:
-        # 用户 2026-10-20 定：重新抽取 2 轮后仍失败的单元，只把它的概念标成缺失，其余照常继续。
-        notes.append(
-            f"概念索引有缺口：{len(blocking)} 个单元的分片重新抽取后仍未完成（例如 "
-            f"{blocking[0].unit_key}={blocking[0].state}），这些单元的概念标为缺失；其余单元照常生成。")
-    snapshot = freeze(ctx.context.book_id, catalog, index, source,
-                      prior_approved=_prior_approved(ctx.context.lessons),
-                      figures=figures, notes=tuple(notes))
-    context_ref = _emit(ctx, name="context", kind=KIND_CONTEXT,
-                        file_type="run_snapshot", payload=snapshot.as_dict(),
-                        inputs={"book_id": ctx.context.book_id,
-                                "snapshot_digest": snapshot.digest(),
-                                "selected_text_sha256": source.selected_text_sha256,
-                                "figures": list(figures)},
-                        findings=findings)
-    if blocking:
-        missing_units = sorted(p.unit_key for p in blocking)
-        ctx.log(f"概念缺失的单元（重新抽取后仍失败）：{missing_units[:8]}；其余单元照常继续。"
-                f"之后可用 --prepare refresh 补抽。")
-        return StageResult.ok(ctx.node.stage, outputs=(index_ref, context_ref),
-                              quality_state=QualityState.NEEDS_REVIEW,
-                              findings=[*findings, {"code": "concept-units-missing", "units": missing_units,
-                                                    "why": "这些单元的概念分片重新抽取后仍未完成，概念标为缺失"}],
-                              input_files=(*catalog_input_files(ctx), *parse_input_files(ctx,
-                                  'concepts.json', 'concepts.ids.json', 'concepts.parts', 'figures.json',
-                                  'document.md', 'document.selected.md', 'source.projection.json',
-                                  unit_sources=True)))
-    ctx.log(f"概念索引 {verify['counts']['concepts']} 条、快照 {snapshot.digest()[:20]}…")
-    return StageResult.ok(ctx.node.stage, outputs=(index_ref, context_ref),
-                          quality_state=QualityState.ACCEPTED, findings=findings,
-                          input_files=(*catalog_input_files(ctx), *parse_input_files(ctx,
-                              'concepts.json', 'concepts.ids.json', 'concepts.parts', 'figures.json',
-                              'document.md', 'document.selected.md', 'source.projection.json',
-                              unit_sources=True)))

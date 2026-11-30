@@ -20,7 +20,7 @@ def interrupted_run(tmp_path, *, all_units=False):
     request = request_for(book.book_id, () if all_units else ('CH01-S01',),
                           kind=SelectorKind.ALL if all_units else SelectorKind.UNITS)
     registry = smoke_registry()
-    original = {name: registry.get(name) for name in ('mineru', 'toc', 'export', 'concepts', 'lesson')}
+    original = {name: registry.get(name) for name in ('mineru', 'toc', 'export', 'lesson')}
     phase = {'fail_toc': True, 'catalog': deepcopy(catalog)}
     visited = []
 
@@ -47,17 +47,12 @@ def interrupted_run(tmp_path, *, all_units=False):
         write_json_atomic(ctx.context.parse / 'chapters.json', phase['catalog'])
         return original['export'](ctx)
 
-    def concepts(ctx):
-        visited.append('concepts')
-        assert ctx.plan.resolved_scope is not None
-        return original['concepts'](ctx)
-
     def lesson(ctx):
         visited.append('lesson')
         assert ctx.plan.resolved_scope is not None
         return original['lesson'](ctx)
 
-    for name, implementation in [('mineru', mineru), ('toc', toc), ('export', export), ('concepts', concepts), ('lesson', lesson)]:
+    for name, implementation in [('mineru', mineru), ('toc', toc), ('export', export), ('lesson', lesson)]:
         registry.register(name, implementation)
     engine = build_engine(request, workspace, stage_registry=registry, until='lesson')
     frozen = list(engine.plan.resolved_scope)
@@ -65,7 +60,7 @@ def interrupted_run(tmp_path, *, all_units=False):
     assert first.status != 'succeeded'
     assert read_json(store.plan_path)['resolved_scope'] == frozen
     assert not (store.work / 'prepared-parse/chapters.json').exists()
-    assert 'concepts' not in visited and 'lesson' not in visited
+    assert 'lesson' not in visited
     assert [a['state'] for a in read_json(store.root / 'execution.json')['attempts']] == ['transport_failed']
     return workspace, book, request, registry, phase, visited, frozen, first, store, source_before
 
@@ -88,7 +83,7 @@ def test_repeated_incomplete_preparation_resume_keeps_scope_and_persistent_attem
     assert len(read_json(store.root / 'execution.json')['attempts']) == 2
     assert engine.services.control.transport_attempts_used(ExecutionScope(store.run_id, 'book', 'toc'), 'directory-request') == 2
     assert store.node_states()['toc'].attempt == 3
-    assert visited[-3:] == ['export', 'concepts', 'lesson']
+    assert visited[-2:] == ['export', 'lesson']
     assert {str(p.relative_to(book.parse)): p.read_bytes() for p in book.parse.rglob('*') if p.is_file()} == source_before
 
 
@@ -99,7 +94,7 @@ def test_new_catalog_scope_must_match_original_before_any_downstream_dispatch(tm
     result, store, _ = resume_request(request, store.run_id, workspace, stage_registry=registry, until='lesson')
     assert result.status == 'failed' and result.failure_stage == 'scope'
     assert '冻结范围' in result.recovery_hint
-    assert 'concepts' not in visited and 'lesson' not in visited
+    assert 'lesson' not in visited
     assert store.load_state()['frozen_scope'] == frozen
     assert read_json(store.plan_path)['resolved_scope'] is None
 

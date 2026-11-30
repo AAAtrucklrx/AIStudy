@@ -280,8 +280,11 @@ class ExampleV4(StrictContentModel):
 
 
 class ConceptUseV4(StrictContentModel):
-    id: str = Field(min_length=1)
+    id: str = ''
     role: Literal['introduced','reused','prerequisite']
+    name: str = ''
+    summary: str = ''
+    aliases: list[str] = Field(default_factory=list)
     explained_where: str = Field(default='', description='相对于 content 的非空读者文本叶 JSON Pointer；数组用从0开始的数字索引，不能用对象ID或容器。无定位可省略。',
         json_schema_extra={'pattern': '^(?:$|' + teaching_pointer_pattern()[1:-1] + ')$'})
 
@@ -504,10 +507,10 @@ class LessonContentV4(StrictContentModel):
     @model_validator(mode='after')
     def validate_identity_and_markers(self):
         data = self.as_dict()
-        local = {'NOTE': {x.id for x in self.annotations}, 'EXPLAIN': {x.id for x in self.explainables}, 'EXAMPLE': {x.id for x in self.examples}, 'CONCEPT': {x.id for x in self.concepts}}
+        local = {'NOTE': {x.id for x in self.annotations}, 'EXPLAIN': {x.id for x in self.explainables}, 'EXAMPLE': {x.id for x in self.examples}, 'CONCEPT': {x.id for x in self.concepts if x.id}}
 
         def unique_objects(rows, pointer):
-            ids = [row.id for row in rows]
+            ids = [row.id for row in rows if row.id]
             if len(ids) != len(set(ids)):
                 raise ValueError('duplicate object ID at ' + pointer)
 

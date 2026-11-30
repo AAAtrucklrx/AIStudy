@@ -10,8 +10,7 @@ from ..errors import ContractError
 from .services import StageContext
 SHELL_VERSION = "quality-engine-7"
 PRODUCTS_DIR = "products"
-KIND_CONTEXT = "context.snapshot"
-KIND_BY_STAGE = {"mineru":"parse.mineru","toc":"parse.toc","structure":"parse.structure","export":"parse.catalog","body":"parse.body","concepts":"parse.concepts","lesson":"lesson.unit","text_audit":"audit.text","media_plan":"media.requirements","figures":"media.manifest","audit":"audit.unit"}
+KIND_BY_STAGE = {"mineru":"parse.mineru","toc":"parse.toc","structure":"parse.structure","export":"parse.catalog","body":"parse.body","lesson":"lesson.unit","text_audit":"audit.text","media_plan":"media.requirements","figures":"media.manifest","audit":"audit.unit"}
 def _store_root(ctx: StageContext) -> Path:
     from .work_paths import store_root
     return store_root(getattr(ctx,'workspace',None),ctx.services.store)
@@ -19,8 +18,6 @@ def _store_root(ctx: StageContext) -> Path:
 
 def _product_path(ctx: StageContext, name: str) -> Path:
     node_part = ctx.node.node_id.replace("/", "_")
-    # 一个节点可以产出不止一份产物（`concepts` 同时产索引与上下文快照），所以文件名里
-    # 带上产物名，避免 `products/context/concepts.json` 这种"名字对不上内容"的读法。
     stem = node_part if name == ctx.node.stage else f"{node_part}.{name}"
     return _store_root(ctx) / PRODUCTS_DIR / name / f"{stem}.json"
 

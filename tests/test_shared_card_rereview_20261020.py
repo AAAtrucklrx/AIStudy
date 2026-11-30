@@ -1,36 +1,11 @@
-"""修改计划 C3/E4/E2（2026-10-20）：卡片更新后定向重审一次；目录 version 按条目；节点按粒度匹配。"""
-from types import SimpleNamespace
+"""续跑时保留尝试次数和并发设置交接记录。"""
+import json
+from dataclasses import replace
 
-from aiforstudy.blocks.content.content_contracts import content_digest
-from aiforstudy.blocks.content.source_context import reference_catalog_from_context
-from aiforstudy.core.jsonio import write_json_atomic
-from aiforstudy.core.review_mode import review_override
-from support.content_case import teaching_case
+import pytest
 
-OLD, NEW = r'z^a=e^{a\ln z}', r'z^a=e^{a\operatorname{Ln} z}'
-
-
-def test_catalog_versions_are_per_entry_not_per_unit():
-    concepts = {'concepts': [{'id': 'C-1', 'name': 'a', 'formal': 'x'}, {'id': 'C-2', 'name': 'b', 'formal': 'y'}]}
-    first = reference_catalog_from_context({'source_inputs': {'unit': 'A'}, 'concept_index': concepts}).as_dict()
-    second = reference_catalog_from_context({'source_inputs': {'unit': 'B'}, 'concept_index': concepts}).as_dict()
-    assert first == second                                              # 不同单元，目录前缀相同
-    changed = {'concepts': [{'id': 'C-1', 'name': 'a', 'formal': 'x2'}, concepts['concepts'][1]]}
-    third = reference_catalog_from_context({'concept_index': changed}).as_dict()
-    versions = lambda c: {e['id']: e['version'] for e in c['entries']}
-    assert versions(third)['C-1'] != versions(first)['C-1']
-    assert versions(third)['C-2'] == versions(first)['C-2']             # 只有真正改了的条目换 version
-
-
-# ── 修改计划 E7：停止后续跑可改并发，留交接记录；其他策略变化仍拒绝
-
-import json  # noqa: E402
-from dataclasses import replace  # noqa: E402
-
-import pytest  # noqa: E402
-
-from aiforstudy.errors import ContractError  # noqa: E402
-from aiforstudy.pipeline.execution_control import ExecutionControl, ExecutionPolicy  # noqa: E402
+from aiforstudy.errors import ContractError
+from aiforstudy.pipeline.execution_control import ExecutionControl, ExecutionPolicy
 
 
 def _bound(path, policy, existing=False):

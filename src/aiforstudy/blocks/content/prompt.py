@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from .content_contracts import LessonContentV4, ContentAuthoringV1, LearningCheckV1, as_dict
 from .content_policy import (READER_SUPPORT_RULES,
-    THEOREM_INDEX_RULES, CONVENTION_RULES, SHARED_CONCEPT_RULES, REVIEW_STABILITY_RULES)
+    THEOREM_INDEX_RULES, CONVENTION_RULES, REVIEW_STABILITY_RULES)
 from ...errors import ContractError
 from ...core.prompt_assets import load_prompt_asset
 
@@ -167,18 +167,17 @@ def balanced_animation_example():
 
 
 def theorem_index_example():
-    """One existing explainable supplies the first proof and later references."""
+    """A local first explanation and the marker a later unit may use."""
     return {
-        'purpose': '定理组织示例，不是本节来源或新输出契约；示例 C-ID、解释 ID 与题目须替换为冻结目录和当前真实内容。描述性名称不冒充公认名称。',
-        'reference_catalog': {'entries': [{'id': 'C-DEMO-COMPLEX-INVERSE',
-            'label': '性质 1（示例原编号）', 'kind': 'CONCEPT', 'version': 'example',
-            'markdown': '每个非零复数存在唯一乘法逆元。'}]},
+        'purpose': '示例说明首次讲解和后文复用，后文只在目录已有准确条目时使用真实 ID。',
+        'later_unit_example': r'先检查除数非零，再用[[CONCEPT:C-DEMO-COMPLEX-INVERSE|非零复数的倒数]]。',
         'content': {
             'body_markdown': '除以一个复数以前，先确认它非零，并说明为什么存在且只有一个倒数。'
-                '\n\n[[EXPLAIN:DEMO-INVERSE-THEOREM|非零复数的倒数]]\n\n'
-                '以后遇到除法，可由[[CONCEPT:C-DEMO-COMPLEX-INVERSE|非零复数的倒数]]回看完整结论和证明；每次仍须检查除数非零。',
+                '\n\n[[EXPLAIN:DEMO-INVERSE-THEOREM|非零复数的倒数]]',
+            'concepts': [{'role': 'introduced', 'name': '非零复数的倒数',
+                          'summary': '每个非零复数都有唯一的乘法逆元。'}],
             'explainables': [{'id': 'DEMO-INVERSE-THEOREM', 'kind': 'theorem',
-                'concept_id': 'C-DEMO-COMPLEX-INVERSE', 'name': '非零复数的倒数',
+                'name': '非零复数的倒数',
                 'what': r'若 $z=x+iy$ 是非零复数（$x,y$ 为实数），则它有唯一乘法逆元 $z^{-1}=\frac{x-iy}{x^2+y^2}$。',
                 'why': '非零复数可以作除数；这个结论给出倒数的具体表达式，并保证结果唯一。',
                 'markdown': '',
@@ -197,7 +196,7 @@ def theorem_index_example():
                 'approach': '先确认非零，再把实部、虚部代入已证明的倒数公式。',
                 'steps': [{'id': 'DEMO-INVERSE-SUBSTITUTE',
                     'markdown': r'$1+i\ne0$，代入 $x=y=1$，得 $(1+i)^{-1}=\frac{1-i}{1^2+1^2}=\frac{1-i}{2}$。',
-                    'basis': '[[CONCEPT:C-DEMO-COMPLEX-INVERSE|非零复数的倒数]]适用于已确认非零的复数。'}],
+                    'basis': '[[EXPLAIN:DEMO-INVERSE-THEOREM|非零复数的倒数]]适用于已确认非零的复数。'}],
                 'conclusion': r'倒数是 $\frac{1-i}{2}$。'}]}}
 
 
@@ -285,7 +284,7 @@ def math_representation_examples():
 # reorder only, content unchanged).
 _FIXED_FIRST = ('role_task', 'learner_profile', 'reader_reference_contract', 'input_context_notes',
                 'output_schema_example', 'animation_requirement_example', 'theorem_index_example')
-_BOOK_WIDE_FIRST = ('chapters', 'concept_index', 'reference_catalog')
+_BOOK_WIDE_FIRST = ('chapters', 'reference_catalog')
 
 
 def _book_wide_first(context):
@@ -315,7 +314,7 @@ def build_content_messages(role, content_context, policy, *, tickets=()):
     if not separator:
         raise ContractError('content common prompt missing mode-specific boundary')
     shared_rules = '\n'.join((presentation_rules, READER_SUPPORT_RULES, THEOREM_INDEX_RULES,
-                              CONVENTION_RULES, SHARED_CONCEPT_RULES))
+                              CONVENTION_RULES))
     if role == 'reviewer':
         shared_rules += '\n' + REVIEW_STABILITY_RULES
     common = ('面向学习者保留完整正文。知识、公式和条件必须正确；定义和概念不要求推导；'
@@ -359,6 +358,7 @@ def build_content_messages(role, content_context, policy, *, tickets=()):
             '不要求所有正确推导另列所有可能错法；认为易错支持确有缺口时，必须说明会混淆什么、当前讲解为何不足、补哪一句或哪个反例能解决。'
             '只有实际提供的证明或演算缺步，才按推导完整性指出；未提供可选正式证明不算缺步。必要方法、条件或依据缺失仍按实际教学缺口指出。单纯风格偏好和可选拓展不构成失败；独立补充、就地入口及其语义对应按统一阅读组织规则核对。'
             '必要条件、结论与直观解释留在可见主线；所有证明默认折叠、点击展开，包括首次完整内嵌的定理证明；补充易错、直觉应独立组织并就地链接，不能把避免重复解释成取消相应对象或入口。'
+            '核对本节 content.concepts 的 summary 是否与教材和正文一致，并包含全部必要条件。'
             '只是再加一种类比、换排版或重说已有内容，写入 warnings。'
             '先查看实际内容，再判断是否没有适用的推导或自测；没有时可说明不适用，不强制返回对应行。'
             '逐概念、定理、例题考虑媒体能否明确降低理解难度；若遗漏有明确收益的动画，应指出具体段落或步骤、难跟随的关系、'
@@ -377,6 +377,10 @@ def build_content_messages(role, content_context, policy, *, tickets=()):
     else:
         task = ('你是教材内容作者。返回完整 JSON 对象：content 是对象，content.body_markdown 保存连贯的阅读正文，'
             '其余教学内容也放在 content 内，例如 explainables、annotations、examples、learning_checks、concepts。'
+            '本节首次讲清、后文有复用价值的定义或定理，可登记在 content.concepts，'
+            '格式为 {"role":"introduced","name":"正式名或准确描述性名称","summary":"核心定义或结论及全部必要条件"}。'
+            'aliases 可省略，ID 由宿主在过审后分配。summary 随正文一起审核，应独立可读。'
+            '前文目录为空时，用本地 EXPLAIN 补足所需讲解。'
             '正文先讲清主要内容并在概念首次出现处给出名称与核心含义的小块；细解释放 explainables，易错和直觉分别放 annotations，正文相应位置用短链接打开；复用冻结目录概念时写 CONCEPT 标记。'
             '按实际难点提供独立补充和就地链接，不为凑数量拆卡，也不把冻结目录的一句定义当成本节必要讲解的替代品。'
             '用现有字段承载讲解：explainables.what/markdown 说清对象、符号和含义，why 说明眼前用途；'
@@ -402,6 +406,7 @@ def build_content_messages(role, content_context, policy, *, tickets=()):
         if role == 'repair':
             task += ('以 frozen_context.content 为底稿，仅修复 issues 指出的明确问题及必要关联，'
                 '保留未涉及的正确直觉、误区、关键点、链接和媒体；补新讲解时自行与上一稿比较。'
+                '若本节正文的修正涉及新概念的核心定义或条件，同步修正本节 content.concepts 中对应的 summary。'
                 '其余内容保持；输出前自行逐项对比上一版，确认问题已改好且没有无关改动，'
                 '不另交核查报告。返回完整 content。frozen_context.author_media 是上一版媒体需求；'
                 'animation_requirement_example 只供参考教学写法，不构成返修指令；不得照搬示例ID、题目或无关媒体，也不能为模仿示例改写无关正确内容。'
@@ -418,7 +423,7 @@ def build_content_messages(role, content_context, policy, *, tickets=()):
             '引用已有概念用 [[CONCEPT:目录中的真实ID|显示文字]]，ID 从 frozen_context 中 source_context.reference_catalog'
             '（作者上下文直接为 reference_catalog）选取，concepts 可登记 {id,role}。'
             '批注统一用 NOTE 标记，一个独立说明对应一个对象；在相关正文词句处给短链接，避免把多项补充混为大卡。引用前文性质、定理或定义时保留适用条件，教学显示使用准确名称，原编号保留在来源资料；'
-            '首次定理用独立 EXPLAIN 段完整内嵌其 theorem 对象，之后用 CONCEPT 原地复用完整讲解，不编造名称或无关目标。'
+            '首次定理用独立 EXPLAIN 段完整内嵌其 theorem 对象，之后用 CONCEPT 原地复用核心定义和条件，不编造名称或无关目标。'
             '只链接实际相关且存在的目标；没有合适目录条目时自行写解释并用 EXPLAIN，不编造目录ID。'
             '路径相对于 content，数组用数字位置，如 /examples/0/steps/0/markdown。'
             '链接和位置说明帮助阅读，不新增必引ID、精确绑定或覆盖数量的拒收规则。'}

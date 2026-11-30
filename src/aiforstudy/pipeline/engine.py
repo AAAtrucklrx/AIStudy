@@ -1,7 +1,7 @@
 """CLI 与 HTTP 共用的只读装配和执行入口。
 
 计划不发送请求。执行持有跨进程书籍锁；冷启动先形成 catalog，再在同一个
-运行记录中固定 scope，随后完成全书概念索引及所选单元生成。
+运行记录中固定 scope，随后按教材顺序写审所选单元。
 """
 from __future__ import annotations
 
@@ -118,7 +118,7 @@ class ScopeIdentityError(ContractError):
 
 
 def validate_scope_identity(identity, context):
-    """Before concepts or content dispatch, prove a rebuilt ID still means the same source."""
+    """Before content dispatch, prove a rebuilt ID still means the same source."""
     if not identity:
         return {}
     if identity.get('book_id') != context.book_id:
@@ -354,7 +354,7 @@ def _execute_locked(engine: Engine, *, resume_run=None,
         if resolved.resolved_scope is None:
             raise ContractError('准备阶段结束但未形成 chapters.json；不能继续生成')
         if frozen_scope is not None and list(resolved.resolved_scope) != frozen_scope:
-            raise ContractError('新目录使已冻结范围变化，请新建运行并复核范围；未派发概念或内容生成')
+            raise ContractError('新目录使已冻结范围变化，请新建运行并复核范围；未派发正文生成')
         scope_evidence = validate_scope_identity(engine.scope_identity, engine.services.context)
         engine.plan = resolved
         engine.graph = build_graph(resolved, until=engine.until)

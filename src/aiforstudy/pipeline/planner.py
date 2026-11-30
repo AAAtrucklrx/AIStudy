@@ -202,24 +202,14 @@ def _preparation(ctx: BookContext, catalog: Catalog | None) -> tuple[Preparation
                 stage=stage, reason=f"这本书还没有 catalog（缺 {ctx.parse / 'chapters.json'}）",
                 scope="book", produces=f"parse.{stage}",
                 note="全书基础准备的一部分；冷启动计划里先列出来，不猜单元数"))
-        tasks.append(PreparationTask(
-            stage="concepts", reason="全书概念索引要先建好，讲解阶段要按节取用",
-            scope="book", produces="parse.concepts",
-            note="方案 §6：全书有内容的教学单元逐项完成/明确无概念，完整索引冻结后才生成讲解"))
         return tuple(tasks)
 
-    concepts = ctx.parse / "concepts.json"
     missing_text = [u.unit_id for u in catalog.units if u.original_text and
                     not (ctx.parse / u.original_text).is_file()]
     if missing_text:
         tasks.append(PreparationTask(stage='export', scope='book', produces='parse.catalog',
                                      reason=f'缺少单元原文：{missing_text}',
                                      note='ensure 在运行副本中重导出并重新绑定正文；不修改原始输入'))
-    if not concepts.is_file():
-        tasks.append(PreparationTask(
-            stage="concepts", reason=f"缺 {concepts}", scope="book",
-            produces="parse.concepts",
-            note="只有部分分片时不算完成：失败分片不能用旧片冒充新鲜"))
     return tuple(tasks)
 
 

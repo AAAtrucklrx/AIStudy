@@ -388,50 +388,13 @@ __all__ = ["build_toc_nodes", "build_units", "reconcile_with_lesson_units",
 
 # ────────────────────────────────────────── 交叉引用核对
 
-def verify_references(parse_root: Path, lessons_root: Path | None, catalog: Catalog, *,
-                      include_concepts: bool = True) -> dict:
-    """把**现有产物里的每一处单元引用**拿去 catalog 里解析。
-
-    方案 §7 的通过条件里有这一条：*CH/U 谱系与原文坐标可对账*。
-    "可对账"的意思就是：拿旧产物里的每一个 id 去问 catalog"这是谁"，
-    必须答得出来；答不出来就是谱系缺了一环，而不是"那个引用不重要"。
-
-    核对的四类引用：
-
-    | 来源 | 引用字段 | 为什么它会存在 |
-    |---|---|---|
-    | `concepts.json` | `occurrences[].unit_id` | 概念在哪几节出现过 |
-    | `concepts.parts/*.json` | 分片名 + `unit_id` | 单写方合并的输入 |
-    | `lesson/*.json` | 文件名 + `unit_id` | 教案与单元一一对应 |
-    | `audit/*.json` | 文件名前缀 | 工单挂在单元上 |
-
-    返回逐项缺失清单 —— **不静默跳过**（§6：不能凭空数组通过）。
-    """
-    parse_root = Path(parse_root)
+def verify_references(lessons_root: Path | None, catalog: Catalog) -> dict:
+    """Report historical lesson and audit files whose units are absent from the catalog."""
     missing: list[dict] = []
 
     def check(kind: str, token: str, where: str) -> None:
         if catalog.resolve(token) is None:
             missing.append({"kind": kind, "token": token, "where": where})
-
-    concepts_path = parse_root / "concepts.json"
-    concept_refs = 0
-    if include_concepts and concepts_path.is_file():
-        payload = json.loads(concepts_path.read_text(encoding="utf-8"))
-        for concept in payload.get("concepts") or []:
-            for occ in (concept.get("occurrences") or []):
-                token = str(occ.get("unit_id") or "")
-                if not token:
-                    continue
-                concept_refs += 1
-                check("concept-occurrence", token, str(concept.get("id") or "?"))
-
-    parts_dir = parse_root / "concepts.parts"
-    part_refs = 0
-    if include_concepts and parts_dir.is_dir():
-        for path in sorted(parts_dir.glob("*.json")):
-            part_refs += 1
-            check("concepts-part", path.stem, path.name)
 
     lesson_refs = 0
     lessons_root = Path(lessons_root) if lessons_root else None
@@ -468,8 +431,7 @@ def verify_references(parse_root: Path, lessons_root: Path | None, catalog: Cata
                 audit_refs += 1
                 check("audit-file", unit_token, path.name)
 
-    return {"concept_occurrences": concept_refs, "concepts_parts": part_refs,
-            "lesson_files": lesson_refs, "audit_files": audit_refs,
+    return {"lesson_files": lesson_refs, "audit_files": audit_refs,
             "non_unit_files": sorted(non_unit_files),
             "missing": missing, "ok": not missing,
             "note": ("每一处引用都要能在 catalog 里解析出来；解析不出来说明谱系缺环，"

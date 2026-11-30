@@ -73,7 +73,7 @@ def test_books_works_from_a_foreign_cwd_with_explicit_workspace(tmp_path, fresh_
     ids = {b["book_id"] for b in payload["books"]}
     assert "mini-book" in ids
     book = next(b for b in payload["books"] if b["book_id"] == "mini-book")
-    assert book["catalog_present"] is True and book["concepts_present"] is True
+    assert book["catalog_present"] is True
 
 
 def test_env_variable_also_works_from_a_foreign_cwd(tmp_path):

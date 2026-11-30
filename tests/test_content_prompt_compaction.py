@@ -5,17 +5,13 @@ import json
 import pytest
 
 from aiforstudy.blocks.content.content_policy import load_content_policy
-from aiforstudy.blocks.content.generation import generate_content
 from aiforstudy.blocks.content.prompt import build_content_messages
 from aiforstudy.blocks.content.prompt_context import compact_content_context
 from aiforstudy.blocks.content.review import review_content
-from aiforstudy.blocks.content.source_context import SourceContext
 from aiforstudy.core.review_mode import review_override
-from aiforstudy.pipeline import content_stages as stages
-from support.content_case import teaching_case, authoring
+from support.content_case import teaching_case
 from support.prompt_context import expand_prompt_material as expand
 from test_balanced_content_review import Client, verdicts
-from test_content_generation_v3 import context as stage_context
 
 
 def rich_source():
@@ -24,25 +20,19 @@ def rich_source():
     source['source_text'] += '\n此处依赖相关定义。[[CONCEPT:C-RELATED|相关定义]]'
     own = '本节完整定义与条件。' * 30
     related = '实际引用定义的完整条件。' * 30
-    source['concept_index'] = {'concepts': [
-        {'id': 'C-HERE', 'name': '本节定义', 'type': 'definition', 'first_unit': 'U', 'formal': own},
-        {'id': 'C-RELATED', 'name': '相关定义', 'type': 'definition', 'first_unit': 'P', 'formal': related},
-        {'id': 'C-UNUSED', 'name': '无关概念', 'type': 'definition', 'first_unit': 'L', 'formal': '无关详细资料不应重复传入' * 30},
-        {'id': 'T-EARLIER', 'name': '前文定理', 'type': 'theorem', 'first_unit': 'P', 'formal': '此前完整证明不可恢复' * 30},
-        {'id': 'T-NUMBER-ONE', 'name': '定理1', 'type': 'theorem', 'first_unit': 'P', 'formal': '旧定理1证明'},
-        {'id': 'T-NUMBER-TWO', 'name': '定理1', 'type': 'theorem', 'first_unit': 'Q', 'formal': '另章定理1证明'},
-    ]}
     source['reference_catalog'] = {'entries': [
-        {'id': row['id'], 'kind': 'CONCEPT', 'label': row['name'], 'version': 'frozen-version',
-         'unit_id': row['first_unit'], 'markdown': row['formal']}
-        for row in source['concept_index']['concepts']]}
+        {'id': 'C-RELATED', 'kind': 'CONCEPT', 'label': '相关定义', 'version': 'v1',
+         'unit_id': 'P', 'markdown': related},
+        {'id': 'C-UNUSED', 'kind': 'CONCEPT', 'label': '其他定义', 'version': 'v1',
+         'unit_id': 'P', 'markdown': '另一条已经通过审核的核心定义。'},
+    ]}
     source['source_examples'] = [{'id': 'E1', 'label': '例1', 'statement': source['source_text'],
                                   'book_solution': own, 'source_line': 1}]
     source['source_obligations'][0].update(source_excerpt=source['source_text'],
         source_refs=[{'kind': 'textbook', 'quote': source['source_text'], 'start': 0,
                       'end': len(source['source_text']), 'unit_id': 'U', 'path': 'U.md', 'sha256': 'sha'}])
     source['source_obligations'].append({**deepcopy(source['source_obligations'][0]), 'id': 'SO-2'})
-    content['body_markdown'] += ' [[CONCEPT:T-EARLIER|前文定理]] 当前应用仍应核对非零条件。'
+    content['body_markdown'] += ' [[CONCEPT:C-RELATED|相关定义]] 当前应用仍应核对非零条件。'
     return content, source
 
 
@@ -65,16 +55,9 @@ def test_compact_input_retains_whole_source_candidate_ids_and_exact_evidence(mod
     expanded = expand(view, payload)
     for key in ('source_examples', 'source_obligations'):
         assert expanded[key] == source[key]
-    for key, rows in [('concept_index', 'concepts'), ('reference_catalog', 'entries')]:
-        assert [row['id'] for row in view[key][rows]] == [row['id'] for row in source[key][rows]]
-        assert expanded[key][rows][:2] == source[key][rows][:2]
-        assert all(row.get('formal') is None and row.get('markdown') is None for row in view[key][rows][2:])
+    assert expanded['reference_catalog'] == source['reference_catalog']
     assert len(json.dumps(view, ensure_ascii=False)) < len(json.dumps(source, ensure_ascii=False)) * .65
-    if mode == True:
-        assert json.dumps(view, ensure_ascii=False).count(json.dumps(source['source_text'], ensure_ascii=False)) == 1
-    else:
-        assert ''.join(row['text'] for row in payload['source_lines']) == source['source_text']
-    assert '此前完整证明不可恢复' not in json.dumps(payload, ensure_ascii=False)
+    assert json.dumps(view, ensure_ascii=False).count(json.dumps(source['source_text'], ensure_ascii=False)) == 1
     if role != 'author':
         key = 'candidate_content' if role == 'reviewer' else 'content'
         assert payload['frozen_context'][key] == content
@@ -82,50 +65,12 @@ def test_compact_input_retains_whole_source_candidate_ids_and_exact_evidence(mod
     assert '不要把 $text_ref 写进正文' in payload['input_context_notes']
 
 
-def test_not_exact_text_stays_literal_and_ambiguous_name_does_not_select_details():
+def test_not_exact_text_stays_literal():
     _, source = rich_source()
     source['source_text'] += '\n由定理1得到。'
     source['source_obligations'][0]['source_refs'][0]['quote'] = '勘误后的来源措辞不同，不能猜测来源位置。' * 30
     context, _ = compact_content_context(source)
     assert context['source_obligations'][0]['source_refs'][0]['quote'] == source['source_obligations'][0]['source_refs'][0]['quote']
-    assert 'formal' not in context['concept_index']['concepts'][4]
-    assert 'formal' not in context['concept_index']['concepts'][5]
-
-
-def test_actual_author_reviewer_and_repair_use_compact_view_with_same_frozen_source(tmp_path, monkeypatch):
-    content, source = rich_source()
-    before = deepcopy(source)
-    ctx = stage_context(tmp_path)
-    monkeypatch.setattr(stages, '_available_theorem_names', lambda *_: ['前文定理'])
-    client = Client([authoring(content), verdicts(), authoring(content)])
-    with review_override(True):
-        source_digest = SourceContext.model_validate(source).digest
-        authored = generate_content(source, load_content_policy(), client, available_theorem_names=['前文定理'])
-        review_content(content, {}, source, (), None, client, available_theorem_names=['前文定理'])
-        stages._repair_content(ctx, content, source, load_content_policy(), client, [], lambda *_: None)
-    assert len(client.calls) == 3
-    assert source == before
-    assert authored['content']['source_context_hash'] == source_digest
-    for messages, _meta in client.calls:
-        payload = json.loads(messages[1]['content'])
-        context = payload['frozen_context']
-        assert context['available_theorem_names'] == ['前文定理']
-        view = context.get('source_context', context)
-        assert expand(view['source_obligations'], payload) == source['source_obligations']
-        assert 'formal' not in view['concept_index']['concepts'][2]
-        assert '此前完整证明不可恢复' not in json.dumps(payload, ensure_ascii=False)
-    frozen_repair = json.loads(stages._generation_journal(ctx, phase='repair').with_suffix('.input.json').read_text())
-    assert frozen_repair['source_context'] == source
-    assert frozen_repair['content'] == content
-
-
-def test_current_theorem_keeps_complete_source_definition_even_with_same_external_name():
-    _, source = rich_source()
-    source['concept_index']['concepts'][4]['first_unit'] = 'U'
-    source['reference_catalog']['entries'][4]['unit_id'] = 'U'
-    result, _ = compact_content_context(source)
-    assert result['concept_index']['concepts'][4]['formal'] == '旧定理1证明'
-    assert 'formal' not in result['concept_index']['concepts'][5]
 
 
 def test_new_compact_review_journal_replays_without_an_additional_api_call(tmp_path):

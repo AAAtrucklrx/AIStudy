@@ -63,7 +63,8 @@ def normalize_content(value, source=None):
         for index, row in enumerate(rows):
             if not isinstance(row, dict):
                 continue
-            row.setdefault('id', f'unreviewed-{group}-{index}')
+            if group != 'concepts' or row.get('role') != 'introduced':
+                row.setdefault('id', f'unreviewed-{group}-{index}')
             if group == 'learning_checks' and (row.get('answer') is None or row.get('answer') == ''):
                 # Display an explicitly selected answer, without inventing an
                 # accepted-input rule, check kind, or automatic grader.
@@ -215,7 +216,7 @@ def source_context_record(value):
     for field in ('book_id', 'unit_id', 'source_text', 'original_text', 'original_sha256',
                   'source_context_hash'):
         data.setdefault(field, '')
-    for field in ('source_inputs', 'unit', 'chapters', 'concept_index'):
+    for field in ('source_inputs', 'unit', 'chapters'):
         data.setdefault(field, {})
     data.setdefault('reference_catalog', {'entries': []})
     data.setdefault('learner_profile', {})

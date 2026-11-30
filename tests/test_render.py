@@ -203,3 +203,58 @@ def test_check_render_counts_every_placeholder_kind():
     assert kinds_js == kinds_py, (
         f"前端自检与 lib/refs.py 的占位符种类不一致：js={sorted(kinds_js)} py={sorted(kinds_py)}"
         "（漏掉的那些种类在页面上漏出来时，自检不会报）")
+
+
+@pytest.mark.skipif(not _jsdom_available(), reason='需要 Node 和 jsdom')
+def test_reader_opens_a_concept_from_the_incremental_registry(tmp_path):
+    from aiforstudy.blocks.concepts.registry import ConceptRegistry
+    from aiforstudy.blocks.render.diagnostics import build_reader_snapshot
+    from aiforstudy.core.jsonio import write_json_atomic
+    from aiforstudy.core.review_mode import review_override
+    from aiforstudy.blocks.content.review_outcome import content_identity
+    from aiforstudy.blocks.content.source_context import reference_catalog_from_context
+    from aiforstudy.blocks.media.media_requirements import content_hash
+    from support.content_case import teaching_case
+
+    run = tmp_path / 'run'
+    products = run / 'work/products'
+    write_json_atomic(run / 'state.json', {'book_id': 'B'})
+    ConceptRegistry.load(products / 'concept_registry.json').register_unit_concepts('CH01', [
+        {'name': '非负整数', 'summary': '大于或等于零的整数。'},
+    ])
+    registry = ConceptRegistry.load(products / 'concept_registry.json')
+    [cid] = registry.as_reader_map()
+    content, _ = teaching_case()
+    content.update(unit_id='CH02', body_markdown=f'复用[[CONCEPT:{cid}|非负整数]]。')
+    write_json_atomic(products / 'lesson/CH02.json', {'payload': {
+        'content': content, 'content_hash': content_hash(content),
+        'content_identity': content_identity(content, reference_catalog_from_context(
+            {}, registry.entries).as_dict(), policy_digest='offline-test'),
+    }})
+    with review_override(False):
+        snapshot = build_reader_snapshot(run, unit_ids=['CH02'], out_dir=run / 'diagnostics')
+    index = Path(snapshot['output_dir']) / 'index.html'
+    script = r"""
+    const { JSDOM } = require('jsdom');
+    const fs = require('node:fs');
+    const { fileURLToPath } = require('node:url');
+    (async () => {
+      const dom = await JSDOM.fromFile(process.argv[1], { runScripts: 'outside-only' });
+      const doc = dom.window.document;
+      dom.window.scrollTo = () => {};
+      for (const script of doc.querySelectorAll('script')) {
+        dom.window.eval(script.src ? fs.readFileSync(fileURLToPath(script.src), 'utf8') : script.textContent);
+      }
+      const link = doc.querySelector('main a[data-concept-id], main a[href^="#reader-"]');
+      if (!link) throw Error('No concept link');
+      link.dispatchEvent(new dom.window.MouseEvent('click', {bubbles: true, cancelable: true}));
+      const concept = dom.window.__DATA__.concepts[process.argv[2]];
+      if (concept.brief !== '大于或等于零的整数。') throw Error('Wrong reader dictionary');
+      const displayed = [...doc.querySelectorAll('.drawer.open, .reader-popup')];
+      if (!displayed.some(node => node.textContent.includes(concept.brief))) throw Error('Concept did not open');
+      dom.window.close();
+    })().catch(error => { console.error(error); process.exitCode = 1; });
+    """
+    result = subprocess.run([NODE, '-e', script, str(index), cid], cwd=ROOT, text=True,
+                            capture_output=True, timeout=15)
+    assert result.returncode == 0, result.stderr

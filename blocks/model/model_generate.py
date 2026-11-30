@@ -329,8 +329,8 @@ __all__ = ["run", "generate_models", "build_user_prompt", "available_ids",
            "curriculum_context", "plan_models", "write_models", "GENERATOR"]
 
 
-def generate_assigned_models(content, *, assignments, client, unit_id, parse_dir,
-                             requirements_hash, repair_context=None):
+def generate_assigned_models(content, *, assignments, client, unit_id, requirements_hash,
+                             reference_catalog=None, repair_context=None):
     """V4 delegates exact targets, models and source-bound reader placements."""
     from copy import deepcopy
     from aiforstudy.blocks.media.interaction_adapter import verify_template_response
@@ -343,7 +343,11 @@ def generate_assigned_models(content, *, assignments, client, unit_id, parse_dir
                'requirements_hash':requirements_hash, 'models':[], 'results':[]}
     payload.update(review_outcome=unreviewed(),review_status='not_run',review_enabled=review_enabled())
     if not assignments: return payload
-    context = curriculum_context(parse_dir, unit_id)
+    names = {entry['id']: entry['label'] for entry in (reference_catalog or {}).get('entries', [])
+             if entry['kind'] == 'CONCEPT'}
+    introduced_names = list(names.values())
+    context = {'introduced_ids': list(names), 'introduced_names': introduced_names,
+               'all_names': introduced_names, 'concept_names_by_id': names}
     capabilities = interaction_capabilities(content, transport_available=client is not None, context=context)
     payload['capabilities'] = capabilities
     targets = {row['target_id']:row for row in structural_candidates(content)}

@@ -35,9 +35,10 @@ def test_missing_declared_code_cannot_become_a_stable_cache_identity(tmp_path, m
       for path in ('blocks/audit/loop.py','blocks/audit/__init__.py','pipeline/diagnostics.py')),
     *((stage, 'adapters', path) for stage in ('lesson','media_plan','figures','audit','interaction','render')
       for path in ('blocks/model/model_prompt.py','blocks/model/model_validate.py','lib/curriculum.py','lib/files.py')),
-    *((stage, 'adapters', 'lib/non_teaching.py') for stage in ('mineru','toc','structure','export','body','concepts')),
+    *((stage, 'adapters', 'lib/non_teaching.py') for stage in ('mineru','toc','structure','export','body')),
     ('export','package','blocks/parse/catalog.py'),
-    ('concepts','package','blocks/concepts/index.py'),
+    ('lesson','package','blocks/concepts/registry.py'),
+    ('render','package','blocks/concepts/registry.py'),
     ('figures','adapters','blocks/figures/spec_extra.py'),
     ('figures','adapters','requirements-manim.lock'),
     ('lesson','package','pipeline/repair.py'),

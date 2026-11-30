@@ -138,12 +138,6 @@ def load_theorem_rows(run_dir, *, read=None, unit_ids=None):
             if not catalog:
                 continue
             review = deepcopy(audit.get('review_outcome') or outcome('skipped'))
-            from .concept_corrections import project_current_catalog, catalog_review_outcome
-            current_catalog = project_current_catalog(run/'work/products', catalog,
-                read=lambda relative: read('work/products/'+relative))
-            if current_catalog != catalog:
-                review = catalog_review_outcome(content, current_catalog, audit, review)
-            catalog = current_catalog
             reader = project_reader(content, catalog).as_dict()
             rows.append({'content': content, 'reader_document': reader, 'reference_catalog': catalog,
                 'review_outcome': review})

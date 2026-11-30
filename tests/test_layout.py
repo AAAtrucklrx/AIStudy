@@ -148,4 +148,4 @@ def test_usable_templates_shrink_before_the_prerequisites_are_taught():
 def test_historical_lesson_support_has_no_author_cli():
     assert not (BLOCKS/'lesson/cli.py').exists()
     assert not (BLOCKS/'lesson/generate.py').exists()
-    assert {p.name for p in (BLOCKS/'lesson').glob('*.py')} == {'__init__.py','snapshot.py','concept_occurrences.py'}
+    assert {p.name for p in (BLOCKS/'lesson').glob('*.py')} == {'__init__.py','snapshot.py'}

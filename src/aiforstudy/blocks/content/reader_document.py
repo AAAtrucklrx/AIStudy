@@ -99,7 +99,7 @@ def project_reader(content: LessonContentV4, reference_catalog: FrozenReferenceC
     c={**c}
     for group in ('concepts','annotations','explainables','examples','exercise_regions','learning_checks'):
         if c.get(group) is None: c[group]=[]
-    used_concepts={x['id'] for x in c['concepts']}
+    used_concepts = {row['id'] for row in c['concepts'] if isinstance(row, dict) and row.get('id')}
     for entry in catalog.entries:
         refs[(entry.kind,entry.id)]={'label':entry.label,'anchor':_anchor('references',entry.id)}
     for kind,group,label_field in [('NOTE','annotations','title'),('EXPLAIN','explainables','name'),('EXAMPLE','examples','label')]:

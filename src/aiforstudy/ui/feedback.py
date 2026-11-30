@@ -57,7 +57,6 @@ STAGE_LABELS: dict[str, tuple[str, str]] = {
     "structure": ("结构", ""),
     "export": ("目录导出", ""),
     "body": ("正文抽取", ""),
-    "concepts": ("概念表", ""),
     "lesson": ("内容生成", ""),
     "text_audit": ("内容审核（text_audit）", ""),
     "media_plan": ("媒体需求（media_plan）", "planning"),

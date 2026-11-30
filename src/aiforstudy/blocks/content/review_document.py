@@ -47,13 +47,8 @@ _MARKER = REFERENCE_PATTERN
 
 def _labels(context):
     labels = dict((context or {}).get("reference_labels") or {})
-    index = (context or {}).get("concept_index") or {}
-    rows = index.get("concepts") or []
-    for row in rows:
-        if isinstance(row, dict):
-            labels[str(row.get("id"))] = str(
-                row.get("name") or row.get("title") or row.get("id")
-            )
+    for row in ((context or {}).get('reference_catalog') or {}).get('entries', []):
+        labels[row['id']] = row['label']
     return labels
 
 

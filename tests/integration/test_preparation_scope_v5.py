@@ -35,7 +35,7 @@ def test_existing_catalog_cannot_hide_required_source_and_directory_rebuild(tmp_
     p=plan(request,load_registry(ws))
     assert p.requires_preparation is True
     assert p.resolved_scope is None, 'old catalog will be deleted, so it cannot fix the new scope'
-    assert {t.stage for t in p.preparation}=={'mineru','toc','structure','export','body','concepts'}
+    assert {t.stage for t in p.preparation}=={'mineru','toc','structure','export','body'}
     assert _tree(ws.root)==before, 'plan must not prepare or update files'
 
 
@@ -122,14 +122,14 @@ def test_scope_word_boundaries_are_not_erased_as_whitespace(tmp_path):
         validate_scope_identity(engine.scope_identity,engine.services.context)
 
 
-def test_current_legacy_catalog_only_rebuilds_stale_concept_part(tmp_path):
+def test_current_catalog_remains_ready_after_a_unit_text_edit(tmp_path):
     ws=_mini_book(tmp_path); parse=ws.root/'book/parse'
     request=_request('mini-book',kind=SelectorKind.UNITS,values=('CH01-S01',))
     assert plan(request,load_registry(ws)).requires_preparation is False
     source=parse/'original_text/CH01-S01.md'; source.write_text(source.read_text()+'新增原文条件')
     p=plan(request,load_registry(ws))
     assert p.resolved_scope==('CH01-S01',)
-    assert {t.stage for t in p.preparation}=={'concepts'}
+    assert not p.requires_preparation
 
 
 def test_imported_pdf_declaration_uses_same_blocking_readiness_as_execution(tmp_path):
@@ -150,7 +150,7 @@ def test_smoke_does_not_claim_or_dispatch_pdf_preparation(tmp_path):
 
 
 @pytest.mark.parametrize('changed_source',[False,True])
-def test_real_preparation_prefix_checks_identity_before_concepts_dispatch(tmp_path,changed_source):
+def test_real_preparation_prefix_checks_identity_before_lesson_dispatch(tmp_path,changed_source):
     """Exercise real stage implementations and engine continuation, no stage stubs.
 
     The independent freshness tests above establish when this deferred plan is
@@ -160,7 +160,8 @@ def test_real_preparation_prefix_checks_identity_before_concepts_dispatch(tmp_pa
     from aiforstudy.pipeline.engine import execute,_capture_scope_identity,_graph_for_plan
     ws=_mini_book(tmp_path); parse=ws.root/'book/parse'
     request=_request('mini-book',kind=SelectorKind.UNITS,values=('CH01-S01',))
-    engine=build_engine(request,ws,providers=Providers(),until='concepts')
+    from support.runner_v5 import TeachingTransport
+    engine=build_engine(request,ws,providers=Providers(llm=TeachingTransport()),until='lesson')
     engine.scope_identity=_capture_scope_identity(request,engine.services.context)
     engine.plan=replace(engine.plan,resolved_scope=None,requires_preparation=True)
     engine.graph=_graph_for_plan(engine.plan,engine.until)
@@ -175,9 +176,8 @@ def test_real_preparation_prefix_checks_identity_before_concepts_dispatch(tmp_pa
     if changed_source:
         assert result.status=='blocked' and result.failure_stage=='scope'
         assert '来源身份' in result.recovery_hint
-        assert 'concepts' not in store.node_states()
         assert not any(k.startswith('lesson:') for k in store.node_states())
     else:
         assert result.status=='succeeded',result.recovery_hint
-        assert store.node_states()['concepts'].execution_state.value=='succeeded'
+        assert store.node_states()['lesson:CH01-S01'].execution_state.value=='succeeded'
         assert store.load_state()['scope_identity_evidence']['CH01-S01']['match']=='exact_source_bytes'

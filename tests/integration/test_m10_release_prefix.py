@@ -24,7 +24,7 @@ from aiforstudy.core.digest import digest_file
 from aiforstudy.core.workspace import Workspace
 from aiforstudy.pipeline.engine import default_stage_registry, run_request
 from aiforstudy.pipeline.services import Providers, not_implemented
-from aiforstudy.pipeline.preparation_checks import DETERMINISTIC_STAGES, KIND_CONTEXT
+from aiforstudy.pipeline.graph import GRAPH_VERSION, PREPARATION_STAGES as DETERMINISTIC_STAGES
 from aiforstudy.pipeline.registry import release_registry
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -273,7 +273,7 @@ def test_real_pdf_without_dual_directory_stops_after_verified_mineru(tmp_path, m
 # ────────────────────────────────────────── 3) 断网 + 绊线
 
 def test_prefix_runs_with_network_and_subprocess_blocked(tmp_path, monkeypatch):
-    """断网、禁子进程、网关绊线全开：确定性前缀整段照跑（含冻结上下文）。"""
+    """断网、禁子进程、网关绊线全开：原文准备阶段能离线完成。"""
     workspace = _mini_book(tmp_path)
     parse = workspace.root / "book" / "parse"
     parse_before = _tree(parse)
@@ -289,19 +289,13 @@ def test_prefix_runs_with_network_and_subprocess_blocked(tmp_path, monkeypatch):
             f"{stage} 的质量态不是 accepted：{nodes[stage].quality_state}"
     _assert_products_have_fingerprints(nodes, DETERMINISTIC_STAGES)
 
-    # 索引完整 → 上下文快照真的被冻结（§6：全书概念之后冻结上下文）
-    context_outputs = [o for o in nodes["concepts"].outputs
-                       if ArtifactRef.from_dict(o).kind == KIND_CONTEXT]
-    assert len(context_outputs) == 1, "索引冻结时必须产出上下文快照"
-    snapshot = json.loads(Path(context_outputs[0]["path"]).read_text("utf-8"))["payload"]
-    assert snapshot["digest"].startswith("sha256:")
-    assert snapshot["unit_keys"] and snapshot["toc_tree"] and snapshot["entry_index"]
-    assert snapshot["selected_text_sha256"].startswith("sha256:")
+    assert 'concepts' not in nodes
+    assert not (store.work / 'products/concept_registry.json').exists()
 
     # 默认 v4 所有模型阶段都已注册；未注入传输时作者必须明确阻断，
     # 后续内容审核、媒体规划和消费阶段不得产出伪造的成功结果。
     V4_MODEL_STAGES = ('lesson','text_audit','media_plan','figures','audit','interaction')
-    assert _engine.graph.graph_version == '7.0'
+    assert _engine.graph.graph_version == GRAPH_VERSION
     for node in nodes.values():
         if node.stage not in V4_MODEL_STAGES:
             continue
@@ -333,7 +327,7 @@ def test_cold_input_blocks_instead_of_uploading_or_falling_back_to_ocr(tmp_path)
     assert "退回本地 OCR" in reason and "不" in reason
     # 阻断沿依赖传播：目录及之后都不许"接着跑"
     assert nodes["toc"].execution_state.value == "blocked"
-    assert nodes["concepts"].execution_state.value == "blocked"
+    assert nodes["body"].execution_state.value == "blocked"
     assert result.release_ready is False
     _assert_no_model_requests(store)
 

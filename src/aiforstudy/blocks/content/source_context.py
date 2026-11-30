@@ -15,6 +15,7 @@ class ReferenceEntryV1(StrictContentModel):
     version: str
     unit_id: str = ''
     markdown: str = ''
+    aliases: list[str] = Field(default_factory=list)
 
 
 class FrozenReferenceCatalog(StrictContentModel):
@@ -58,7 +59,7 @@ class SourceObligationV1(StrictContentModel):
     conclusion: str = ''
     source_excerpt: str
     source_refs: list[SourceRefV1]
-    extraction_method: Literal['concept_index','source_heading','source_example','semantic']
+    extraction_method: Literal['source_heading','source_example','semantic']
 
 
 class SourceContext(StrictContentModel):
@@ -73,7 +74,6 @@ class SourceContext(StrictContentModel):
     # Exact frozen upstream documents: intentionally opaque, not author containers.
     unit: dict[str,Any]
     chapters: dict[str,Any]
-    concept_index: dict[str,Any]
     reference_catalog: FrozenReferenceCatalog
     learner_profile: LearnerProfileV1
     source_examples: list[SourceExampleV1]
@@ -179,14 +179,10 @@ def extract_source_examples(original: str) -> list[dict]:
     return [row for row,_,_ in _source_example_spans(original)]
 
 
-def reference_catalog_from_context(context) -> FrozenReferenceCatalog:
-    rows=[]
-    # 修改计划 E4：每条的 version 是它自身内容的摘要，而不是本单元来源摘要。
-    # 这样各单元的目录前缀相同（可命中缓存前缀），只有真正改了的条目才换 version。
-    for c in (context.get('concept_index') or {}).get('concepts',[]):
-        version=content_digest({key:c.get(key) for key in ('id','name','formal','definition')})
-        rows.append(dict(id=str(c['id']),kind='CONCEPT',label=str(c.get('name') or c['id']),version=version,
-            unit_id=str(c.get('first_unit') or c.get('unit_id') or ''), markdown=str(c.get('formal') or c.get('definition') or '')))
+def reference_catalog_from_context(context, prior_concepts=()) -> FrozenReferenceCatalog:
+    rows = [dict(id=row['id'], kind='CONCEPT', label=row['name'], version=content_digest(row),
+                 unit_id=row['introduced_in'], markdown=row['summary'], aliases=row.get('aliases', []))
+            for row in prior_concepts]
     for unit in (context.get('chapters') or {}).get('lesson_units',[]):
         version=content_digest({'id':unit['unit_id'],'title':unit.get('title')})
         rows.append(dict(id=unit['unit_id'],kind='UNIT',label=unit.get('title') or unit['unit_id'],version=version,unit_id=unit['unit_id']))
@@ -207,16 +203,6 @@ def derive_source_obligations(context) -> list[SourceObligationV1]:
             concept_id=concept,conditions=conditions or [],conclusion=conclusion,source_excerpt=excerpt,
             source_refs=[SourceRefV1(kind='textbook',unit_id=unit,path=context['original_text'],quote=excerpt,start=start,end=end,sha256=context['original_sha256'])],extraction_method=method))
     kind_map={'定义':'definition','定理':'theorem','命题':'theorem','推论':'theorem','引理':'theorem','方法':'procedure','算法':'procedure','记号':'convention'}
-    for c in (context.get('concept_index') or {}).get('concepts',[]):
-        if c.get('first_unit')!=unit and c.get('role_here')!='introduced': continue
-        kind=c.get('kind') or c.get('type') or 'definition'; kind=kind_map.get(kind,kind)
-        if kind not in ('definition','theorem','procedure','convention'): kind='definition'
-        formal=c.get('formal') or c.get('definition') or ''
-        # Keep the actual source when an index paraphrase is not a literal quote.
-        excerpt=formal if isinstance(formal,str) and formal and formal in text else text
-        conditions=c.get('conditions') or []
-        if isinstance(conditions,str): conditions=[conditions]
-        add('concept:'+c['id'],kind,excerpt,'concept_index',c['id'],conditions,str(formal))
     headings=list(re.finditer(r'(?m)^\s*(?:#{1,6}\s*|\*\*)?(定义|定理|命题|推论|引理|方法|算法|记号)\s*[^\n]*',text))
     headings=[heading for heading in headings if not any(start<=heading.start(1)<end for start,end in material_spans)]
     material_starts=[]
@@ -242,9 +228,9 @@ def derive_source_obligations(context) -> list[SourceObligationV1]:
     return rows
 
 
-def source_context_from_frozen(context, *, learner_profile=None) -> SourceContext:
+def source_context_from_frozen(context, *, learner_profile=None, prior_concepts=()) -> SourceContext:
     profile=learner_profile or context.get('learner_profile') or LearnerProfileV1()
-    obj=SourceContext(**{k:context[k] for k in ('book_id','unit_id','source_text','original_text','original_sha256','source_inputs','unit','chapters','concept_index')},
-        video_evidence=context.get('video_evidence') or [], reference_catalog=reference_catalog_from_context(context),learner_profile=profile,
+    obj=SourceContext(**{k:context[k] for k in ('book_id','unit_id','source_text','original_text','original_sha256','source_inputs','unit','chapters')},
+        video_evidence=context.get('video_evidence') or [], reference_catalog=reference_catalog_from_context(context, prior_concepts),learner_profile=profile,
         source_examples=context.get('source_examples') or extract_source_examples(context['source_text']),source_obligations=derive_source_obligations(context))
     return obj.model_copy(update={'source_context_hash':obj.digest})
