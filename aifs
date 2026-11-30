@@ -1,0 +1,22 @@
+#!/bin/sh
+# Source-checkout launcher; never falls back to an incomplete system Python.
+set -eu
+repo_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+project_python=${AIFORSTUDY_PYTHON:-"$repo_dir/.venv-linux/bin/python"}
+case "$project_python" in
+    /*) ;;
+    *) project_python="$repo_dir/$project_python" ;;
+esac
+if [ ! -x "$project_python" ]; then
+    printf '%s\n' "项目 Python 不可执行：$project_python；请指定 AIFORSTUDY_PYTHON。" >&2
+    exit 2
+fi
+# The source launcher owns its code and default workspace. An explicit
+# --workspace still overrides the default, without inheriting an older checkout.
+export PYTHONPATH="$repo_dir/src:$repo_dir"
+unset AIFORSTUDY_WORKSPACE PYTHONHOME
+if [ "${1:-}" = 'local-test' ]; then
+    shift
+    exec "$project_python" -P "$repo_dir/tools/real_run.py" --workspace "$repo_dir" "$@"
+fi
+exec "$project_python" -P -m aiforstudy --workspace "$repo_dir" "$@"
