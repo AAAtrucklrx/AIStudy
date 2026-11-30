@@ -1,5 +1,5 @@
 {
-  "enabled": true,
+  "enabled": false,
   "backend": "local-qwen",
   "model_dir_env": "AIFORSTUDY_TTS_MODEL_DIR",
   "model_manifest_env": "AIFORSTUDY_TTS_MODEL_MANIFEST",

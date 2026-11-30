@@ -1,5 +1,6 @@
 # Local credentials and execution environments
 .secrets/
+.devtools/
 .env
 .env.local
 .venv*/

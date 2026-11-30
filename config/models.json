@@ -17,8 +17,10 @@
       "base_url": "仅 deepseek/local-compatible HTTP 路由使用；deepseek 保留 AIFORSTUDY_MODEL_BASE_URL 显式环境变量优先，诊断报告标明来源。账户目的地由官方SDK确定，不通过自填URL转发登录凭据。"
     }
   },
-  "provider": "deepseek-account",
-  "account_home": ".secrets/deepseek-account",
+  "provider": "deepseek",
+  "base_url": "https://api.deepseek.com",
+  "api_key_ref": "env:DEEPSEEK_API_KEY",
+  "secrets_file": ".secrets/deepseek.env",
   "roles": {
     "concepts": {
       "model": "deepseek-flash",
