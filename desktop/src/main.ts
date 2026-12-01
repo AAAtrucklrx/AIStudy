@@ -1,0 +1,74 @@
+import { app, BrowserWindow, dialog, ipcMain, session, type IpcMainInvokeEvent } from 'electron';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { importSlides, listSlides, pagePreview } from './slides.js';
+import { companionIPC } from './companion-ipc.js';
+import { finishRemovals, importBook, listBooks, removeBook } from './library.js';
+import { startReaderServer } from './server.js';
+
+const ui = join(dirname(fileURLToPath(import.meta.url)), 'ui');
+const home = pathToFileURL(join(ui, 'index.html')).href;
+let win: BrowserWindow | undefined;
+let service: Awaited<ReturnType<typeof startReaderServer>>;
+let userData: string;
+
+function handle(name: string, fn: (...args: any[]) => unknown) {
+  ipcMain.handle(name, (event: IpcMainInvokeEvent, ...args) => {
+    const frame = event.senderFrame;
+    if (!win || event.sender !== win.webContents || frame !== win.webContents.mainFrame || frame.url !== home) {
+      throw new Error('该页面无权操作桌面书架。');
+    }
+    return fn(...args);
+  });
+}
+
+async function open() {
+  userData = app.getPath('userData');
+  try { await finishRemovals(userData); }
+  catch (error) { dialog.showErrorBox('课件清理尚未完成', error instanceof Error ? error.message : String(error)); }
+  service = await startReaderServer(userData, ui);
+  session.defaultSession.setPermissionRequestHandler((_wc, _permission, answer) => answer(false));
+  win = new BrowserWindow({
+    title: 'AIStudy · 伴学书架', width: 1320, height: 850, minWidth: 780, minHeight: 560,
+    backgroundColor: '#f8f7f1', autoHideMenuBar: true,
+    webPreferences: { preload: join(ui, 'preload.cjs'), sandbox: true, nodeIntegration: false, contextIsolation: true, webviewTag: false }
+  });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-frame-navigate', (event) => {
+    if (event.isMainFrame ? event.url !== home : new URL(event.url).origin !== service.origin) event.preventDefault();
+  });
+  handle('shelf:state', async () => ({ origin: service.origin, books: await listBooks(userData) }));
+  handle('shelf:import', async (kind: string) => {
+    if (kind !== 'directory' && kind !== 'zip') throw new Error('请选择交付目录或 ZIP 文件。');
+    const selected = await dialog.showOpenDialog(win!, kind === 'directory'
+      ? { title: '选择教材目录', properties: ['openDirectory'] }
+      : { title: '选择教材 ZIP', properties: ['openFile'], filters: [{ name: '教材 ZIP', extensions: ['zip'] }] });
+    if (selected.canceled) return null;
+    return importBook(userData, selected.filePaths[0]);
+  });
+  handle('shelf:remove', bookId => removeBook(userData, bookId, async book => {
+    const answer = await dialog.showMessageBox(win!, {
+      type: 'warning', title: '移除教材', message: '移除《' + book.title + '》？',
+      detail: '将从本机删除这本教材的所有版本、上传的课件和课件预览缓存。',
+      buttons: ['取消', '移除教材'], defaultId: 0, cancelId: 0
+    });
+    return answer.response === 1;
+  }));
+  handle('slides:list', bookId => listSlides(userData,bookId));
+  handle('slides:page', (bookId,id,page) => pagePreview(userData,bookId,id,page));
+  handle('slides:import', async bookId => {
+    const chosen = await dialog.showOpenDialog(win!, { title: '选择老师的课件', properties: ['openFile'],
+      filters: [{ name:'PDF 或 PowerPoint 课件',extensions:['pdf','pptx'] }] });
+    return chosen.canceled ? null : importSlides(userData,bookId,chosen.filePaths[0]);
+  });
+  companionIPC(handle,win,userData);
+  await win.loadURL(home);
+}
+if (app.requestSingleInstanceLock()) {
+  app.on('second-instance', () => { win?.restore(); win?.focus(); });
+  app.whenReady().then(open).catch(error => { dialog.showErrorBox('伴学书架启动失败', error.message); app.quit(); });
+  app.on('window-all-closed', () => app.quit());
+  app.on('before-quit', () => { if (service) void service.close(); });
+} else {
+  app.quit();
+}

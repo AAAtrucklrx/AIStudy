@@ -1,0 +1,36 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+async function invoke(channel, ...args) {
+  try {
+    return await ipcRenderer.invoke(channel, ...args);
+  } catch (error) {
+    throw new Error(error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, ''));
+  }
+}
+
+function listen(channel, callback) {
+  const handler = (_event, value) => callback(value);
+  ipcRenderer.on(channel, handler);
+  return () => ipcRenderer.removeListener(channel, handler);
+}
+
+if (process.isMainFrame) {
+  contextBridge.exposeInMainWorld('desktop', {
+    listSlides: bookId => invoke('slides:list', bookId),
+    pagePreview: (bookId, id, page) => invoke('slides:page', bookId, id, page),
+    importSlides: bookId => invoke('slides:import', bookId),
+    onTool: callback => listen('companion:tool', callback),
+    settings: () => invoke('companion:settings'),
+    saveSettings: values => invoke('companion:save', values),
+    catalog: () => invoke('shelf:catalog'),
+    download: (bookId, entry) => invoke('shelf:download', bookId, entry),
+    chat: question => invoke('companion:chat', question),
+    cancel: () => invoke('companion:cancel'),
+    onText: callback => listen('companion:text', callback),
+    onControl: callback => listen('reader:control', callback),
+    controlResult: (id, ok, error) => invoke('reader:result', id, ok, error),
+    state: () => invoke('shelf:state'),
+    removeBook: id => invoke('shelf:remove', id),
+    importBook: kind => invoke('shelf:import', kind)
+  });
+}

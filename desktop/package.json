@@ -1,0 +1,46 @@
+{
+  "name": "aiforstudy-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "probe-dsh": "node scripts/probe-dsh.mjs",
+    "build": "tsc -p tsconfig.json && tsc -p tsconfig.ui.json && node scripts/assets.mjs",
+    "start": "npm run build && electron .",
+    "test": "npm run build && node --test tests/*.test.mjs && npm run probe-dsh",
+    "package:linux": "npm run build && node scripts/package.mjs linux",
+    "package:win": "npm run build && node scripts/package.mjs win"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "~4.1.0",
+    "@deepseek-ai/dsh-attachment": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-attachment-local": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-credentials": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-error": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-home-paths": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-launch-environment": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-llm-pi-ai": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-scope": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-system-prompt": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
+    "@napi-rs/canvas": "1.2.1",
+    "fast-xml-parser": "5.12.1",
+    "jszip": "3.10.2",
+    "katex": "0.19.1",
+    "pdfjs-dist": "6.5.438"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "electron": "45.5.0",
+    "electron-builder": "26.18.0",
+    "playwright-core": "1.65.1",
+    "typescript": "5.9.3"
+  },
+  "main": "dist/main.js",
+  "description": "AIStudy 离线教材与课件伴学阅读器",
+  "author": "AIStudy",
+  "productName": "AIStudy 伴学阅读器",
+  "homepage": "https://github.com/AAAtrucklrx/AIStudy",
+  "desktopName": "aiforstudy-reader.desktop"
+}

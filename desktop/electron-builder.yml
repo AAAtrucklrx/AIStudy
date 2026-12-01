@@ -1,0 +1,32 @@
+appId: org.aiforstudy.reader
+productName: AIStudy 伴学阅读器
+artifactName: AIStudy-Reader-${version}-${arch}.${ext}
+directories:
+  output: release
+files:
+  - dist/**/*
+  - runtime/companion.mjs
+  - assets/icon.png
+  - package.json
+  - "!**/*.map"
+asar: true
+asarUnpack:
+  - node_modules/@napi-rs/**/*
+npmRebuild: false
+linux:
+  executableName: aiforstudy-reader
+  syncDesktopName: true
+  category: Education
+  icon: assets/icon.png
+  maintainer: AIStudy
+  target:
+    - AppImage
+    - deb
+win:
+  icon: assets/icon.png
+  target:
+    - nsis
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true

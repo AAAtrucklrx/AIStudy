@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data:; frame-src http://127.0.0.1:*; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>AIStudy · 我的书架</title>
+  <link rel="stylesheet" href="../../node_modules/katex/dist/katex.min.css">
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="../../node_modules/katex/dist/katex.min.js"></script>
+</head>
+<body>
+  <main id="shelf">
+    <header class="masthead"><span class="logomark" aria-hidden="true"></span><span>AIStudy</span><div class="masthead-actions"><button id="show-catalog" class="text-button">在线书源</button><button id="shelf-settings" class="text-button">设置</button></div></header>
+    <section class="collection" aria-labelledby="shelf-title">
+      <div class="shelf-heading">
+        <div><h1 id="shelf-title">我的书架</h1><p id="book-count" class="muted" aria-live="polite">正在读取书库…</p></div>
+        <div class="import-actions">
+          <button id="import-dir" class="primary" type="button">导入目录</button>
+          <button id="import-zip" type="button">导入 ZIP</button>
+        </div>
+      </div>
+      <p id="shelf-message" role="alert" hidden></p>
+      <div id="book-list"></div>
+      <div id="empty-shelf" hidden><span class="empty-book" aria-hidden="true"></span><h2>书架还是空的</h2><p>导入章节、整本教材目录，或导出的 ZIP 书包。</p></div>
+    </section>
+  </main>
+  <section id="reader-panel" hidden aria-label="阅读工作区">
+    <nav id="reader-toolbar" aria-label="阅读导航">
+      <button id="back-shelf" class="text-button" type="button">← 返回书架</button>
+      <span id="reader-title"></span>
+      <select id="reader-chapter" aria-label="切换阅读章节"></select>
+      <button id="upload-slides">导入课件</button>
+    </nav>
+    <div id="reading-space">
+      <iframe id="reader-host" title="教材阅读器"></iframe>
+      <section id="slides-panel" aria-label="课件预览" hidden>
+        <header class="slides-heading"><h2>课件</h2><select id="slide-deck" aria-label="选择课件"></select></header>
+        <div class="page-tools">
+          <button id="prev-slide" aria-label="上一页">‹</button>
+          <label>第 <input id="slide-number" type="number" min="1" value="1" aria-label="课件页码"> 页</label>
+          <span id="slide-total"></span>
+          <button id="next-slide" aria-label="下一页">›</button>
+        </div>
+        <div id="slide-scroll"><p id="slide-status" role="status" class="status-line" hidden></p><article id="slide-page"></article></div>
+        <div id="compare-actions"><button id="compare-slide">对比本页 PPT 与当前教材</button><button id="derive-slide">补全本页 PPT 省略的推导细节</button></div>
+      </section>
+      <div id="panel-divider" role="separator" tabindex="0" aria-label="调整问答侧栏宽度" aria-orientation="vertical" hidden></div>
+      <aside id="chat-panel" aria-label="伴学对话" hidden>
+        <header class="chat-header"><h2>伴学问答</h2><div><button id="expand-chat" class="text-button">展开</button><button id="chat-settings" class="text-button">设置</button><button id="close-chat" class="text-button" aria-label="收起对话">×</button></div></header>
+        <div id="messages" aria-label="对话记录"></div>
+        <p id="chat-status" class="status-line" role="status" hidden></p>
+        <button id="key-guide" hidden>打开模型设置</button>
+        <form id="chat-form">
+          <button type="button" id="context-chip" title="点击移除或重新附上当前阅读上下文">附上阅读位置</button>
+          <button id="slide-chip" type="button" hidden></button>
+          <label class="visually-hidden" for="question">向伴学助手提问</label>
+          <textarea id="question" rows="2" placeholder="问问这段教材…" required></textarea>
+          <div class="compose-actions"><button id="stop-chat" type="button" hidden>停止生成</button><button id="send-chat" class="primary" type="submit">发送</button></div>
+        </form>
+      </aside>
+    </div>
+    <div id="pet-dock">
+      <button id="ask-selection" type="button" hidden>问桌宠</button>
+      <button id="pet" type="button" aria-label="打开伴学助手" title="打开伴学助手，拖动可移动">
+        <svg viewBox="0 0 62 62" aria-hidden="true">
+          <ellipse class="pet-shadow" cx="31" cy="53" rx="17" ry="3" fill="#436049" opacity=".18"/>
+          <g class="pet-body" fill="#f3dfb7" stroke="#284a39" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M13 25 11 9q8 0 15 9 6-2 12 0 7-9 14-9l-3 18q4 8-1 16-5 8-18 8-15 1-20-11-3-7 3-15Z"/>
+            <path d="M14 38q9-3 17 4 8-7 17-4l-2 9q-9 0-15 5-8-5-15-4Z" fill="#67836b"/>
+            <path class="pet-eyes" d="M20 29q2-3 5 0m12 0q2-3 5 0" fill="none"/>
+            <path class="pet-mouth" d="m29 33 2 2 2-2Z" fill="#a9774e"/>
+          </g>
+        </svg>
+      </button>
+    </div>
+  </section>
+  <dialog id="settings-dialog">
+    <form id="settings-form">
+      <header class="modal-heading"><h2>伴学设置</h2><button type="button" class="text-button" aria-label="关闭设置" data-dismiss>×</button></header>
+      <label>接口地址<input name="baseURL" type="url" placeholder="https://api.deepseek.com" required></label>
+      <label>API Key<input name="apiKey" type="password" autocomplete="off"></label>
+      <label>文本模型<input name="model" required></label>
+      <label>视觉模型（可选）<input name="visionModel"></label>
+      <label>书源清单地址（可选）<input name="catalogURL" type="url" placeholder="https://…/catalog.json"></label>
+      <p id="settings-status" class="status-line" role="status" hidden></p>
+      <footer><button class="primary" type="submit">保存设置</button></footer>
+    </form>
+  </dialog>
+  <dialog id="catalog-dialog">
+    <header class="modal-heading"><h2>在线书源</h2><button class="text-button" aria-label="关闭书源" data-dismiss>×</button></header>
+    <div id="catalog-items"></div><p id="catalog-status" class="status-line" role="status" hidden></p>
+    <footer><button id="catalog-settings">配置书源</button><button id="reload-catalog">刷新清单</button></footer>
+  </dialog>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

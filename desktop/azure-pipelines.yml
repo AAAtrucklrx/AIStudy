@@ -1,0 +1,39 @@
+# 在 Azure Pipelines 中选此文件即可手动构建 Windows 安装包。
+trigger: none
+pr: none
+pool:
+  vmImage: windows-latest
+steps:
+  - task: NodeTool@0
+    inputs:
+      versionSpec: '24.x'
+  - script: npm ci
+    workingDirectory: desktop
+    displayName: 安装 Windows x64 依赖
+  - script: npm test
+    workingDirectory: desktop
+    displayName: 运行桌面测试
+  - script: npm run package:win
+    workingDirectory: desktop
+    displayName: 构建 NSIS 安装包
+  - pwsh: |
+      $ErrorActionPreference = 'Stop'
+      $installer = (Get-ChildItem desktop/release/AIStudy-Reader-*-x64.exe -File).FullName
+      $installDir = Join-Path $env:AGENT_TEMPDIRECTORY 'aifs-reader'
+      $setup = Start-Process $installer -ArgumentList '/S',"/D=$installDir" -PassThru -Wait
+      if ($setup.ExitCode -ne 0) { throw "安装失败 ($($setup.ExitCode))" }
+      $binary = Get-ChildItem -LiteralPath $installDir -Filter '*.exe' | Where-Object Name -NotMatch 'uninstall' | Select-Object -First 1
+      $app = Start-Process $binary.FullName -PassThru
+      try {
+        for ($i = 0; $i -lt 30; $i++) {
+          try { $page = Invoke-WebRequest 'http://127.0.0.1:47891/reader.html' -TimeoutSec 2 } catch { $page = $null }
+          if ($page -and $page.Content.Contains('id="book"')) { break }
+          Start-Sleep -Seconds 1
+        }
+        if (!$page -or !$page.Content.Contains('id="book"')) { throw '安装后的阅读服务没有启动' }
+      } finally { Stop-Process -Id $app.Id -ErrorAction SilentlyContinue }
+      New-Item -ItemType Directory -Force -Path "$env:BUILD_ARTIFACTSTAGINGDIRECTORY/installer" | Out-Null
+      Copy-Item $installer "$env:BUILD_ARTIFACTSTAGINGDIRECTORY/installer/"
+    displayName: 验证静默安装和固定端口服务
+  - publish: $(Build.ArtifactStagingDirectory)/installer
+    artifact: windows-x64
