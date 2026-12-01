@@ -87,7 +87,9 @@ def balanced_authoring_example():
             'steps':[{'id':'DEMO-STEP', 'markdown':'0等于零，满足非负；-1小于零，不满足非负。',
                 'basis':'非负指大于或等于零。'}],
             'conclusion':'n=0符合，n=-1不符合。'}],
-        'learning_checks':learning_check_examples(),
+        'learning_checks':[{'id':'DEMO-ZERO-CHECK', 'kind':'boolean', 'source_kind':'derived',
+            'statement':'本节允许 n=0。', 'input_spec':{'options':[]},
+            'scoring':{'accepted_inputs':[True]}, 'answer':'允许：非负整数包含零，正整数才排除零。'}],
     }, 'media_requirements':{'requests':[{
         'request_key':'DEMO-NUMBER-LINE', 'kind':'image',
         'learning_goal':'区分包含零与排除零的边界条件。',
@@ -136,15 +138,7 @@ def balanced_animation_example():
             'key_points':['遇到复数和的模平方，先转成与共轭相乘，再用分配律追踪项的来源。',
                 '合并交叉项前先确认它们互为共轭；共轭对相加得到两倍实部，而不是默认两项相同。'],
             'pitfalls':['不要直接套实数的交叉项写法；具体错因和反例见[[NOTE:DEMO-CONJ-PITFALL|为什么不能合成2w]]。']}],
-            'learning_checks':[{'id':'DEMO-CONJ-CHECK', 'kind':'boolean', 'source_kind':'derived',
-                'goal_refs':[], 'source_refs':[], 'statement':r'当 $w=1+i$ 时，$w+\bar w=2$。',
-                'input_spec':{'options':[]}, 'scoring':{'accepted_inputs':[True]},
-                'hints':['先写出共轭，再相加。'], 'answer':r'正确，$(1+i)+(1-i)=2$，虚部抵消。',
-                'misconception_feedback':[{'id':'DEMO-CONJ-WRONG', 'inputs':[False],
-                    'feedback':'共轭会改变虚部符号，两项相加为两倍实部；不要把它们当成两个1+i。'}],
-                'test_cases':[{'id':'DEMO-CONJ-YES', 'input':True, 'expected':'correct', 'coverage':'correct'},
-                    {'id':'DEMO-CONJ-NO', 'input':False, 'expected':'incorrect', 'coverage':'wrong'},
-                    {'id':'DEMO-CONJ-BOUND', 'input':'true', 'expected':'invalid', 'coverage':'boundary'}]}]},
+            'learning_checks':[]},
         'media_requirements':{'requests':[{
             'request_key':'DEMO-CROSS-TERMS-MOTION', 'kind':'animation',
             'learning_goal':'跟随交叉项从哪里来、为什么互为共轭以及怎样合并成两倍实部。',
@@ -317,116 +311,53 @@ def build_content_messages(role, content_context, policy, *, tickets=()):
                               CONVENTION_RULES))
     if role == 'reviewer':
         shared_rules += '\n' + REVIEW_STABILITY_RULES
-    common = ('面向学习者保留完整正文。知识、公式和条件必须正确；定义和概念不要求推导；'
-        '但应把含义、符号和适用条件讲清楚；逐个主要概念、性质、定理和例题考虑读者会在哪里难理解，'
-        '主动补准确直觉、边界对比、具体例子和易混点，“按需”不能理解为默认省略，'
-        '不能把简化审核理解成只列公式、删掉必要讲解。不为定义强加证明或编造无用补充，实际补充按统一阅读组织规则呈现。'
-        '定理以及需要推导的性质、推论应讲清结论含义、适用条件和作用，主线必要的方法及依据讲清，正式证明可选，提供时完整展开每一步；'
-        '正式证明未提供不构成缺步；不能用“不难证明，留给读者”替代主线必要的方法、条件与依据说明。'
-        '按内容的教学作用区分：背景概念说明不额外变成证明任务，例如“复数不能像实数比较大小”作为概念说明不强制证明；'
-        '本节用于计算或证明的运算性质须讲清含义、条件、用法及所用依据；不强制逐条另附正式证明。'
-        '对于实际提供的证明或演算，引用已知法则可以说明某一步为什么成立，但仅报法则名称、说“可验证”不能代替缺失的关键步骤；'
-        '例如若选择提供复数乘法结合律的证明，应分别展开两边、整理并比较实部和虚部，或给出同样完整的其他证明。'
-        '可以合并已说明依据的重复计算，但不能把待证性质自身当作依据。若引用前文完整证明，应明确对应的结论与条件。'
-        '实质性例题按读题与条件、选方法及理由、逐步计算或证明与依据、结论、方法回顾和具体易错提醒来讲。'
-        '回顾提炼可迁移的方法、选择条件与关键转折，不只重复答案；提醒指出具体错误想法或写法、错因、正确区别及条件，必要时给简短反例。'
-        '按实际难点安排这些支持，核心讲解留在主线，补充迁入独立对象并在原位置短链接复用；无真实误区时允许省略，不编造错法凑数。'
-        '正文、批注、解释、例题、自测和图注使用相同数学与条件标准；类比须说明对象对应关系和适用范围，'
-        '公式正确不能抵消文字把运算对象、步骤或比较关系说错，也不能以直觉或动画替代关键证明。'
-        '已在前文解释清楚的概念可简短回顾并链接，不堆砌重复文字或无关拓展。'
-        '对照本节实际教材范围检查主要知识、原例题、完整题设、必要条件、量词和结论是否保留，不能靠少列计划或改题逃避内容。'
-        '按给定读者起点在首次依赖处补足后文真正需要而尚未学过的先修知识；已讲过的简短回顾并链接，'
-        '说明眼前为何需要此概念、公式或方法、帮助解决什么困难；核对正文、解释、例题之间的术语、记号、顺序与结论连贯一致。'
-        '允许等价讲解和正确勘误，不要求逐字复述来源；实际来源片段不足时如实说明，不能编造已核对原书。'
-        '已有自测的题意、答案和反馈须一致且正确；自动评分题的 scoring.accepted_inputs、'
-        '误答反馈与 test_cases 期望须相互一致并能正确评分。开放自评题须给可对照的答案和解释，不宣称能自动判断。不要强制每目标加题或配图。'
-        '原文的 LaTeX 公式代码、格式或错别字可能有误，应结合数学知识识别并改正。'
-        '逐句区分已知事实、假设与待证结论，前后范围和语气须一致；反证中的假设必须明确是假设，'
-        '不能先把假设写成已成立的事实，再在后面证明它不存在。'
-        '缺内部证据 ID、AST、绑定、计划字段或模型不代表教学内容错误，不要求补齐这些内部表示；读者短链接的语义对应仍须核对。'
-        '保留内容原意与全部有效教学内容；不要截断、按同名删题或猜来源。只输出合法 JSON。')
+    common = (
+        '面向学习者提供启发式精讲与严谨数学内容：知识、公式、定义域和必要条件必须正确，对照本节原文完整保留全部定义、定理、推论、性质、公式和全部原书例题。'
+        '每个核心概念与定理除严谨表述外，用 1–2 句大白话点破直觉；不为定义强加证明，正式证明可选，但实际提供的证明与例题步骤必须严谨完整、每步有依据、不跳步、不循环论证。'
+        '主线正文（body_markdown）凝练轻快、篇幅随本节知识量自然伸缩（不设固定字数上下限），只提炼直觉、结论与可迁移方法；全部原书例题放 examples（正文用 [[EXAMPLE:...]] 默认折叠），全部正式证明默认折叠。'
+        '正文、解释、批注、例题、自测和图注遵守同一数学标准；原文若有 OCR/LaTeX/错别字错误，依据数学知识修正，涉及数学含义的改动记入 corrections。'
+        '不要求构造 AST math_models 或复杂自测 test_cases；缺内部绑定或内部计划字段不构成内容错误。只输出合法 JSON。'
+    )
     if role == 'reviewer':
-        task = ('你是正文实质审核者，一次阅读完整 candidate_content、实际 source_context、读者起点和 author_media。'
-            '只输出 JSON 对象，必须包含 blocking_issues 和 warnings 两个数组；每条包含非空 message，可附位置和修改要求。没有相应问题时返回空数组。'
-            '知识、公式、关键定理、必要条件或推导的硬错放入 blocking_issues；表达优化、可选细节与有明确收益的可选媒体放入 warnings。criteria 提示覆盖范围，无需逐项输出。'
-            '完整核对知识、内容遗漏、先修、连贯性、理解所需讲解、定理/性质/例题必要步骤、已有自测答案与评分及具体媒体需求。'
-            '没有发现问题时说明实际检查范围与依据；不能只看机器状态。不能要求未提供的自测。'
-            '不能只看公式是否正确，还要看读者能否理解其含义、条件及推导依据。缺讲解导致含义或用法不清时在知识项指出具体缺口；'
-            '类比把特例说成一般情形、误区提示算错或漏必要条件，应判 fail 并指出实际原句或公式及错误条件。'
-            '方法选择、必要先修或用法说明缺失而实质阻碍本节学习时，定位首次依赖处，解释当前正文为何不足及应补什么。'
-            '关键变化只给结果，导致读者不能复现或区分容易混淆的对象，应指出具体缺步及其影响。'
-            '不要求所有正确推导另列所有可能错法；认为易错支持确有缺口时，必须说明会混淆什么、当前讲解为何不足、补哪一句或哪个反例能解决。'
-            '只有实际提供的证明或演算缺步，才按推导完整性指出；未提供可选正式证明不算缺步。必要方法、条件或依据缺失仍按实际教学缺口指出。单纯风格偏好和可选拓展不构成失败；独立补充、就地入口及其语义对应按统一阅读组织规则核对。'
-            '必要条件、结论与直观解释留在可见主线；所有证明默认折叠、点击展开，包括首次完整内嵌的定理证明；补充易错、直觉应独立组织并就地链接，不能把避免重复解释成取消相应对象或入口。'
-            '核对本节 content.concepts 的 summary 是否与教材和正文一致，并包含全部必要条件。'
-            '只是再加一种类比、换排版或重说已有内容，写入 warnings。'
-            '先查看实际内容，再判断是否没有适用的推导或自测；没有时可说明不适用，不强制返回对应行。'
-            '逐概念、定理、例题考虑媒体能否明确降低理解难度；若遗漏有明确收益的动画，应指出具体段落或步骤、难跟随的关系、'
-            '需要怎样的可见变化以及比现有讲解更易理解之处，在 warnings 中提出补充建议。'
-            '查看 author_media 中是否已有相应请求，不以缺内部绑定、没有图数配额、个人审美或未制作的成品判失败。'
-            '已申请只证明有制作计划，不能宣称成品效果已通过；实际效果由后续现有媒体审核检查。'
-            'previous_issues 包含上一稿的硬错；对照当前正文确认是否已经修复，'
-            '当前仍存在的硬错分别写入 blocking_issues，已解决的问题省略。'
-            '确认修复实际提供的证明或演算中的缺步时，要找到新增的推导链；只补法则名不算解决。可选正式证明不构成硬错。'
-            '审核严格程度不随剩余返修次数改变；返修耗尽由程序保留实际问题。'
-            '在 blocking_issues 的 message 写清位置、错误原句或公式、原因、应如何修改；缺步骤时指出应补位置及所缺步骤。'
-            '多个独立问题分别写清，不能用一句笼统判词掩盖；非必要改进标为建议，不作为 fail。'
-            '宿主没有做数学或评分验证，请独立判断；不能因机器未建模或未提供引用而判 fail。'
-            '材料不足时在 warnings 中说明具体限制。'
-            '不修改正文。')
+        task = (
+            '你是正文实质审核者，一次阅读完整 candidate_content、source_context、读者起点和 author_media。'
+            '只输出 JSON 对象，包含 blocking_issues 和 warnings 两个数组（每条含非空 message，可附位置和修改要求；无问题时返回空数组）。'
+            '聚焦真正影响正确性与理解的实质问题：数学对不对、必要条件全不全、原书结论与例题有没有漏、核心概念直觉讲没讲透、已提供的证明或例题推导有没有跳步或硬错。'
+            '硬错放入 blocking_issues（写清位置、原句/公式、原因与修改要求）；表达优化与可选建议放入 warnings。'
+            '必须遵守以下审核口径，避免误判：'
+            '1. author_media 中的 requests 将在后续 media 阶段渲染并自动挂载到 placement 位置；正文出现“如图/见下图/对照示意图”且 author_media.requests 中有对应请求时完全合法，绝不要报错或发警告。'
+            '2. 例题（examples）与正式证明默认折叠、主线随知识量自然伸缩并保持凝练是正确阅读组织，审核时完整阅读折叠内容，不要因折叠或主线精炼而退回。'
+            '3. learning_checks 为可选（0–2 题即可），不因未出题、未写复杂 test_cases 或未建 math_models AST 判错；仅核对已提供自测的题意、选项、答案与解释是否正确。'
+            '4. 核对本节 content.concepts 的 summary 是否与正文和教材一致并含全部必要条件；复审对照 previous_issues，已修复项省略，未修复或新硬错保留。不修改正文。'
+        )
     else:
-        task = ('你是教材内容作者。返回完整 JSON 对象：content 是对象，content.body_markdown 保存连贯的阅读正文，'
-            '其余教学内容也放在 content 内，例如 explainables、annotations、examples、learning_checks、concepts。'
-            '本节首次讲清、后文有复用价值的定义或定理，可登记在 content.concepts，'
-            '格式为 {"role":"introduced","name":"正式名或准确描述性名称","summary":"核心定义或结论及全部必要条件"}。'
-            'aliases 可省略，ID 由宿主在过审后分配。summary 随正文一起审核，应独立可读。'
-            '前文目录为空时，用本地 EXPLAIN 补足所需讲解。'
-            '正文先讲清主要内容并在概念首次出现处给出名称与核心含义的小块；细解释放 explainables，易错和直觉分别放 annotations，正文相应位置用短链接打开；复用冻结目录概念时写 CONCEPT 标记。'
-            '按实际难点提供独立补充和就地链接，不为凑数量拆卡，也不把冻结目录的一句定义当成本节必要讲解的替代品。'
-            '用现有字段承载讲解：explainables.what/markdown 说清对象、符号和含义，why 说明眼前用途；'
-            'annotations.kind 用 note（说明）、derive（补充推导）、pitfall（易错）、intuition（直觉），这些是用途而非每节必齐的栏目。'
-            'examples.approach 说明选法理由，steps.markdown/basis 展示变化及合法依据，key_points 写解后可迁移的回顾，pitfalls 用短提示链接 annotations 中对应的独立易错说明，不复制详情。'
-            '首次依赖所必需的先修在正文就地接上；补充回顾可复用 prerequisite_recaps 或解释，主线必要的方法仍在正文中连续可读，所提供的证明和完整例题保留并默认折叠。'
-            '首次生成同时给出 media_requirements.requests 与 decisions，按理解任务决定媒体，'
-            '写作时逐概念、定理和例题检查抽象对象、空间关系、变量变化、变换过程、推导联系及易混情况能否从可视化获益。'
-            '有明确教学收益就提出需求，不必等文字讲不清；“文字足够”“都是公式”“没有必须动画的过程”不能单独作为不配媒体的理由。'
-            '一张图适合并置关系与边界对比；动画适合连续变化、逐步变换或对象如何对应，不限于物理运动或几何移动。'
-            '例题中的分配项来源、换元对应、变号、抵消、合并或前后关系若用动作更容易跟随，就应提出具体动画需求。'
-            '只把整行公式依次淡入不够；应显示项的对应和变化并保留依据，正文仍给完整推导。静态关系适合图片，过程追踪按收益选择动画。'
-            '例如正文涉及共轭时，可观察点与共轭点随虚部变化始终关于实轴对称；涉及复数加减时，可观察向量平移如何对应结果。'
-            '这些只是按实际内容选择的机会，不是指定必做项目；不得引入本节未准备的知识。'
-            '说明展示什么、让读者观察什么、具体帮助理解哪一点；没有明确收益或仅装饰/重复排字时可不配，并给具体理由，不设图数或动画数。'
-            '请求 kind 用 image 或 animation；动画在 animation 内说明 initial_state、steps、key_pauses、final_state。'
-            '位置用 placement 对象：target_pointer 指 content 内实际文字字段（如 /body_markdown），anchor_text 复制该字段中的唯一原句，position 用 after；'
-            '不编造哈希或字符偏移。示例仅说明可用的组织方式，按本节需要取舍；这些字段不构成额外结构审核。'
-            '若提供自测，优先沿示例使用现有 kind、statement、input_spec、scoring 和 answer，选择题用 kind=choice、选项 {id,label}，'
-            'accepted_inputs 填正确选项 ID；不自造无法执行的评分方法。开放解释题用 self_explanation 并由读者对照答案自评。'
-            '输出前在同一次生成内检查：读者能否理解含义、为何选此方法、必要先修是否接上、推导是否连续、'
-            '最易误解处是否解释、解后能带走什么方法、图或动画是否有理解收益；必要内容留正文，补充迁移为独立对象并检查短链接，不复制讲解；只输出已有内容结构，不新增自查报告。')
+        task = (
+            '你是教材内容与媒体需求作者，返回完整 ContentAuthoringV1 JSON（content 为 LessonContentV4，media_requirements 为 AuthorMediaRequirementsV1）。'
+            '写作风格采用 3Blue1Brown 启发式精讲：'
+            '1. 开篇抓人：禁止“上一节……本节……下一节……”套话开头，直接用具体问题、直观矛盾或真实场景引出需求。'
+            '2. 点破灵魂直觉：每个核心概念/定理除准确公式与必要条件外，用 1–2 句大白话点破“为什么要这样定义 / 它直觉上在说什么”。'
+            '3. 主线凝练 + 完整保留：主线篇幅随本节知识量自然伸缩（不设固定字数上下限），全部定义、定理、公式、条件和全部原书例题必须完整保留；原书例题全部写入 examples（正文用 [[EXAMPLE:ID|标题]] 默认折叠），全部正式证明默认折叠（放 theorem 对象的 steps/markdown 或独立“证明：”……“证毕。”段），主线只留直觉、结论与可迁移方法。'
+            '4. 概念与补充：本节首次讲清且后文可复用的定义/定理登记在 content.concepts（{"role":"introduced","name":"...","summary":"..."}）；首次定理用 kind="theorem" 的 explainables 并独立一段 [[EXPLAIN:ID|名称]] 内嵌；前文概念用 reference_catalog 中的真实 ID 写 [[CONCEPT:ID|文字]]；细解释放 explainables，易错/直觉放 annotations（kind=pitfall/intuition），在正文对应词句处短链接，不凑卡数。'
+            '5. 轻量化自测：learning_checks 可选（0–2 道直觉辨析题即可，不强求）；选择题用 kind="choice"（options=[{id,label}]、accepted_inputs 填正确选项 ID），判断题用 kind="boolean"（options=[]、accepted_inputs 填 [true]/[false]），给简明题意、答案和 1 句解释，无需构造复杂 test_cases。'
+            '6. 媒体与交互分工（media_requirements）：Manim 静态图（image）与教学动画（animation）是视觉主力——静态结构/几何构造/并置对比提 image，连续变化/推导追踪/多路线对比提 animation（给 initial_state/steps/key_pauses/final_state；placement 填 target_pointer、owner_id、step_id 和精确 anchor_text）；纯符号约定选 none。'
+            '交互实验室（plane-lab 2D / space-lab 3D）仅作探索增强，严禁替代核心 image 或 animation！当 frozen_context.interaction_capabilities.available 为 true 且维度严格匹配（2D 用 plane-lab，3D 共面/空间用 space-lab，绝不用 2D 凑 3D）时，请为交互单独设一个探索目标 goal_id（decisions 中设 handled_by="interaction"、request_ids=[]，并在 teaching_evidence 中为该 goal_id 绑定对应 reader_pointer 如 /body_markdown），同时照常为本节核心几何构造与推导保留独立的 image/animation 请求。'
+        )
         if role == 'repair':
-            task += ('以 frozen_context.content 为底稿，仅修复 issues 指出的明确问题及必要关联，'
-                '保留未涉及的正确直觉、误区、关键点、链接和媒体；补新讲解时自行与上一稿比较。'
-                '若本节正文的修正涉及新概念的核心定义或条件，同步修正本节 content.concepts 中对应的 summary。'
-                '其余内容保持；输出前自行逐项对比上一版，确认问题已改好且没有无关改动，'
-                '不另交核查报告。返回完整 content。frozen_context.author_media 是上一版媒体需求；'
-                'animation_requirement_example 只供参考教学写法，不构成返修指令；不得照搬示例ID、题目或无关媒体，也不能为模仿示例改写无关正确内容。'
-                '修复硬错需要补充或调整相关媒体时，同次返回 media_requirements，保留原请求的 request_key、顺序和未涉及内容，'
-                '新请求追加在末尾。未涉及媒体时省略 media_requirements，由宿主沿用；不能删图或改成 none 来消除问题。')
+            task += (
+                '返修模式：以 frozen_context.content 为底稿，仅修复 issues 明确指出的硬错及必要关联，'
+                '未涉及的正文、直觉、例题、链接和媒体保持原样；若核心定义或条件有改动，同步修正 content.concepts 中对应的 summary。'
+                '未涉及媒体改动时省略 media_requirements（宿主沿用原需求）；确需调整媒体时同次返回，保留未涉及的原有 request_key 与顺序。'
+            )
     payload = {'role_task':role, 'reader_presentation_example':reader_presentation_example(), 'frozen_context':context,
                'learner_profile':policy.learner_profile}
     if compacted:
         payload['input_context_notes'] = CONTEXT_NOTES
     if role in ('author', 'repair'):
         payload['reader_reference_contract'] = {'rules':
-            '在正文需要理解支持的位置使用 [[EXPLAIN:解释ID|显示文字]]、[[NOTE:注释ID|显示文字]]、'
-            '[[EXAMPLE:例题ID|显示文字]]，对应 content.explainables/annotations/examples 中已有对象 id。'
-            '引用已有概念用 [[CONCEPT:目录中的真实ID|显示文字]]，ID 从 frozen_context 中 source_context.reference_catalog'
-            '（作者上下文直接为 reference_catalog）选取，concepts 可登记 {id,role}。'
-            '批注统一用 NOTE 标记，一个独立说明对应一个对象；在相关正文词句处给短链接，避免把多项补充混为大卡。引用前文性质、定理或定义时保留适用条件，教学显示使用准确名称，原编号保留在来源资料；'
-            '首次定理用独立 EXPLAIN 段完整内嵌其 theorem 对象，之后用 CONCEPT 原地复用核心定义和条件，不编造名称或无关目标。'
-            '只链接实际相关且存在的目标；没有合适目录条目时自行写解释并用 EXPLAIN，不编造目录ID。'
-            '路径相对于 content，数组用数字位置，如 /examples/0/steps/0/markdown。'
-            '链接和位置说明帮助阅读，不新增必引ID、精确绑定或覆盖数量的拒收规则。'}
+            '在正文需要处使用 [[EXPLAIN:ID|短文字]]、[[NOTE:ID|短文字]]、[[EXAMPLE:ID|标题]]，对应 content.explainables/annotations/examples 中的已有 id；'
+            '复用前文概念用 [[CONCEPT:真实ID|文字]]（ID 取自 reference_catalog），无合适条目时就地写解释并用 EXPLAIN，不编造目录 ID。'
+            '所有链接放在公式 $…$ / $$…$$ 外部；首次定理用独立 EXPLAIN 段内嵌（核心可见、证明默认折叠）。'
+            '路径相对于 content（如 /body_markdown、/examples/0/steps/0/markdown）。'}
     if role == 'author':
         payload['output_schema_example'] = balanced_authoring_example()
     if role in ('author', 'repair'):

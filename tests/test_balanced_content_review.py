@@ -242,3 +242,30 @@ def test_resume_uses_accepted_concepts_without_reauthoring_first_lesson(tmp_path
     assert table.read_bytes() == prior
     state = runner.store.node_states()[f'lesson:{first}']
     assert state.execution_state.value == 'cached' and state.attempt == 1
+
+
+def test_prompts_drop_mandatory_math_models_and_clarify_deferred_media_rendering():
+    from aiforstudy.blocks.content.content_policy import load_content_policy
+    from aiforstudy.blocks.content.prompt import build_content_messages
+    from aiforstudy.blocks.content.review import BALANCED_CRITERIA
+    from aiforstudy.core.prompt_assets import load_prompt_asset
+
+    policy = load_content_policy()
+    author_sys = build_content_messages('author', {}, policy)[0]['content']
+    reviewer_sys = build_content_messages('reviewer', {}, policy)[0]['content']
+    assets = '\n'.join(
+        load_prompt_asset(name).text
+        for name in ('content/author.md', 'content/common.md', 'content/repair.md')
+    )
+
+    for text in (author_sys, reviewer_sys, assets):
+        assert '例题必须真正建模' not in text
+        assert '必须把这些对象与条件写进 content.math_models' not in text
+        assert 'math_model_ids' not in text
+
+    criteria_text = '\n'.join(expected for _, expected in BALANCED_CRITERIA)
+    for text in (reviewer_sys, criteria_text):
+        assert 'author_media' in text
+        assert 'media 阶段' in text
+        assert 'placement' in text
+        assert '不要报错或发警告' in text

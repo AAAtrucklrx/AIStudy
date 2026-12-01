@@ -75,17 +75,17 @@ def test_not_exact_text_stays_literal():
 
 def test_new_compact_review_journal_replays_without_an_additional_api_call(tmp_path):
     content, source = rich_source()
-    client = Client(['{"verdicts":', verdicts()])
+    client = Client(['{"blocking_issues":', {'blocking_issues': [], 'warnings': []}])
     with review_override(True):
         first = review_content(content, {}, source, (), None, client,
             correction_journal=tmp_path/'review.json', available_theorem_names=['前文定理'])
         replay = review_content(content, {}, source, (), None, client,
             correction_journal=tmp_path/'review.json', available_theorem_names=['前文定理'])
-    assert len(client.calls) == 2 and replay.decision == first.decision == 'accepted'
+    assert len(client.calls) == 2 and replay['status'] == first['status'] == 'pass'
     initial = json.loads(client.calls[0][0][1]['content'])
     correction = json.loads(client.calls[1][0][1]['content'])
     assert 'frozen_context' in initial
-    assert correction['original_response'] == '{"verdicts":'
+    assert correction['original_response'] == '{"blocking_issues":'
     assert 'frozen_context' not in correction
     assert '前文定理' not in json.dumps(correction, ensure_ascii=False)
     assert client.calls[1][1]['syntax_repair'] is True
@@ -93,11 +93,12 @@ def test_new_compact_review_journal_replays_without_an_additional_api_call(tmp_p
 
 @pytest.mark.parametrize('text', ['正文\r\n习题\r\n末行', '正文\n习题\n', '', '无换行'])
 def test_full_numbered_source_is_readable_and_exactly_reconstructs_line_endings(text):
+    from aiforstudy.blocks.content.exercise_regions import numbered_source_lines
     _, source = rich_source()
     source['source_text'] = text
     with review_override(True):
         payload = json.loads(build_content_messages('author', source, load_content_policy())[1]['content'])
-    lines = payload['source_lines']
+    lines = numbered_source_lines(text)
     assert [row['line'] for row in lines] == list(range(1, len(lines)+1))
     assert ''.join(row['text'] for row in lines).encode() == text.encode()
     assert expand(payload['frozen_context']['source_text'], payload) == text

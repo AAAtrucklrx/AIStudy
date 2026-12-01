@@ -305,8 +305,9 @@ def _spent_content_rounds(journal_dir):
 
 def _review_content_loop(ctx, authored, context, policy, client, *, journal_dir,
                          response_sink, author_response_hash, spent_rounds):
+    from ..blocks.content.prompt import build_content_messages
     from ..blocks.content.repair import repair_content
-    from ..blocks.content.review import review_content
+    from ..blocks.content.review import BALANCED_CRITERIA, review_content
     from .gateway_client import model_role_identity
 
     content, media = authored['content'], authored.get('media_requirements')
@@ -319,6 +320,7 @@ def _review_content_loop(ctx, authored, context, policy, client, *, journal_dir,
     existing = len(list(journal_dir.glob('repair-*.json')))
     max_rounds = max(existing, ctx.services.control.policy.content_repair_rounds_per_object - spent_rounds)
     judge = model_role_identity(ctx, 'text_judge')
+    review_prompt_identity = digest_of([BALANCED_CRITERIA, build_content_messages('reviewer', {}, policy)])
     result, failure = unreviewed(), {}
     for attempt in range(max_rounds + 1):
         ctx.services.cancel.checkpoint()
@@ -338,7 +340,7 @@ def _review_content_loop(ctx, authored, context, policy, client, *, journal_dir,
         else:
             candidate, candidate_media = content, media
 
-        identity = digest_of([VERSION, candidate, candidate_media, context, judge])[7:]
+        identity = digest_of([VERSION, candidate, candidate_media, context, judge, review_prompt_identity])[7:]
         try:
             report = review_content(candidate, {}, context, (), None, reviewer,
                 correction_journal=journal_dir / f'review-{attempt}-{identity}.json',
