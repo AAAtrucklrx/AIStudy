@@ -550,6 +550,27 @@ a.concept, a { color: var(--acc-ink); text-decoration: none; }
   background: #fff; overflow: hidden; position: relative;
 }
 .model-stage canvas { display: block; }
+.lab-stage-wrap { position: relative; width: 100%; user-select: none; }
+.lab-svg { display: block; width: 100%; height: auto; touch-action: none; }
+.lab-tick { font: 11px var(--mono, monospace); fill: #64748b; }
+.lab-handle { cursor: grab; transition: opacity .12s ease; }
+.lab-handle:hover { opacity: 0.42; }
+.lab-handle:active { cursor: grabbing; }
+.lab-overlay { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.lab-tag {
+  position: absolute; transform: translate(-50%, -50%);
+  padding: 1px 6px; border-radius: 6px;
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+  font-size: 13px; line-height: 1.2; white-space: nowrap;
+}
+.lab-readout { width: 100%; }
+.lab-status {
+  width: 100%; font-size: 13.5px; line-height: 1.55; padding: 8px 12px;
+  border-radius: 10px; border-left: 3px solid #2563eb; background: #eff6ff; color: #1e3a5f;
+}
+.lab-status.is-coplanar { border-color: #16a34a; background: #f0fdf4; color: #14532d; }
+.lab-status.is-independent { border-color: #d97706; background: #fffbeb; color: #78350f; }
 .harmonic-plot { display: block; width: 100%; height: auto; aspect-ratio: 1; touch-action: none; cursor: crosshair; }
 .harmonic-plot:focus-visible { outline: 3px solid #2563eb; outline-offset: -3px; }
 .harmonic-axis-label { font: 13px sans-serif; fill: #64748b; }

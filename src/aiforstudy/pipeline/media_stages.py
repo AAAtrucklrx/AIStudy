@@ -101,10 +101,14 @@ def _capabilities(ctx):
     manim_available=bool(caps and 'manim' in caps.render_backends())
     if manim_available and _browser_executable(Path(ctx.workspace.root)): kinds+=['drawing']
     if manim_available: kinds.append('animation')
-    from ..blocks.interaction.spec import interaction_capabilities
+    from ..blocks.interaction.spec import concept_context_from_catalog, interaction_capabilities
     from .interaction_runtime import interaction_runtime_inputs
-    content,_ = _load_content(ctx)
-    interaction=interaction_capabilities(content, **interaction_runtime_inputs(ctx))
+    content, approval = _load_content(ctx)
+    interaction = interaction_capabilities(
+        content,
+        context=concept_context_from_catalog(approval.get('reference_catalog')),
+        **interaction_runtime_inputs(ctx),
+    )
     return {'kinds':kinds,'backends':raw,'interaction':interaction['available'],
         'interaction_targets':interaction['targets'],'interaction_reader_protocol':interaction['reader_protocol'],
         'code_generation':'GeneratedMediaCodeV1','static_renderer':'api-manim-still-python-v1',

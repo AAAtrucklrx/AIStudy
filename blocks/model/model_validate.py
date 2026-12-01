@@ -38,6 +38,38 @@ TEMPLATES: dict[str, dict] = {
         "readouts": {"det(A)"},
         "steps": (2, 6),
     },
+    "plane-lab": {
+        "kind": "svg",
+        "needs_names": ["向量"],
+        "params": {
+            "vectors": {"type": "labeled_vectors_2d", "required": True, "max": 3},
+            "coefficients": {"type": "numbers", "max": 3},
+            "mode": {"type": "enum", "allow": {"parallelogram", "triangle", "scale", "combination"}},
+            "extent": {"type": "number", "min": 2, "max": 8},
+            "presets": {"type": "presets", "max": 5},
+            "show": {"type": "show",
+                     "allow": {"grid", "axes", "vectors", "sum", "parallelogram", "labels"}},
+        },
+        "controls": {"drag", "slider", "toggle"},
+        "readouts": set(),
+        "steps": (0, 0),
+    },
+    "space-lab": {
+        "kind": "canvas",
+        "needs_names": ["向量"],
+        "params": {
+            "vectors": {"type": "labeled_vectors_3d", "required": True, "max": 3},
+            "lift": {"type": "number", "min": -3, "max": 3},
+            "lift_range": {"type": "numbers", "max": 2},
+            "show_span_plane": {"type": "bool"},
+            "show_projection": {"type": "bool"},
+            "view": {"type": "numbers", "max": 2},
+            "presets": {"type": "presets", "max": 5},
+        },
+        "controls": {"slider", "toggle"},
+        "readouts": set(),
+        "steps": (0, 6),
+    },
     "vector-combination": {
         "kind": "canvas",
         # 需要本节正文或已引入的概念名明确包含向量；不按跨书固定编号推断。
@@ -94,6 +126,8 @@ ALIASES = {
     "gauss-steps": "elimination-steps", "gauss_steps": "elimination-steps",
     "向量积": "cross-product-3d", "cross_product": "cross-product-3d",
     "cross-product": "cross-product-3d", "外积": "cross-product-3d",
+    "plane_lab": "plane-lab", "2d-lab": "plane-lab", "平面实验室": "plane-lab",
+    "space_lab": "space-lab", "3d-lab": "space-lab", "空间实验室": "space-lab",
 }
 
 MAX_MODELS_PER_UNIT = 3
@@ -135,6 +169,63 @@ def _maybe_json(value):
             except ValueError:
                 return None
     return value
+
+
+def _normalize_labeled_vectors(value, dim, notes, where, max_count=3):
+    value = _maybe_json(value)
+    if not isinstance(value, list) or not value:
+        return None
+    colors = ("primary", "secondary", "accent")
+    out = []
+    for idx, item in enumerate(value[:max_count]):
+        if isinstance(item, list):
+            raw_coords = item
+            label = f"\\mathbf{{v}}_{idx + 1}"
+            color = colors[idx % len(colors)]
+            draggable = (dim == 2)
+        elif isinstance(item, dict):
+            raw_coords = item.get("coords") if item.get("coords") is not None else item.get("vector")
+            label = str(item.get("label") or f"\\mathbf{{v}}_{idx + 1}").strip()[:32]
+            color = str(item.get("color") or colors[idx % len(colors)]).strip()
+            if color not in ("primary", "secondary", "accent", "emphasized"):
+                color = colors[idx % len(colors)]
+            draggable = bool(item.get("draggable", dim == 2))
+        else:
+            return None
+        coords = _normalize_numbers(raw_coords, notes, f"{where}[{idx}]", limit=dim)
+        if coords is None or len(coords) != dim:
+            return None
+        entry = {"label": label, "coords": coords, "color": color}
+        if dim == 2:
+            entry["draggable"] = draggable
+        out.append(entry)
+    return out or None
+
+
+def _normalize_presets(value, notes, where, max_count=5):
+    value = _maybe_json(value)
+    if not isinstance(value, list):
+        return []
+    out = []
+    for idx, item in enumerate(value[:max_count]):
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("label") or "").strip()[:24]
+        if not label:
+            continue
+        row = {"label": label}
+        if item.get("mode") in ("parallelogram", "triangle", "scale", "combination"):
+            row["mode"] = item["mode"]
+        if item.get("coefficients") is not None:
+            coefs = _normalize_numbers(item["coefficients"], notes, f"{where}[{idx}].coefficients", limit=3)
+            if coefs is not None:
+                row["coefficients"] = coefs
+        if item.get("lift") is not None:
+            clamped, _ = _clamp(item["lift"], 3.0)
+            if clamped is not None:
+                row["lift"] = clamped
+        out.append(row)
+    return out
 
 
 def _normalize_matrix(value, notes, where, cols=(2, 2)):
@@ -420,6 +511,18 @@ def normalize_models(specs, body: str = "", available_ids=None,
                     dropped.append(f"{mid}: 参数 {pname} 不是三个数")
                     break
                 value = nums
+            elif ptype == "labeled_vectors_2d":
+                value = _normalize_labeled_vectors(value, 2, notes, f"{mid}.{pname}", rule.get("max", 3))
+                if value is None:
+                    dropped.append(f"{mid}: 参数 {pname} 须为 1~3 个二维向量对象")
+                    break
+            elif ptype == "labeled_vectors_3d":
+                value = _normalize_labeled_vectors(value, 3, notes, f"{mid}.{pname}", rule.get("max", 3))
+                if value is None or len(value) < 2:
+                    dropped.append(f"{mid}: 参数 {pname} 须为 2~3 个三维向量对象")
+                    break
+            elif ptype == "presets":
+                value = _normalize_presets(value, notes, f"{mid}.{pname}", rule.get("max", 5))
             params[pname] = value
         else:
             extra = sorted(set(params_in) - set(spec["params"]))
@@ -468,7 +571,9 @@ def normalize_models(specs, body: str = "", available_ids=None,
             seen_ids.add(mid)
             # ── R20 连续量：canvas 模型必须能拖一个连续量（静态图不该占位）──
             if kind == "canvas":
-                continuous = [k for k in ("lambda", "coefficients", "power")
+                if template == "space-lab" and "lift" not in params:
+                    params["lift"] = 0
+                continuous = [k for k in ("lambda", "coefficients", "power", "lift")
                               if isinstance(params.get(k), (int, float, list))]
                 if not continuous:
                     dropped.append(f"{mid}: canvas 模型没有任何可拖的连续量"

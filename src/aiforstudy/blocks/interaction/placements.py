@@ -37,8 +37,11 @@ def bind_assignment_placement(content, target_id, model, placement=None):
                 if key in ('target_pointer','owner_id','step_id','anchor_text','span','field_hash','position')}
     from ..content.content_contracts import AuthorPlacementV1
     from ..media.author_requirements import _placement
+    normalized_placement = deepcopy(placement)
+    if normalized_placement.get('step_id') is None:
+        normalized_placement['step_id'] = ''
     try:
-        authored = AuthorPlacementV1.model_validate(placement).as_dict()
+        authored = AuthorPlacementV1.model_validate(normalized_placement).as_dict()
     except (TypeError, ValueError) as exc:
         raise ContractError('交互落点结构无效: '+str(exc)) from exc
     resolved = resolve_structural_placement(content, _placement(content, authored))

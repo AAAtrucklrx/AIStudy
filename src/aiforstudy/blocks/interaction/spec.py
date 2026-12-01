@@ -308,16 +308,62 @@ def interaction_capabilities(content, *, transport_available, reader_available=T
             'targets':targets}
 
 
+_TEMPLATE_HINTS = {
+    'plane-lab': '【首选 2D 交互实验室】高清 SVG + 直接拖拽向量端点 + KaTeX 标注 + 模式切换（平行四边形/三角形首尾平移/数乘/线性组合）与公式实时联动',
+    'space-lab': '【首选 3D 空间实验室】Three.js 3D 旋转 + 半透明张成平面 + 拖动高度 lift 让第三向量从平面“翘出” + 2D 投影 KaTeX 标签与共面/线性无关实时判定',
+    'vector-combination': '【旧版 2D 兼容】仅在 plane-lab 不适用时使用',
+    'row-operation': '选择行交换/倍乘/倍加并拖动 λ，观察整行变换与行列式变化',
+    'elimination-steps': '分步交互演示线性方程组或增广矩阵的消元过程',
+    'cross-product-3d': '三维旋转观察向量积 a×b 的方向、右手法则与平行四边形面积',
+    'harmonic-contours': '拖动交点观察共轭调和函数 f(z)=z² 的两族等值线正交与原点例外',
+}
+
+
+def concept_context_from_catalog(reference_catalog):
+    """Build deterministic prerequisite concept context from the incremental concept catalog."""
+    names = {
+        entry['id']: entry['label']
+        for entry in (reference_catalog or {}).get('entries', [])
+        if isinstance(entry, dict) and entry.get('kind') == 'CONCEPT' and entry.get('id') and entry.get('label')
+    }
+    ordered_ids = sorted(names)
+    ordered_names = [names[cid] for cid in ordered_ids]
+    return {
+        'introduced_ids': ordered_ids,
+        'introduced_names': ordered_names,
+        'all_names': ordered_names,
+        'concept_names_by_id': {cid: names[cid] for cid in ordered_ids},
+    }
+
+
 def source_interaction_capabilities(source, *, transport_available, reader_available=True):
-    """Pre-author catalog keyed by frozen source obligations, never future goal IDs."""
+    """Pre-author catalog derived from unit source_text and prior reference_catalog."""
     from ...pipeline.stage_io import _legacy
     generator = _legacy('model_generate')
-    targets = {}
-    for obligation in source.get('source_obligations', []):
-        plan = generator.plan_models({'body_markdown':obligation['source_excerpt']}, diagrams=[], context={})
-        templates = plan['templates'] if transport_available and reader_available else []
-        targets[obligation['id']] = {'templates':templates, 'source_excerpt':obligation['source_excerpt']}
-    return {'schema_version':'InteractionCapabilitiesV1', 'scope':'source_obligation',
-            'available':any(row['templates'] for row in targets.values()),
-            'transport_available':bool(transport_available), 'reader_protocol':'ReaderMountV1' if reader_available else '',
-            'targets':targets}
+    source_text = str(source.get('source_text') or '')
+    context = concept_context_from_catalog(source.get('reference_catalog'))
+    plan = generator.plan_models({'body_markdown': source_text}, diagrams=[], context=context)
+    templates = plan['templates'] if transport_available and reader_available else []
+    unit_key = str(source.get('unit_id') or 'unit')
+    return {
+        'schema_version': 'InteractionCapabilitiesV1',
+        'scope': 'unit_source',
+        'available': bool(templates),
+        'transport_available': bool(transport_available),
+        'reader_protocol': 'ReaderMountV1' if reader_available else '',
+        'templates': templates,
+        'template_hints': {name: _TEMPLATE_HINTS[name] for name in templates if name in _TEMPLATE_HINTS},
+        'delegation_note': (
+            '交互实验室仅作为“动手探索”补充，严禁替代本节应有的 Manim 静态图或教学动画！'
+            '如需挂载交互，请为其单独新建一个探索目标 goal_id（handled_by="interaction"、request_ids=[]），'
+            '并在 content.teaching_evidence 中为该 goal_id 绑定对应正文 reader_pointer（如 /body_markdown）。'
+            '维度必须严格匹配：2D 选 plane-lab，3D 共面/空间选 space-lab。'
+            if templates else ''
+        ),
+        'targets': {
+            unit_key: {
+                'templates': templates,
+                'reason': plan['evidence']['decision'] if templates else '当前单元无匹配内置交互模板或传输/阅读器不可用',
+            }
+        },
+    }

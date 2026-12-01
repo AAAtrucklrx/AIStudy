@@ -35,9 +35,9 @@ def interaction_case(unit_id='U'):
     return content, requirements, result
 
 
-def bind(content, requirements, result):
+def bind(content, requirements, result, *, structural=False):
     assert importlib.util.find_spec('aiforstudy.blocks.interaction.placements'), 'strict interaction placement module required'
-    return importlib.import_module('aiforstudy.blocks.interaction.placements').bind_interaction_placements(content, requirements, result)
+    return importlib.import_module('aiforstudy.blocks.interaction.placements').bind_interaction_placements(content, requirements, result, structural=structural)
 
 
 @pytest.mark.parametrize('damage', ['missing_model', 'changed_model', 'missing_id', 'extra_model', 'dead_state'])
@@ -102,10 +102,11 @@ def test_assigned_generator_emits_model_id_bound_placement_and_v2_identity(tmp_p
         assignments=requirements['decisions'], client=Client(), unit_id='U',
         requirements_hash=digest_of(requirements))
     assert actual.get('schema_version') == 'InteractionResultV2'
-    assert actual['results'][0]['state'] == 'verified', actual
+    assert actual['results'][0]['state'] == 'unverified', actual
+    assert actual['results'][0]['structural_status'] == 'usable', actual
     assert actual['results'][0]['model_id'] == 'M-01'
     assert actual['results'][0]['placement']['field_hash'] == digest_of(content['explainables'][0]['markdown'])
-    assert bind(content, requirements, actual)[0]['source_id'] == 'U.M-01'
+    assert bind(content, requirements, actual, structural=True)[0]['source_id'] == 'U.M-01'
 
 
 def historical_reader_fixture(unit_id='U'):
@@ -122,9 +123,10 @@ def historical_reader_fixture(unit_id='U'):
     interaction=_legacy('model_generate').generate_assigned_models(content,
         assignments=requirements['decisions'],client=OfflineAssignmentClient(),unit_id=unit_id,
         requirements_hash=digest_of(requirements))
-    assert interaction['results'][0]['state']=='verified',interaction
+    assert interaction['results'][0]['state']=='unverified',interaction
+    assert interaction['results'][0]['structural_status']=='usable',interaction
     reader=project_reader(content,catalog()).as_dict()
-    mounts=bind(content,requirements,interaction)
+    mounts=bind(content,requirements,interaction,structural=True)
     view={**deepcopy(content),'reader_document':reader,'reader_media':[],
         'models':interaction['models'],'interaction_placements':mounts,
         'reader_layout':layout_from_reader_media(reader,[],interaction_mounts=mounts)}
@@ -184,3 +186,112 @@ def test_author_receives_capability_catalog_without_changing_frozen_source_ident
     assert not capability['available']
     assert generated['content']['source_context_hash']==SourceContext.model_validate(source).digest
     assert source==original
+
+
+def test_source_interaction_capabilities_exposes_vector_combination_without_source_obligations():
+    from aiforstudy.blocks.interaction.spec import source_interaction_capabilities
+
+    source = {
+        'unit_id': 'CH01-S03',
+        'source_text': '两个向量的加法满足平行四边形法则，向量线性组合 c_1 v_1 + c_2 v_2 可以张成平面。',
+        'source_obligations': [],
+        'reference_catalog': {'entries': []},
+    }
+    cap = source_interaction_capabilities(source, transport_available=True)
+    assert cap['available'] is True
+    assert 'vector-combination' in cap['templates']
+    assert 'vector-combination' in cap['template_hints']
+    assert 'CH01-S03' in cap['targets']
+
+    prior_only = {
+        'unit_id': 'CH01-S04',
+        'source_text': '本节讨论数乘与平行四边形几何意义。',
+        'source_obligations': [],
+        'reference_catalog': {'entries': [
+            {'id': 'C-VEC', 'kind': 'CONCEPT', 'label': '平面向量', 'unit_id': 'CH01-S03', 'markdown': '既有大小又有方向的量。'}
+        ]},
+    }
+    cap_prior = source_interaction_capabilities(prior_only, transport_available=True)
+    assert cap_prior['available'] is True
+    assert 'vector-combination' in cap_prior['templates']
+
+    disabled = source_interaction_capabilities(source, transport_available=False)
+    assert disabled['available'] is False
+    assert disabled['templates'] == []
+
+
+def test_interaction_placement_accepts_null_step_id():
+    content, requirements, result = interaction_case()
+    result['results'][0]['placement']['step_id'] = None
+    mounts = bind(content, requirements, result)
+    assert len(mounts) == 1
+    assert mounts[0]['source_id'] == 'U.M-01'
+
+
+def test_plane_lab_and_space_lab_capabilities_validation_and_state_verification():
+    from aiforstudy.blocks.interaction.spec import source_interaction_capabilities
+    from aiforstudy.blocks.media.interaction_adapter import verify_template_response
+    from aiforstudy.pipeline.stage_io import _legacy
+
+    mv = _legacy('model_generate')
+
+    cap_2d = source_interaction_capabilities({
+        'unit_id': 'CH01-S03',
+        'source_text': '向量的加法满足平行四边形法则与三角形法则，并定义数乘。',
+        'source_obligations': [],
+        'reference_catalog': {'entries': []},
+    }, transport_available=True)
+    assert cap_2d['available'] is True and 'plane-lab' in cap_2d['templates']
+
+    cap_3d = source_interaction_capabilities({
+        'unit_id': 'CH01-S04',
+        'source_text': '三个向量共面的充要条件是它们线性相关。',
+        'source_obligations': [],
+        'reference_catalog': {'entries': []},
+    }, transport_available=True)
+    assert cap_3d['available'] is True and 'space-lab' in cap_3d['templates']
+
+    plane_spec = {
+        'id': 'M-01', 'template': 'plane-lab', 'kind': 'svg', 'title': '平行四边形与三角形法则',
+        'binds_to': 'G-2D', 'why_here': '拖动向量端点和系数，直接看平行四边形与三角形平移。',
+        'anchor_hint': '向量加法满足',
+        'params': {
+            'vectors': [
+                {'label': '\\mathbf{a}', 'coords': [2, 1], 'color': 'primary', 'draggable': True},
+                {'label': '\\mathbf{b}', 'coords': [-1, 2], 'color': 'secondary', 'draggable': True},
+            ],
+            'coefficients': [1, 1], 'mode': 'parallelogram', 'extent': 5,
+            'presets': [{'label': '三角形平移', 'mode': 'triangle', 'coefficients': [1, 1]}],
+            'show': ['grid', 'axes', 'vectors', 'sum', 'parallelogram', 'labels'],
+        },
+        'caption': '拖动端点看向量和', 'fallback_text': '向量加法满足平行四边形法则。',
+    }
+    models, notes, dropped = mv.normalize_models(
+        [plane_spec], body='向量加法满足平行四边形法则。', available_ids={'G-2D'},
+        allowed_templates=['plane-lab'],
+    )
+    assert not dropped and len(models) == 1
+    assert verify_template_response(models[0])['ok'] is True
+
+    space_spec = {
+        'id': 'M-02', 'template': 'space-lab', 'kind': 'canvas', 'title': '三向量共面探索',
+        'binds_to': 'G-3D', 'why_here': '拖动离面高度 h 看第三向量从张成平面翘出。',
+        'view_hint': '旋转视角从侧面观察垂线高度。', 'anchor_hint': '三个向量共面',
+        'params': {
+            'vectors': [
+                {'label': '\\mathbf{a}', 'coords': [2, 0, 0], 'color': 'primary'},
+                {'label': '\\mathbf{b}', 'coords': [0, 2, 0], 'color': 'secondary'},
+                {'label': '\\mathbf{c}', 'coords': [1, 1, 0], 'color': 'accent'},
+            ],
+            'lift': 0, 'lift_range': [-2, 2], 'show_span_plane': True, 'show_projection': True,
+            'presets': [{'label': '共面', 'lift': 0}, {'label': '翘出平面', 'lift': 1.5}],
+        },
+        'caption': '拖动 h 观察共面与不共面', 'fallback_text': '三向量共面当且仅当混合积为零。',
+    }
+    models3, notes3, dropped3 = mv.normalize_models(
+        [space_spec], body='三个向量共面的充要条件。', available_ids={'G-3D'},
+        allowed_templates=['space-lab'],
+    )
+    assert not dropped3 and len(models3) == 1
+    check3 = verify_template_response(models3[0])
+    assert check3['ok'] is True and check3['control'] == 'lift'

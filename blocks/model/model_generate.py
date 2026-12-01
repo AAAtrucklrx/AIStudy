@@ -118,9 +118,16 @@ def plan_models(lesson: dict, *, diagrams: list[dict], context: dict | None = No
     current = body + "\n" + local_names
     templates, bindings = [], {}
     prerequisites = "、".join(context.get("introduced_names") or []) + "\n" + current
-    if "矩阵" in prerequisites and any(word in current for word in ("行变换", "行操作", "交换两行", "倍加")):
+    if "矩阵" in prerequisites and any(word in current for word in ("行变换", "行操作", "交换两行", "倍加", "初等行变换")):
         templates.append("row-operation")
-    if "向量" in prerequisites and any(word in current for word in ("线性组合", "向量组合", "平行四边形")):
+    if "向量" in prerequisites and any(word in current for word in (
+        "共面", "不共面", "空间向量", "向量积", "叉积", "叉乘", "混合积", "三向量"
+    )):
+        templates.append("space-lab")
+    if "向量" in prerequisites and any(word in current for word in (
+        "线性组合", "向量组合", "平行四边形", "向量加法", "向量减法", "数乘", "数量乘法", "三角形法则"
+    )):
+        templates.append("plane-lab")
         templates.append("vector-combination")
     if any(word in current for word in ("消元", "方程组")):
         templates.append("elimination-steps")
@@ -357,7 +364,7 @@ def generate_assigned_models(content, *, assignments, client, unit_id, requireme
         payload['results'] = [{'target_id':row['target_id'], 'state':'failed', 'checks':{'ok':False},
             'reason':'委派目标无当前可用模板/传输/读者落点：'+row['target_id']} for row in assignments]
         return payload
-    messages = [{'role':'system', 'content':SYSTEM+"\n这是原作者需求委派。逐个返回 assignments 的 models，每项额外含 target_id 和 placement。placement 使用 target_pointer、owner_id、step_id、精确 anchor_text、position=before/after，重复句用从1开始的 occurrence；不得填写 field_hash/span。只使用 target_capabilities 中该目标允许的模板及 reader_evidence 字段；binds_to 必须等于 target_id。模型ID在单元内唯一。不得返回空成功或撤销 required。"},
+    messages = [{'role':'system', 'content':SYSTEM+"\n这是原作者需求委派。严格按 assignments 列表一对一返回 models：每个 assignments 中的 target_id 必须恰好返回 1 个模型，严禁为同一个 target_id 返回多个模型，也严禁返回 assignments 以外的 target_id（即使正文还有其他可交互处也不要擅自新增）。每项额外含 target_id 和 placement。placement 使用 target_pointer、owner_id、step_id（正文无步骤时填空字符串 \"\"，不要填 null）、精确 anchor_text、position=before/after，重复句用从1开始的 occurrence；不得填写 field_hash/span。只使用 target_capabilities 中该目标允许的模板及 reader_evidence 字段；binds_to 必须等于 target_id。模型ID在单元内唯一。不得返回空成功或撤销 required。"},
         {'role':'user', 'content':json.dumps({'approved_content':content, 'assignments':assignments,
             'target_capabilities':capabilities['targets'], 'reader_evidence':{target:targets[target]['reader_evidence'] for target in sorted(ids)},
             'repair_tickets':repair_context or [], 'content_hash':content_hash(content),

@@ -30,6 +30,21 @@
   var TARGET_FILL = 0.86;         /* 目标占比（取值与 CAMERA_K 配套） */
 
   var mathboxPromise = null;
+  var threePromise = null;
+
+  function ensureThree() {
+    if (global.THREE && global.THREE.OrbitControls) return Promise.resolve();
+    if (threePromise) return threePromise;
+    var base = global.__MATHBOX_BASE__ || "assets/mathbox/";
+    threePromise = (global.THREE ? Promise.resolve() : loadScript(base + "three.min.js"))
+      .then(function () {
+        return global.THREE && global.THREE.OrbitControls ? Promise.resolve() : loadScript(base + "OrbitControls.js");
+      })
+      .then(function () {
+        if (!global.THREE) throw new Error("Three.js 没就绪");
+      });
+    return threePromise;
+  }
 
   function loadScript(src) {
     return new Promise(function (resolve, reject) {
@@ -899,8 +914,503 @@
     paint();
   }
 
+  /* ── 通用 2D 实验室（SVG + 直接拖拽端点 + KaTeX 浮层标签）───────────── */
+  function renderPlaneLab(stage, ui, spec) {
+    var NS = "http://www.w3.org/2000/svg";
+    var params = spec.params || {};
+    var PALETTE = {
+      primary: COLORS.primary, secondary: COLORS.secondary,
+      accent: "#7c3aed", emphasized: COLORS.emphasized
+    };
+    var defaultColors = ["primary", "secondary", "accent"];
+    var initVecs = (Array.isArray(params.vectors) && params.vectors.length ? params.vectors : [
+      { label: "\\mathbf{a}", coords: [2, 1], color: "primary", draggable: true },
+      { label: "\\mathbf{b}", coords: [-1, 2], color: "secondary", draggable: true }
+    ]).slice(0, 3).map(function (item, idx) {
+      if (Array.isArray(item)) {
+        return { label: "\\mathbf{v}_" + (idx + 1), coords: [num(item[0], 1), num(item[1], 0)], color: defaultColors[idx % 3], draggable: true };
+      }
+      var c = Array.isArray(item.coords) ? item.coords : [1, 0];
+      return {
+        label: String(item.label || ("\\mathbf{v}_" + (idx + 1))),
+        coords: [num(c[0], 1), num(c[1], 0)],
+        color: PALETTE[item.color] ? item.color : defaultColors[idx % 3],
+        draggable: item.draggable !== false
+      };
+    });
+    var vecs = initVecs.map(function (v) { return { label: v.label, coords: [v.coords[0], v.coords[1]], color: v.color, draggable: v.draggable }; });
+    var initCoefs = (Array.isArray(params.coefficients) ? params.coefficients : vecs.map(function () { return 1; })).slice(0, vecs.length);
+    while (initCoefs.length < vecs.length) initCoefs.push(1);
+    var coefs = initCoefs.map(function (c) { return clampNum(c, -3, 3, 1); });
+    var mode = params.mode || (vecs.length >= 2 ? "parallelogram" : "scale");
+    var extent = clampNum(params.extent, 2, 8, 5);
+    var show = Array.isArray(params.show) && params.show.length ? params.show : ["grid", "axes", "vectors", "sum", "parallelogram", "labels"];
+    var presets = Array.isArray(params.presets) ? params.presets : [];
+
+    var W = 520, H = 360, PAD = 28;
+    var scalePx = Math.min((W - 2 * PAD) / (2 * extent), (H - 2 * PAD) / (2 * extent));
+    var cx = W / 2, cy = H / 2;
+    function toSvg(x, y) { return [cx + x * scalePx, cy - y * scalePx]; }
+    function toMath(sx, sy) {
+      return [
+        Math.round(clampNum((sx - cx) / scalePx, -extent, extent, 0) * 10) / 10,
+        Math.round(clampNum((cy - sy) / scalePx, -extent, extent, 0) * 10) / 10
+      ];
+    }
+    function el(tag, attrs, parent) {
+      var node = document.createElementNS(NS, tag);
+      Object.keys(attrs || {}).forEach(function (k) { node.setAttribute(k, String(attrs[k])); });
+      if (parent) parent.appendChild(node);
+      return node;
+    }
+
+    var wrap = document.createElement("div");
+    wrap.className = "lab-stage-wrap";
+    var svg = el("svg", { viewBox: "0 0 " + W + " " + H, class: "lab-svg", role: "img", "aria-label": spec.title || "二维交互实验室" });
+    var defs = el("defs", {}, svg);
+    Object.keys(PALETTE).forEach(function (key) {
+      var m = el("marker", { id: "lab-arr-" + key + "-" + esc(spec.id), viewBox: "0 0 10 10", refX: "8.2", refY: "5", markerWidth: "6.5", markerHeight: "6.5", orient: "auto-start-reverse" }, defs);
+      el("path", { d: "M 0 1.2 L 9 5 L 0 8.8 z", fill: PALETTE[key] }, m);
+    });
+    var gridLayer = el("g", {}, svg);
+    var shapeLayer = el("g", {}, svg);
+    var vecLayer = el("g", {}, svg);
+    var handleLayer = el("g", {}, svg);
+    var overlay = document.createElement("div");
+    overlay.className = "lab-overlay";
+    wrap.appendChild(svg);
+    wrap.appendChild(overlay);
+    stage.appendChild(wrap);
+
+    // Static grid & axes
+    if (show.indexOf("grid") >= 0) {
+      for (var i = -Math.ceil(extent); i <= Math.ceil(extent); i++) {
+        var gx = toSvg(i, 0)[0], gy = toSvg(0, i)[1];
+        if (gx >= PAD && gx <= W - PAD) el("line", { x1: gx, y1: PAD, x2: gx, y2: H - PAD, stroke: i === 0 ? "#cbd5e1" : "#eef2f7", "stroke-width": i === 0 ? "1.4" : "1" }, gridLayer);
+        if (gy >= PAD && gy <= H - PAD) el("line", { x1: PAD, y1: gy, x2: W - PAD, y2: gy, stroke: i === 0 ? "#cbd5e1" : "#eef2f7", "stroke-width": i === 0 ? "1.4" : "1" }, gridLayer);
+      }
+    }
+    if (show.indexOf("axes") >= 0) {
+      el("line", { x1: PAD, y1: cy, x2: W - PAD, y2: cy, stroke: "#64748b", "stroke-width": "1.6" }, gridLayer);
+      el("line", { x1: cx, y1: H - PAD, x2: cx, y2: PAD, stroke: "#64748b", "stroke-width": "1.6" }, gridLayer);
+      el("circle", { cx: cx, cy: cy, r: "3.2", fill: "#475569" }, gridLayer);
+      for (var t = -Math.floor(extent); t <= Math.floor(extent); t++) {
+        if (t === 0) continue;
+        var tx = toSvg(t, 0)[0], ty = toSvg(0, t)[1];
+        if (tx > PAD + 10 && tx < W - PAD - 10) {
+          var lblX = el("text", { x: tx, y: cy + 14, "text-anchor": "middle", class: "lab-tick" }, gridLayer);
+          lblX.textContent = String(t);
+        }
+        if (ty > PAD + 10 && ty < H - PAD - 10) {
+          var lblY = el("text", { x: cx - 10, y: ty + 4, "text-anchor": "end", class: "lab-tick" }, gridLayer);
+          lblY.textContent = String(t);
+        }
+      }
+    }
+
+    function placeLabel(tex, x, y, colorKey) {
+      if (show.indexOf("labels") < 0) return;
+      var p = toSvg(x, y);
+      var tag = document.createElement("div");
+      tag.className = "lab-tag";
+      tag.style.left = (p[0] / W * 100).toFixed(2) + "%";
+      tag.style.top = (p[1] / H * 100).toFixed(2) + "%";
+      tag.style.color = PALETTE[colorKey] || COLORS.ink;
+      tag.innerHTML = texInline(tex);
+      overlay.appendChild(tag);
+    }
+
+    function drawArrow(x0, y0, x1, y1, colorKey, opts) {
+      opts = opts || {};
+      var p0 = toSvg(x0, y0), p1 = toSvg(x1, y1);
+      var len = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+      if (len < 2) {
+        el("circle", { cx: p0[0], cy: p0[1], r: "5.5", fill: PALETTE[colorKey] || COLORS.primary, stroke: "#fff", "stroke-width": "2" }, vecLayer);
+        return;
+      }
+      var attrs = {
+        x1: p0[0], y1: p0[1], x2: p1[0], y2: p1[1],
+        stroke: PALETTE[colorKey] || COLORS.primary,
+        "stroke-width": String(opts.width || 3),
+        "stroke-linecap": "round",
+        "marker-end": "url(#lab-arr-" + colorKey + "-" + esc(spec.id) + ")"
+      };
+      if (opts.dashed) attrs["stroke-dasharray"] = "6 4";
+      if (opts.opacity != null) attrs.opacity = String(opts.opacity);
+      el("line", attrs, vecLayer);
+    }
+
+    var readout = document.createElement("div");
+    readout.className = "mdl-readout lab-readout";
+    var statusEl = document.createElement("div");
+    statusEl.className = "lab-status";
+    var sliders = [];
+    var modeBtns = {};
+    var activeDrag = -1;
+
+    function fmt(n) { return (Math.abs(n) < 1e-9 ? 0 : n).toFixed(2).replace(/\.00$/, ""); }
+    function scaled(i) { return [coefs[i] * vecs[i].coords[0], coefs[i] * vecs[i].coords[1]]; }
+
+    function paint() {
+      shapeLayer.innerHTML = "";
+      vecLayer.innerHTML = "";
+      handleLayer.innerHTML = "";
+      overlay.innerHTML = "";
+      var sVecs = vecs.map(function (_, i) { return scaled(i); });
+      var sumX = 0, sumY = 0;
+      sVecs.forEach(function (sv) { sumX += sv[0]; sumY += sv[1]; });
+      if (mode === "scale") {
+        sumX = sVecs[0][0]; sumY = sVecs[0][1];
+      }
+
+      // Draw parallelogram or triangle construction
+      if (vecs.length >= 2 && mode === "parallelogram" && show.indexOf("parallelogram") >= 0) {
+        var p0 = toSvg(0, 0), pa = toSvg(sVecs[0][0], sVecs[0][1]), pb = toSvg(sVecs[1][0], sVecs[1][1]), ps = toSvg(sVecs[0][0] + sVecs[1][0], sVecs[0][1] + sVecs[1][1]);
+        el("polygon", { points: [p0, pa, ps, pb].map(function (p) { return p.join(","); }).join(" "), fill: COLORS.emphasized, opacity: "0.14" }, shapeLayer);
+        el("line", { x1: pa[0], y1: pa[1], x2: ps[0], y2: ps[1], stroke: PALETTE[vecs[1].color], "stroke-width": "1.6", "stroke-dasharray": "5 4", opacity: "0.7" }, shapeLayer);
+        el("line", { x1: pb[0], y1: pb[1], x2: ps[0], y2: ps[1], stroke: PALETTE[vecs[0].color], "stroke-width": "1.6", "stroke-dasharray": "5 4", opacity: "0.7" }, shapeLayer);
+      } else if (vecs.length >= 2 && mode === "triangle") {
+        drawArrow(0, 0, sVecs[1][0], sVecs[1][1], vecs[1].color, { width: 2, dashed: true, opacity: 0.4 });
+        drawArrow(sVecs[0][0], sVecs[0][1], sVecs[0][0] + sVecs[1][0], sVecs[0][1] + sVecs[1][1], vecs[1].color, { width: 3.2 });
+        placeLabel((coefs[1] === 1 ? "" : fmt(coefs[1])) + vecs[1].label, sVecs[0][0] + sVecs[1][0] * 0.55 + 0.25, sVecs[0][1] + sVecs[1][1] * 0.55 + 0.2, vecs[1].color);
+      }
+
+      // Draw base vectors & scaled vectors
+      var count = mode === "scale" ? 1 : vecs.length;
+      for (var i = 0; i < count; i++) {
+        var v = vecs[i], sv = sVecs[i];
+        if (Math.abs(coefs[i] - 1) > 1e-6) {
+          drawArrow(0, 0, v.coords[0], v.coords[1], v.color, { width: 2, dashed: true, opacity: 0.38 });
+        }
+        if (!(mode === "triangle" && i === 1)) {
+          drawArrow(0, 0, sv[0], sv[1], v.color, { width: 3.2 });
+          var coefPrefix = Math.abs(coefs[i] - 1) < 1e-6 ? "" : (Math.abs(coefs[i] + 1) < 1e-6 ? "-" : fmt(coefs[i]));
+          placeLabel(coefPrefix + v.label, sv[0] * 0.55 + (i === 0 ? 0.25 : -0.35), sv[1] * 0.55 + 0.25, v.color);
+        }
+        if (v.draggable) {
+          var tip = toSvg(v.coords[0], v.coords[1]);
+          var h = el("circle", { cx: tip[0], cy: tip[1], r: "9", fill: PALETTE[v.color], opacity: "0.22", class: "lab-handle", "data-idx": String(i) }, handleLayer);
+          el("circle", { cx: tip[0], cy: tip[1], r: "4.5", fill: "#fff", stroke: PALETTE[v.color], "stroke-width": "2.4", "pointer-events": "none" }, handleLayer);
+          (function (idx) {
+            h.addEventListener("pointerdown", function (ev) {
+              activeDrag = idx;
+              if (svg.setPointerCapture) svg.setPointerCapture(ev.pointerId);
+              ev.preventDefault();
+            });
+          })(i);
+        }
+      }
+
+      // Draw sum vector
+      if (show.indexOf("sum") >= 0 && mode !== "scale") {
+        drawArrow(0, 0, sumX, sumY, "emphasized", { width: 3.8 });
+        var sumLabel = vecs.length === 2 && coefs[0] === 1 && coefs[1] === 1
+          ? vecs[0].label + "+" + vecs[1].label : "\\mathbf{s}";
+        placeLabel(sumLabel, sumX * 0.6 + 0.3, sumY * 0.6 - 0.25, "emphasized");
+      }
+
+      // Update readout & geometric status
+      if (mode === "scale") {
+        var normA = Math.hypot(vecs[0].coords[0], vecs[0].coords[1]);
+        var normS = Math.hypot(sumX, sumY);
+        readout.innerHTML = texInline(fmt(coefs[0]) + "\\," + vecs[0].label + " = (" + fmt(sumX) + ",\\," + fmt(sumY) + "),\\quad |\\lambda " + vecs[0].label + "| = " + normS.toFixed(2) + " = |" + fmt(coefs[0]) + "|\\cdot " + normA.toFixed(2));
+        statusEl.textContent = Math.abs(coefs[0]) < 1e-6 ? "λ = 0：缩成零向量（长度为 0，无确定方向）" :
+          coefs[0] < 0 ? "λ < 0：方向与原向量相反，长度按 |λ| 伸缩（非负）" : "λ > 0：方向与原向量相同，长度按 |λ| 伸缩";
+      } else {
+        var terms = [];
+        for (var j = 0; j < count; j++) {
+          terms.push((j > 0 && coefs[j] >= 0 ? "+" : "") + fmt(coefs[j]) + "\\," + vecs[j].label);
+        }
+        var normSum = Math.hypot(sumX, sumY);
+        readout.innerHTML = texInline(terms.join("") + " = (" + fmt(sumX) + ",\\," + fmt(sumY) + "),\\quad |\\text{和}| = " + normSum.toFixed(2));
+        if (vecs.length >= 2) {
+          var det = vecs[0].coords[0] * vecs[1].coords[1] - vecs[0].coords[1] * vecs[1].coords[0];
+          statusEl.textContent = Math.abs(det) < 0.08
+            ? "提示：前两向量几乎共线（叉积≈0），平行四边形退化为线段，无法张成整个平面。"
+            : (mode === "triangle" ? "三角形法则：把第二向量平移到第一向量终点，首尾相连得到同一个和向量。"
+               : "直接拖动圆环端点可改变向量，拖动滑块可观察伸缩与线性组合。");
+        }
+      }
+      Object.keys(modeBtns).forEach(function (k) {
+        modeBtns[k].className = "mdl-btn" + (k === mode ? " primary" : "");
+      });
+    }
+
+    svg.addEventListener("pointermove", function (ev) {
+      if (activeDrag < 0) return;
+      var rect = svg.getBoundingClientRect();
+      var sx = (ev.clientX - rect.left) / rect.width * W;
+      var sy = (ev.clientY - rect.top) / rect.height * H;
+      vecs[activeDrag].coords = toMath(sx, sy);
+      paint();
+    });
+    ["pointerup", "pointercancel"].forEach(function (evName) {
+      svg.addEventListener(evName, function () { activeDrag = -1; });
+    });
+
+    // Build controls
+    ui.appendChild(readout);
+    ui.appendChild(statusEl);
+    var modeBar = document.createElement("div");
+    modeBar.className = "mdl-steps";
+    [["parallelogram", "平行四边形"], ["triangle", "三角形平移"], ["scale", "数乘伸缩"]].forEach(function (pair) {
+      if (vecs.length < 2 && pair[0] !== "scale") return;
+      var b = document.createElement("button");
+      b.type = "button"; b.className = "mdl-btn"; b.textContent = pair[1];
+      b.addEventListener("click", function () { mode = pair[0]; paint(); });
+      modeBtns[pair[0]] = b;
+      modeBar.appendChild(b);
+    });
+    presets.forEach(function (pr) {
+      var b = document.createElement("button");
+      b.type = "button"; b.className = "mdl-btn"; b.textContent = pr.label;
+      b.addEventListener("click", function () {
+        if (pr.mode) mode = pr.mode;
+        if (Array.isArray(pr.coefficients)) {
+          pr.coefficients.forEach(function (c, i) {
+            if (i < coefs.length) { coefs[i] = clampNum(c, -3, 3, 1); if (sliders[i]) sliders[i].set(coefs[i]); }
+          });
+        }
+        paint();
+      });
+      modeBar.appendChild(b);
+    });
+    var resetBtn = document.createElement("button");
+    resetBtn.type = "button"; resetBtn.className = "mdl-btn"; resetBtn.textContent = "重置";
+    resetBtn.addEventListener("click", function () {
+      vecs = initVecs.map(function (v) { return { label: v.label, coords: [v.coords[0], v.coords[1]], color: v.color, draggable: v.draggable }; });
+      coefs = initCoefs.map(function (c) { return clampNum(c, -3, 3, 1); });
+      coefs.forEach(function (c, i) { if (sliders[i]) sliders[i].set(c); });
+      mode = params.mode || (vecs.length >= 2 ? "parallelogram" : "scale");
+      paint();
+    });
+    modeBar.appendChild(resetBtn);
+    ui.appendChild(modeBar);
+
+    vecs.forEach(function (v, i) {
+      var sl = sliderRow("系数 " + (i === 0 ? "λ" : i === 1 ? "μ" : "c₃"), coefs[i], [-3, 3], 0.1, function (val) {
+        coefs[i] = val; paint();
+      });
+      sliders.push(sl);
+      ui.appendChild(sl.el);
+    });
+
+    paint();
+  }
+
+  /* ── 通用 3D 空间实验室（Three.js + 张成平面 + 2D 投影 KaTeX 标签）─────── */
+  function renderSpaceLab(stage, ui, spec) {
+    var params = spec.params || {};
+    var PALETTE = { primary: 0x2563eb, secondary: 0xf59e0b, accent: 0x7c3aed, emphasized: 0x16a34a };
+    var CSS_COLORS = { primary: COLORS.primary, secondary: COLORS.secondary, accent: "#7c3aed", emphasized: COLORS.emphasized };
+    var defaultColors = ["primary", "secondary", "accent"];
+    var vecs = (Array.isArray(params.vectors) && params.vectors.length >= 2 ? params.vectors : [
+      { label: "\\mathbf{a}", coords: [2, 0, 0], color: "primary" },
+      { label: "\\mathbf{b}", coords: [0, 2, 0], color: "secondary" },
+      { label: "\\mathbf{c}", coords: [1, 1, 0], color: "accent" }
+    ]).slice(0, 3).map(function (item, idx) {
+      if (Array.isArray(item)) {
+        return { label: "\\mathbf{v}_" + (idx + 1), coords: [num(item[0], 1), num(item[1], 0), num(item[2], 0)], color: defaultColors[idx % 3] };
+      }
+      var c = Array.isArray(item.coords) ? item.coords : [1, 0, 0];
+      return {
+        label: String(item.label || ("\\mathbf{v}_" + (idx + 1))),
+        coords: [num(c[0], 1), num(c[1], 0), num(c[2], 0)],
+        color: PALETTE[item.color] ? item.color : defaultColors[idx % 3]
+      };
+    });
+    if (vecs.length < 3) vecs.push({ label: "\\mathbf{c}", coords: [1, 1, 0], color: "accent" });
+    var a = vecs[0].coords, b = vecs[1].coords, cBase = vecs[2].coords;
+    var crossAB = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    var crossNorm = Math.hypot(crossAB[0], crossAB[1], crossAB[2]);
+    var normal = crossNorm > 1e-6 ? [crossAB[0] / crossNorm, crossAB[1] / crossNorm, crossAB[2] / crossNorm] : [0, 0, 1];
+    var lift = clampNum(params.lift, -3, 3, 0);
+    var liftRange = Array.isArray(params.lift_range) && params.lift_range.length === 2
+      ? [clampNum(params.lift_range[0], -3, 0, -2), clampNum(params.lift_range[1], 0, 3, 2)] : [-2, 2];
+    var showPlane = params.show_span_plane !== false;
+    var showProj = params.show_projection !== false;
+    var presets = Array.isArray(params.presets) && params.presets.length ? params.presets : [
+      { label: "共面 (h=0)", lift: 0 }, { label: "翘出平面 (h=1.5)", lift: 1.5 }
+    ];
+
+    function liftedC(h) { return [cBase[0] + h * normal[0], cBase[1] + h * normal[1], cBase[2] + h * normal[2]]; }
+    function tripleProduct(v) { return crossAB[0] * v[0] + crossAB[1] * v[1] + crossAB[2] * v[2]; }
+    function fmt(n) { return (Math.abs(n) < 1e-9 ? 0 : n).toFixed(2); }
+
+    var readout = document.createElement("div");
+    readout.className = "mdl-readout lab-readout";
+    var statusEl = document.createElement("div");
+    statusEl.className = "lab-status";
+
+    function updateReadout() {
+      var cNow = liftedC(lift);
+      var det = tripleProduct(cNow);
+      var coplanar = Math.abs(det) < 0.02;
+      readout.innerHTML = texInline(vecs[2].label + " = (" + fmt(cNow[0]) + ",\\," + fmt(cNow[1]) + ",\\," + fmt(cNow[2]) + "),\\quad (" + vecs[0].label + "\\times " + vecs[1].label + ")\\cdot " + vecs[2].label + " = " + fmt(det));
+      statusEl.className = "lab-status " + (coplanar ? "is-coplanar" : "is-independent");
+      statusEl.textContent = coplanar
+        ? "共面（线性相关）：第三向量落在前两向量张成的平面内，可由它们线性表出。"
+        : "不共面（线性无关）：第三向量已翘出张成平面（法向高度 h = " + fmt(lift) + "），无法仅由前两向量拼出。";
+    }
+
+    var wrap = document.createElement("div");
+    wrap.className = "lab-stage-wrap lab-space-wrap";
+    var overlay = document.createElement("div");
+    overlay.className = "lab-overlay";
+    wrap.appendChild(overlay);
+    stage.appendChild(wrap);
+
+    return ensureThree().then(function () {
+      var THREE = global.THREE;
+      var W = Math.max(320, Math.round(stage.clientWidth || 520));
+      var H = Math.round(W * 0.66);
+      var renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+      renderer.setPixelRatio(Math.min(global.devicePixelRatio || 1, 2));
+      renderer.setSize(W, H);
+      renderer.setClearColor(0xffffff, 1);
+      wrap.insertBefore(renderer.domElement, overlay);
+
+      var scene = new THREE.Scene();
+      var camera = new THREE.PerspectiveCamera(42, W / H, 0.1, 100);
+      function setView(azDeg, elDeg) {
+        var r = 7.4, az = azDeg * Math.PI / 180, el = elDeg * Math.PI / 180;
+        camera.position.set(r * Math.cos(el) * Math.sin(az), r * Math.sin(el), r * Math.cos(el) * Math.cos(az));
+        camera.lookAt(0, 0, 0);
+      }
+      var initView = Array.isArray(params.view) && params.view.length === 2 ? params.view : [38, 26];
+      setView(num(initView[0], 38), num(initView[1], 26));
+      var controls = THREE.OrbitControls ? new THREE.OrbitControls(camera, renderer.domElement) : null;
+      if (controls) { controls.enableDamping = true; controls.dampingFactor = 0.08; }
+
+      // Map math (x, y, z) with z-up to Three.js (x, z, -y) so z points upward naturally!
+      function m2t(v) { return new THREE.Vector3(v[0], v[2], -v[1]); }
+
+      // Axes & subtle ground grid
+      var grid = new THREE.GridHelper(6, 6, 0xcbd5e1, 0xe2e8f0);
+      scene.add(grid);
+      [[[3.2, 0, 0], 0x94a3b8], [[0, 3.2, 0], 0x94a3b8], [[0, 0, 3.2], 0x94a3b8]].forEach(function (ax) {
+        var dir = m2t(ax[0]).normalize();
+        scene.add(new THREE.ArrowHelper(dir, new THREE.Vector3(0, 0, 0), 3.2, ax[1], 0.22, 0.12));
+      });
+
+      // Translucent span plane of a and b
+      if (showPlane && crossNorm > 1e-6) {
+        var uDir = m2t(a).normalize();
+        var nDir = m2t(normal).normalize();
+        var vDir = new THREE.Vector3().crossVectors(nDir, uDir).normalize();
+        var planeGeo = new THREE.PlaneGeometry(5.2, 5.2);
+        var planeMat = new THREE.MeshBasicMaterial({ color: 0x3b82f6, transparent: true, opacity: 0.14, side: THREE.DoubleSide, depthWrite: false });
+        var planeMesh = new THREE.Mesh(planeGeo, planeMat);
+        var basis = new THREE.Matrix4().makeBasis(uDir, vDir, nDir);
+        planeMesh.setRotationFromMatrix(basis);
+        scene.add(planeMesh);
+        var border = new THREE.LineSegments(new THREE.EdgesGeometry(planeGeo), new THREE.LineBasicMaterial({ color: 0x60a5fa, transparent: true, opacity: 0.55 }));
+        border.setRotationFromMatrix(basis);
+        scene.add(border);
+      }
+
+      function makeArrow(vec, hex) {
+        var t = m2t(vec), len = t.length();
+        return new THREE.ArrowHelper(len > 1e-6 ? t.clone().normalize() : new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 0, 0), Math.max(0.01, len), hex, Math.min(0.32, Math.max(0.15, len * 0.14)), 0.14);
+      }
+      scene.add(makeArrow(a, PALETTE[vecs[0].color]));
+      scene.add(makeArrow(b, PALETTE[vecs[1].color]));
+      var arrowC = makeArrow(liftedC(lift), PALETTE[vecs[2].color]);
+      scene.add(arrowC);
+
+      // Projection drop-line & foot dot
+      var projGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+      var projLine = new THREE.Line(projGeo, new THREE.LineDashedMaterial({ color: 0xdc2626, dashSize: 0.14, gapSize: 0.08 }));
+      var footDot = new THREE.Mesh(new THREE.SphereGeometry(0.07, 12, 12), new THREE.MeshBasicMaterial({ color: 0xdc2626 }));
+      if (showProj) { scene.add(projLine); scene.add(footDot); }
+
+      // 2D projected KaTeX labels
+      var labelNodes = vecs.map(function (v) {
+        var node = document.createElement("div");
+        node.className = "lab-tag";
+        node.style.color = CSS_COLORS[v.color] || COLORS.ink;
+        node.innerHTML = texInline(v.label);
+        overlay.appendChild(node);
+        return node;
+      });
+      var hNode = document.createElement("div");
+      hNode.className = "lab-tag";
+      hNode.style.color = COLORS.warn;
+      overlay.appendChild(hNode);
+
+      function update3D() {
+        var cNow = liftedC(lift), tC = m2t(cNow), lenC = tC.length();
+        arrowC.setDirection(lenC > 1e-6 ? tC.clone().normalize() : new THREE.Vector3(0, 1, 0));
+        arrowC.setLength(Math.max(0.01, lenC), Math.min(0.32, Math.max(0.15, lenC * 0.14)), 0.14);
+        if (showProj) {
+          var foot = [cNow[0] - lift * normal[0], cNow[1] - lift * normal[1], cNow[2] - lift * normal[2]];
+          var tFoot = m2t(foot);
+          projGeo.setFromPoints([tFoot, tC]);
+          if (projLine.computeLineDistances) projLine.computeLineDistances();
+          footDot.position.copy(tFoot);
+          projLine.visible = Math.abs(lift) > 0.02;
+          footDot.visible = Math.abs(lift) > 0.02;
+        }
+        updateReadout();
+      }
+
+      function projectLabel(node, vec3, showIt) {
+        if (!showIt) { node.style.display = "none"; return; }
+        var p = m2t(vec3).project(camera);
+        if (p.z > 1) { node.style.display = "none"; return; }
+        node.style.display = "";
+        node.style.left = ((p.x * 0.5 + 0.5) * 100).toFixed(2) + "%";
+        node.style.top = ((-p.y * 0.5 + 0.5) * 100).toFixed(2) + "%";
+      }
+
+      var rafId = 0;
+      function tick() {
+        rafId = global.requestAnimationFrame(tick);
+        if (controls) controls.update();
+        renderer.render(scene, camera);
+        var cNow = liftedC(lift);
+        projectLabel(labelNodes[0], [a[0] * 1.08, a[1] * 1.08, a[2] * 1.08], true);
+        projectLabel(labelNodes[1], [b[0] * 1.08, b[1] * 1.08, b[2] * 1.08], true);
+        projectLabel(labelNodes[2], [cNow[0] * 1.08, cNow[1] * 1.08, cNow[2] * 1.08], true);
+        if (showProj && Math.abs(lift) > 0.05) {
+          hNode.innerHTML = texInline("h=" + fmt(lift));
+          projectLabel(hNode, [cNow[0] - 0.5 * lift * normal[0] + 0.15, cNow[1] - 0.5 * lift * normal[1], cNow[2] - 0.5 * lift * normal[2]], true);
+        } else {
+          hNode.style.display = "none";
+        }
+      }
+
+      // Controls UI
+      ui.appendChild(readout);
+      ui.appendChild(statusEl);
+      var sl = sliderRow("离面高度 h", lift, liftRange, 0.05, function (val) { lift = val; update3D(); });
+      ui.appendChild(sl.el);
+      var bar = document.createElement("div");
+      bar.className = "mdl-steps";
+      presets.forEach(function (pr) {
+        var btn = document.createElement("button");
+        btn.type = "button"; btn.className = "mdl-btn"; btn.textContent = pr.label;
+        btn.addEventListener("click", function () {
+          if (typeof pr.lift === "number") { lift = pr.lift; sl.set(lift); update3D(); }
+        });
+        bar.appendChild(btn);
+      });
+      [["斜视", 38, 26], ["俯视", 0, 82], ["侧视", 0, 8]].forEach(function (vp) {
+        var btn = document.createElement("button");
+        btn.type = "button"; btn.className = "mdl-btn"; btn.textContent = vp[0];
+        btn.addEventListener("click", function () { setView(vp[1], vp[2]); });
+        bar.appendChild(btn);
+      });
+      ui.appendChild(bar);
+      update3D();
+      tick();
+    });
+  }
+
   /* ── 挂载 ─────────────────────────────────────────────────────────── */
   var TEMPLATES = {
+    "plane-lab": { kind: "svg", render: renderPlaneLab },
+    "space-lab": { kind: "canvas", render: renderSpaceLab, aspect: 0.66 },
     /* P-003：matrix-transform（拧单个数字）已改造成"整行动作"；老名字留一个键，
        老产物不至于变成白板（校验器也会把老模板名归一到 row-operation）。 */
     "row-operation": { kind: "canvas", render: renderRowOperation, aspect: 0.62 },

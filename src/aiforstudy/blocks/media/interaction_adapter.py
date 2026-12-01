@@ -7,7 +7,28 @@ def verify_template_response(model):
     template=model.get('template'); p=deepcopy(model.get('params') or {})
     before=after=None; control=''
     try:
-        if template=='vector-combination':
+        if template=='plane-lab':
+            vectors=[v['coords'] if isinstance(v,dict) else v for v in p['vectors']]
+            coefficients=list(p.get('coefficients') or [1]*len(vectors))
+            while len(coefficients)<len(vectors): coefficients.append(1)
+            def evaluate(c): return [sum(float(v[d])*float(c[i]) for i,v in enumerate(vectors)) for d in range(2)]
+            before=evaluate(coefficients); moved=list(coefficients)
+            i=next(i for i,v in enumerate(vectors) if any(float(x)!=0 for x in v)); moved[i]+=0.5
+            after=evaluate(moved); control='coefficients/'+str(i)
+        elif template=='space-lab':
+            vectors=[v['coords'] if isinstance(v,dict) else v for v in p['vectors']]
+            a,b=vectors[0],vectors[1]
+            c=vectors[2] if len(vectors)>=3 else [0.0,0.0,1.0]
+            cross=[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
+            norm=math.sqrt(sum(x*x for x in cross))
+            n=[x/norm for x in cross] if norm>1e-9 else [0.0,0.0,1.0]
+            lift=float(p.get('lift',0.0))
+            def evaluate(h):
+                lifted=[float(c[d])+h*n[d] for d in range(3)]
+                det=cross[0]*lifted[0]+cross[1]*lifted[1]+cross[2]*lifted[2]
+                return {'lifted':lifted,'triple_product':det}
+            before=evaluate(lift); after=evaluate(lift+0.5); control='lift'
+        elif template=='vector-combination':
             vectors=p['vectors']; coefficients=p.get('coefficients') or [1]*len(vectors)
             def evaluate(c): return [sum(float(v[d] if d<len(v) else 0)*float(c[i]) for i,v in enumerate(vectors)) for d in range(max(map(len,vectors)))]
             before=evaluate(coefficients); moved=list(coefficients)
