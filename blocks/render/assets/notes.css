@@ -30,6 +30,8 @@ html[data-fixed-layout] .book-page.reader-reading-only .reader-media-column { po
   pointer-events: none;
   z-index: 5;
 }
+/* clientWidth rounds to whole pixels. Keep ink inside fractional grid tracks. */
+html:not([data-fixed-layout]) .notes-layer { max-width: 100%; }
 html[data-notes-tool="pen"] .notes-layer,
 html[data-notes-tool="highlight"] .notes-layer,
 html[data-notes-tool="erase"] .notes-layer,
@@ -84,8 +86,9 @@ html[data-notes-tool="erase"] .notes-layer { cursor: cell; }
 .notes-toolbar .notes-collapse { font-weight: 600; }
 .notes-toolbar.is-collapsed > :not(.notes-collapse) { display: none; }
 @media (max-width: 900px) {
-  .notes-toolbar { right: 8px; bottom: 8px; gap: 3px; padding: 4px; font-size: 12px; max-width: min(430px, calc(100vw - 16px)); }
-  .notes-toolbar button { min-height: 30px; padding: 2px 7px; }
+  .notes-toolbar { right: 8px; bottom: 8px; flex-wrap: nowrap; overflow-x: auto; gap: 3px; padding: 4px; font-size: 12px; max-width: calc(100vw - 16px); scrollbar-width: thin; }
+  .notes-toolbar button { flex: 0 0 auto; min-height: 34px; padding: 2px 7px; }
+  .notes-toolbar .notes-collapse { position: sticky; left: 0; }
   .notes-toolbar .notes-swatch { width: 24px; }
 }
 .notes-toolbar .notes-swatch.is-active { outline: 2px solid #2f6b5a; outline-offset: 1px; }
@@ -105,6 +108,23 @@ html[data-notes-tool="erase"] .notes-layer { cursor: cell; }
 .notes-panel h2 { margin: 0 0 6px; font-size: 16px; }
 .notes-panel li { margin: 6px 0; }
 .notes-panel li button { margin-left: 8px; font-size: 12px; }
+/* The desktop table of contents and annotation controls share the sidebar
+   height. Long chapter lists can scroll independently of the tools. */
+@media screen and (min-width: 821px) {
+  .book-page .sidebar:has(> .notes-toolbar) { display: flex; flex-direction: column; padding-bottom: 12px; }
+  .book-page .sidebar:has(> .notes-toolbar) > #reader-toc-content { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+  .sidebar > .notes-toolbar, .sidebar > .notes-panel {
+    position: static; flex: 0 0 auto; box-sizing: border-box; max-width: 100%;
+    box-shadow: none; border: 1px solid var(--line); margin-top: 8px;
+  }
+  .sidebar > .notes-toolbar { flex-wrap: wrap; max-height: 35dvh; overflow-y: auto; }
+  .sidebar > .notes-toolbar.is-collapsed { width: fit-content; padding: 0; }
+  .sidebar > .notes-toolbar.is-collapsed .notes-collapse { border: 0; }
+  .sidebar > .notes-panel { max-height: 28dvh; padding: 8px; }
+}
+@media (max-width: 820px) {
+  .notes-panel { bottom: 60px; }
+}
 .notes-hint {
   position: fixed;
   left: 50%;

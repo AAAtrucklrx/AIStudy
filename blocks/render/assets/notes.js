@@ -403,7 +403,10 @@
     toolbar.className = 'notes-toolbar';
     toolbar.setAttribute('role', 'toolbar');
     toolbar.setAttribute('aria-label', '批注工具');
-    toolbar.appendChild(button('批注', 'collapse', {'class': 'notes-collapse', 'aria-expanded': 'true', title: '收起/展开批注工具'}));
+    var startCollapsed = true;
+    try { var saved = window.localStorage.getItem('aifs:notes-toolbar-collapsed'); if (saved !== null) startCollapsed = saved === '1'; } catch (e) { /* private mode */ }
+    toolbar.classList.toggle('is-collapsed', startCollapsed);
+    toolbar.appendChild(button('批注', 'collapse', {'class': 'notes-collapse', 'aria-expanded': String(!startCollapsed), title: '收起/展开批注工具'}));
     [['阅读', 'tool:read'], ['笔', 'tool:pen'], ['荧光', 'tool:highlight'], ['橡皮', 'tool:erase'], ['便签', 'tool:note']]
       .forEach(function (row) { toolbar.appendChild(button(row[0], row[1])); });
     PEN_COLORS.forEach(function (color, i) {
@@ -435,21 +438,20 @@
       else if (parts[0] === 'collapse') {
         var collapsed = toolbar.classList.toggle('is-collapsed');
         b.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
-        if (collapsed) setTool('read');
+        if (collapsed) { panel.hidden = true; setTool('read'); }
         try { window.localStorage.setItem('aifs:notes-toolbar-collapsed', collapsed ? '1' : ''); } catch (e) { /* private mode */ }
       }
     });
-    document.body.appendChild(toolbar);
-    var startCollapsed = typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 900px)').matches;
-    try { var saved = window.localStorage.getItem('aifs:notes-toolbar-collapsed'); if (saved !== null) startCollapsed = saved === '1'; } catch (e) { /* private mode */ }
-    if (startCollapsed) {
-      toolbar.classList.add('is-collapsed');
-      toolbar.querySelector('.notes-collapse').setAttribute('aria-expanded', 'false');
-    }
     panel = document.createElement('aside');
     panel.className = 'notes-panel'; panel.hidden = true;
     panel.setAttribute('aria-label', '本页笔记');
-    document.body.appendChild(panel);
+    function dockTools() {
+      var sidebar = document.getElementById('reader-toc-content')?.closest('.sidebar');
+      var host = sidebar && window.innerWidth > 820 ? sidebar : document.body;
+      if (toolbar.parentElement !== host) host.append(panel, toolbar);
+    }
+    dockTools();
+    window.addEventListener('resize', dockTools);
     var hinted = true;
     try { hinted = !!window.localStorage.getItem('aifs:notes-local-hint'); } catch (e) { /* private mode */ }
     if (location.protocol === 'file:' && !hinted) {

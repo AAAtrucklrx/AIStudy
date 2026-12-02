@@ -106,17 +106,29 @@
     name.textContent = label;
     var input = document.createElement("input");
     input.type = "range";
-    input.min = range[0]; input.max = range[1]; input.step = step;
-    input.value = value;
+    input.min = range[0]; input.max = range[1];
     var out = document.createElement("span");
     out.className = "mdl-slider-value";
-    out.textContent = (+value).toFixed(2);
+    function set(val) {
+      // Preserve authored presets between the regular drag increments.
+      var ticks = (val - range[0]) / step;
+      input.step = Math.abs(ticks - Math.round(ticks)) < 1e-8 ? step : "any";
+      input.value = val;
+      var actual = input.valueAsNumber;
+      out.textContent = actual.toFixed(2);
+      return actual;
+    }
+    function setVisible(visible) {
+      row.hidden = !visible;
+      input.disabled = !visible;
+    }
+    set(value);
     input.addEventListener("input", function () {
-      out.textContent = (+input.value).toFixed(2);
-      onInput(parseFloat(input.value));
+      out.textContent = input.valueAsNumber.toFixed(2);
+      onInput(input.valueAsNumber);
     });
     row.appendChild(name); row.appendChild(input); row.appendChild(out);
-    return { el: row, input: input, out: out };
+    return { el: row, input: input, out: out, set: set, setVisible: setVisible };
   }
 
   function button(label, cls, onClick) {
@@ -126,6 +138,19 @@
     b.textContent = label;
     b.addEventListener("click", onClick);
     return b;
+  }
+
+  function labControlGroup(ui, label) {
+    var group = document.createElement("div");
+    group.className = "mdl-steps lab-control-group";
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", label);
+    var name = document.createElement("span");
+    name.className = "mdl-step-label";
+    name.textContent = label;
+    group.appendChild(name);
+    ui.appendChild(group);
+    return group;
   }
 
   /* ── 坐标范围：按内容包络算，强制正方（规范：这条只能渲染层做） ────── */
@@ -942,7 +967,8 @@
     var initCoefs = (Array.isArray(params.coefficients) ? params.coefficients : vecs.map(function () { return 1; })).slice(0, vecs.length);
     while (initCoefs.length < vecs.length) initCoefs.push(1);
     var coefs = initCoefs.map(function (c) { return clampNum(c, -3, 3, 1); });
-    var mode = params.mode || (vecs.length >= 2 ? "parallelogram" : "scale");
+    var initMode = params.mode || (vecs.length >= 2 ? "parallelogram" : "scale");
+    var mode = initMode;
     var extent = clampNum(params.extent, 2, 8, 5);
     var show = Array.isArray(params.show) && params.show.length ? params.show : ["grid", "axes", "vectors", "sum", "parallelogram", "labels"];
     var presets = Array.isArray(params.presets) ? params.presets : [];
@@ -1132,7 +1158,10 @@
         }
       }
       Object.keys(modeBtns).forEach(function (k) {
-        modeBtns[k].className = "mdl-btn" + (k === mode ? " primary" : "");
+        modeBtns[k].setAttribute("aria-pressed", String(k === mode));
+      });
+      sliders.forEach(function (slider, i) {
+        slider.setVisible(mode !== "scale" || i === 0);
       });
     }
 
@@ -1151,46 +1180,41 @@
     // Build controls
     ui.appendChild(readout);
     ui.appendChild(statusEl);
-    var modeBar = document.createElement("div");
-    modeBar.className = "mdl-steps";
-    [["parallelogram", "平行四边形"], ["triangle", "三角形平移"], ["scale", "数乘伸缩"]].forEach(function (pair) {
-      if (vecs.length < 2 && pair[0] !== "scale") return;
-      var b = document.createElement("button");
-      b.type = "button"; b.className = "mdl-btn"; b.textContent = pair[1];
-      b.addEventListener("click", function () { mode = pair[0]; paint(); });
+    var modeBar = labControlGroup(ui, "模式切换");
+    var modes = [["parallelogram", "平行四边形"], ["triangle", "三角形平移"], ["scale", "数乘伸缩"]];
+    if (initMode === "combination" || presets.some(function (p) { return p.mode === "combination"; })) {
+      modes.push(["combination", "线性组合"]);
+    }
+    modes.forEach(function (pair) {
+      if (vecs.length < 2 && pair[0] !== "scale" && pair[0] !== initMode) return;
+      var b = button(pair[1], "", function () { mode = pair[0]; paint(); });
       modeBtns[pair[0]] = b;
       modeBar.appendChild(b);
     });
+    var presetBar = labControlGroup(ui, "快捷预设");
     presets.forEach(function (pr) {
-      var b = document.createElement("button");
-      b.type = "button"; b.className = "mdl-btn"; b.textContent = pr.label;
-      b.addEventListener("click", function () {
+      presetBar.appendChild(button(pr.label, "", function () {
         if (pr.mode) mode = pr.mode;
         if (Array.isArray(pr.coefficients)) {
           pr.coefficients.forEach(function (c, i) {
-            if (i < coefs.length) { coefs[i] = clampNum(c, -3, 3, 1); if (sliders[i]) sliders[i].set(coefs[i]); }
+            if (i < coefs.length) coefs[i] = sliders[i].set(clampNum(c, -3, 3, 1));
           });
         }
         paint();
-      });
-      modeBar.appendChild(b);
+      }));
     });
-    var resetBtn = document.createElement("button");
-    resetBtn.type = "button"; resetBtn.className = "mdl-btn"; resetBtn.textContent = "重置";
-    resetBtn.addEventListener("click", function () {
+    presetBar.appendChild(button("重置", "", function () {
       vecs = initVecs.map(function (v) { return { label: v.label, coords: [v.coords[0], v.coords[1]], color: v.color, draggable: v.draggable }; });
-      coefs = initCoefs.map(function (c) { return clampNum(c, -3, 3, 1); });
-      coefs.forEach(function (c, i) { if (sliders[i]) sliders[i].set(c); });
-      mode = params.mode || (vecs.length >= 2 ? "parallelogram" : "scale");
+      coefs = initCoefs.map(function (c, i) { return sliders[i].set(clampNum(c, -3, 3, 1)); });
+      mode = initMode;
       paint();
-    });
-    modeBar.appendChild(resetBtn);
-    ui.appendChild(modeBar);
+    }));
 
     vecs.forEach(function (v, i) {
       var sl = sliderRow("系数 " + (i === 0 ? "λ" : i === 1 ? "μ" : "c₃"), coefs[i], [-3, 3], 0.1, function (val) {
         coefs[i] = val; paint();
       });
+      coefs[i] = sl.input.valueAsNumber;
       sliders.push(sl);
       ui.appendChild(sl.el);
     });
@@ -1262,23 +1286,38 @@
 
     return ensureThree().then(function () {
       var THREE = global.THREE;
-      var W = Math.max(320, Math.round(stage.clientWidth || 520));
-      var H = Math.round(W * 0.66);
+      var W = Math.round(stage.clientWidth || 520);
+      var H = Math.round(W * TEMPLATES["space-lab"].aspect);
       var renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
       renderer.setPixelRatio(Math.min(global.devicePixelRatio || 1, 2));
-      renderer.setSize(W, H);
+      renderer.setSize(W, H, false);
       renderer.setClearColor(0xffffff, 1);
       wrap.insertBefore(renderer.domElement, overlay);
 
       var scene = new THREE.Scene();
       var camera = new THREE.PerspectiveCamera(42, W / H, 0.1, 100);
+      var viewButtons = {};
+      function markView(elDeg) {
+        var name = elDeg >= 65 ? "俯视" : Math.abs(elDeg) <= 15 ? "侧视" : "斜视";
+        Object.keys(viewButtons).forEach(function (key) {
+          viewButtons[key].setAttribute("aria-pressed", String(key === name));
+        });
+      }
       function setView(azDeg, elDeg) {
         var r = 7.4, az = azDeg * Math.PI / 180, el = elDeg * Math.PI / 180;
+        if (controls) {
+          // Finish any previous drag before installing an exact preset view.
+          controls.enableDamping = false;
+          controls.update();
+          controls.target.set(0, 0, 0);
+          controls.enableDamping = true;
+        }
         camera.position.set(r * Math.cos(el) * Math.sin(az), r * Math.sin(el), r * Math.cos(el) * Math.cos(az));
         camera.lookAt(0, 0, 0);
+        if (controls) controls.update();
+        markView(elDeg);
       }
       var initView = Array.isArray(params.view) && params.view.length === 2 ? params.view : [38, 26];
-      setView(num(initView[0], 38), num(initView[1], 26));
       var controls = THREE.OrbitControls ? new THREE.OrbitControls(camera, renderer.domElement) : null;
       if (controls) { controls.enableDamping = true; controls.dampingFactor = 0.08; }
 
@@ -1351,66 +1390,110 @@
           projLine.visible = Math.abs(lift) > 0.02;
           footDot.visible = Math.abs(lift) > 0.02;
         }
+        hNode.hidden = !showProj || Math.abs(lift) <= 0.05;
+        if (!hNode.hidden) hNode.innerHTML = texInline("h=" + fmt(lift));
         updateReadout();
+        requestFrame();
       }
 
-      function projectLabel(node, vec3, showIt) {
-        if (!showIt) { node.style.display = "none"; return; }
-        var p = m2t(vec3).project(camera);
-        if (p.z > 1) { node.style.display = "none"; return; }
-        node.style.display = "";
-        node.style.left = ((p.x * 0.5 + 0.5) * 100).toFixed(2) + "%";
-        node.style.top = ((-p.y * 0.5 + 0.5) * 100).toFixed(2) + "%";
+      // A segment misses a rectangle if their bounds or their projections
+      // onto the segment's normal are disjoint.
+      function crossesLabel(start, end, x, y, hw, hh) {
+        if (Math.max(start.x, end.x) < x - hw || Math.min(start.x, end.x) > x + hw ||
+            Math.max(start.y, end.y) < y - hh || Math.min(start.y, end.y) > y + hh) return false;
+        var dx = end.x - start.x, dy = end.y - start.y;
+        return Math.abs(dx * (y - start.y) - dy * (x - start.x)) <= Math.abs(dx) * hh + Math.abs(dy) * hw;
+      }
+      function paint() {
+        rafId = 0;
+        if (controls) controls.update();
+        renderer.render(scene, camera);
+        var width = wrap.clientWidth || W, height = wrap.clientHeight || H;
+        function project(vec) {
+          var p = m2t(vec).project(camera);
+          return { x: (1 + p.x) * width / 2, y: (1 - p.y) * height / 2, z: p.z };
+        }
+        var origin = project([0, 0, 0]);
+        var tips = [a, b, liftedC(lift)].map(project);
+        var segments = tips.map(function (tip) { return [origin, tip]; });
+        if (!hNode.hidden) segments.push([project(cBase), tips[2]]);
+        var placed = [];
+        function place(node, anchor) {
+          var visible = anchor.z >= -1 && anchor.z <= 1 && anchor.x >= 0 && anchor.x <= width && anchor.y >= 0 && anchor.y <= height;
+          node.style.visibility = visible ? "" : "hidden";
+          if (!visible) return;
+          var hw = node.offsetWidth / 2, hh = node.offsetHeight / 2;
+          var sx = anchor.x < origin.x ? -1 : 1, sy = anchor.y < origin.y ? -1 : 1;
+          var directions = [[sx, 0], [0, sy], [-sx, 0], [0, -sy], [sx, sy], [sx, -sy], [-sx, sy], [-sx, -sy]];
+          var best = null;
+          [8, 16, 24].some(function (gap) {
+            return directions.some(function (dir) {
+              var x = Math.max(hw, Math.min(width - hw, anchor.x + dir[0] * (hw + gap)));
+              var y = Math.max(hh, Math.min(height - hh, anchor.y + dir[1] * (hh + gap)));
+              var hits = segments.filter(function (seg) {
+                return crossesLabel(seg[0], seg[1], x, y, hw + 3, hh + 3);
+              }).length + placed.filter(function (other) {
+                return Math.abs(other.x - x) < hw + other.hw + 3 && Math.abs(other.y - y) < hh + other.hh + 3;
+              }).length;
+              if (!best || hits < best.hits) best = { x: x, y: y, hw: hw, hh: hh, hits: hits };
+              return hits === 0;
+            });
+          });
+          placed.push(best);
+          node.style.left = best.x + "px";
+          node.style.top = best.y + "px";
+        }
+        tips.forEach(function (tip, i) { place(labelNodes[i], tip); });
+        if (!hNode.hidden) place(hNode, project(liftedC(lift / 2)));
       }
 
       var rafId = 0;
-      function tick() {
-        rafId = global.requestAnimationFrame(tick);
-        if (controls) controls.update();
-        renderer.render(scene, camera);
-        var cNow = liftedC(lift);
-        projectLabel(labelNodes[0], [a[0] * 1.08, a[1] * 1.08, a[2] * 1.08], true);
-        projectLabel(labelNodes[1], [b[0] * 1.08, b[1] * 1.08, b[2] * 1.08], true);
-        projectLabel(labelNodes[2], [cNow[0] * 1.08, cNow[1] * 1.08, cNow[2] * 1.08], true);
-        if (showProj && Math.abs(lift) > 0.05) {
-          hNode.innerHTML = texInline("h=" + fmt(lift));
-          projectLabel(hNode, [cNow[0] - 0.5 * lift * normal[0] + 0.15, cNow[1] - 0.5 * lift * normal[1], cNow[2] - 0.5 * lift * normal[2]], true);
-        } else {
-          hNode.style.display = "none";
-        }
+      function requestFrame() {
+        if (!rafId) rafId = global.requestAnimationFrame(paint);
       }
+      if (controls) {
+        controls.addEventListener("change", function () {
+          markView(90 - controls.getPolarAngle() * 180 / Math.PI);
+          requestFrame();
+        });
+      }
+      var resize = global.ResizeObserver && new global.ResizeObserver(requestFrame);
+      if (resize) resize.observe(wrap);
+      stage.__disposeModel = function () {
+        if (resize) resize.disconnect();
+        if (rafId) global.cancelAnimationFrame(rafId);
+        if (controls) controls.dispose();
+        renderer.dispose();
+        renderer.forceContextLoss();
+      };
 
       // Controls UI
       ui.appendChild(readout);
       ui.appendChild(statusEl);
       var sl = sliderRow("离面高度 h", lift, liftRange, 0.05, function (val) { lift = val; update3D(); });
+      lift = sl.input.valueAsNumber;
       ui.appendChild(sl.el);
-      var bar = document.createElement("div");
-      bar.className = "mdl-steps";
+      var presetBar = labControlGroup(ui, "高度预设");
       presets.forEach(function (pr) {
-        var btn = document.createElement("button");
-        btn.type = "button"; btn.className = "mdl-btn"; btn.textContent = pr.label;
-        btn.addEventListener("click", function () {
-          if (typeof pr.lift === "number") { lift = pr.lift; sl.set(lift); update3D(); }
-        });
-        bar.appendChild(btn);
+        presetBar.appendChild(button(pr.label, "", function () {
+          if (typeof pr.lift === "number") { lift = sl.set(pr.lift); update3D(); }
+        }));
       });
+      var viewBar = labControlGroup(ui, "视角切换");
       [["斜视", 38, 26], ["俯视", 0, 82], ["侧视", 0, 8]].forEach(function (vp) {
-        var btn = document.createElement("button");
-        btn.type = "button"; btn.className = "mdl-btn"; btn.textContent = vp[0];
-        btn.addEventListener("click", function () { setView(vp[1], vp[2]); });
-        bar.appendChild(btn);
+        var btn = button(vp[0], "", function () { setView(vp[1], vp[2]); });
+        viewButtons[vp[0]] = btn;
+        viewBar.appendChild(btn);
       });
-      ui.appendChild(bar);
+      setView(num(initView[0], 38), num(initView[1], 26));
       update3D();
-      tick();
     });
   }
 
   /* ── 挂载 ─────────────────────────────────────────────────────────── */
   var TEMPLATES = {
     "plane-lab": { kind: "svg", render: renderPlaneLab },
-    "space-lab": { kind: "canvas", render: renderSpaceLab, aspect: 0.66 },
+    "space-lab": { kind: "canvas", render: renderSpaceLab, aspect: 0.50 },
     /* P-003：matrix-transform（拧单个数字）已改造成"整行动作"；老名字留一个键，
        老产物不至于变成白板（校验器也会把老模板名归一到 row-operation）。 */
     "row-operation": { kind: "canvas", render: renderRowOperation, aspect: 0.62 },

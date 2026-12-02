@@ -551,6 +551,7 @@ a.concept, a { color: var(--acc-ink); text-decoration: none; }
 }
 .model-stage canvas { display: block; }
 .lab-stage-wrap { position: relative; width: 100%; user-select: none; }
+.lab-space-wrap canvas { width: 100%; height: auto; }
 .lab-svg { display: block; width: 100%; height: auto; touch-action: none; }
 .lab-tick { font: 11px var(--mono, monospace); fill: #64748b; }
 .lab-handle { cursor: grab; transition: opacity .12s ease; }
@@ -565,6 +566,12 @@ a.concept, a { color: var(--acc-ink); text-decoration: none; }
   font-size: 13px; line-height: 1.2; white-space: nowrap;
 }
 .lab-readout { width: 100%; }
+.lab-control-group { flex-basis: 100%; }
+.lab-control-group .mdl-step-label { font-weight: 600; }
+.lab-control-group .mdl-btn[aria-pressed="true"] {
+  background: var(--acc-ink); border-color: var(--acc-ink); color: white; font-weight: 600;
+}
+.mdl-slider[hidden] { display: none; }
 .lab-status {
   width: 100%; font-size: 13.5px; line-height: 1.55; padding: 8px 12px;
   border-radius: 10px; border-left: 3px solid #2563eb; background: #eff6ff; color: #1e3a5f;
@@ -1049,6 +1056,19 @@ aside.rail:empty, .rail-inner:empty { display: none; }
 .book-page .learning-check { background: #f8f9fb; border-color: #dce3e6; }
 .book-page .learning-check fieldset { min-width: 0; border: 0; padding: 0; margin: 12px 0; }
 .book-page .learning-check label { display: block; margin: 8px 0; }
+.book-page .learning-check .check-option {
+  display: flex; align-items: baseline; gap: .65em; padding: .55em .85em;
+  border: 1px solid var(--line); border-radius: 7px; background: var(--paper); cursor: pointer;
+}
+.check-option input { flex: none; accent-color: var(--accent); }
+.check-option .check-letter { font-weight: 600; color: var(--accent); }
+.book-page .check-option .reader-block { min-width: 0; padding: 0; margin: 0; }
+.book-page .learning-check .check-option .reader-block > :last-child { margin-bottom: 0; }
+.book-page .check-option .reader-field-label { display: none; }
+.book-page .check-option:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.book-page .check-option:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.learning-check > :is(.check-hints, [data-check-solution]) { margin-block: .8em; }
+.learning-check > :is(.check-hints, [data-check-solution]) > summary { cursor: pointer; color: var(--accent); }
 .book-page .learning-check textarea { width: 100%; min-height: 100px; padding: 12px; border: 1px solid var(--line); border-radius: 7px; font: inherit; resize: vertical; }
 .book-page .learning-check button {
   background: white; color: var(--ink); border: 1px solid var(--line);

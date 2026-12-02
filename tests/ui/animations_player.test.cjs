@@ -68,10 +68,14 @@ async function testStepClickStopsAtBoundaryAndCanReplayOrAdvance() {
   assert.equal(state.paused, true, '时间更新越过边界时须暂停');
   assert.equal(video.currentTime, 2, '越界后停回本步结束位置');
   assert.equal(first.getAttribute('aria-current'), 'true', '完成后仍显示刚播放的步骤');
+  assert.equal(player.querySelector('[data-action="play"]').getAttribute('aria-label'), '重播这一步');
+  assert.equal(player.querySelector('[data-action="replay"]').hidden, true);
+  assert.equal(player.querySelectorAll('[aria-label="重播这一步"]').length, 1);
   assert.match(player.querySelector('.animation-action-title').textContent, /第一步：x、y/);
   player.querySelector('[data-action="play"]').click();
   assert.equal(video.currentTime, 0, '本步完成后主按钮可重播本步');
   assert.equal(state.paused, false);
+  assert.equal(player.querySelector('[data-action="replay"]').hidden, false);
   player.querySelector('[data-action="next"]').click();
   assert.equal(video.currentTime, 2, '下一步从第二步起点播放');
   assert.equal(state.paused, false);
@@ -246,15 +250,16 @@ async function testComparisonControlsUseActualActionsAndOnePlayToggle() {
     {step_id:'scale',label:'缩放长度',caption:'将向量长度乘以正数。',start:2,end:4},
     {step_id:'short',caption:'比较终点',start:4,end:6},
     {step_id:'long',caption:'这是一段需要完整保留的较长说明，不能截断公式或用固定教学案例中的标题替换。',start:6,end:8},
+    {step_id:'observed',caption:'这一段较长的字幕记录了移动终点之前和之后的观察与对照过程。',observation:'比较 $x_{甲，乙}$ 的位置；观察终点。',start:8,end:10},
   ]});
   const original=JSON.stringify(data), dispose=w.DSHAnimations.mountAnimations(root,data);
   const player=dispose.player;
   assert.equal(player,root.querySelector('[data-animation-player]'),'兼容的挂载句柄应暴露当前播放器');
   const state=fakeMedia(w,player), video=player.querySelector('video');
-  state.duration=8;
+  state.duration=10;
   assert.equal(player,root.querySelector('[data-animation-player]'));
   assert.deepEqual([...player.querySelectorAll('.animation-step-label')].map(n=>n.textContent),
-    ['转动向量','缩放长度','比较终点','第 4 步']);
+    ['转动向量','缩放长度','比较终点','第 4 步','比较 $x_{甲，乙}$ 的位置']);
   assert.equal(player.querySelector('.animation-stage-title').textContent,'转动向量');
   assert.equal(player.querySelector('.animation-action-title').textContent,'转动向量');
   assert.equal(player.querySelector('[data-action="pause"]'),null,'主按钮本身负责暂停');

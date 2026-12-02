@@ -21,6 +21,10 @@
   D.source_materials = D.source_materials || {};
   D.tree = D.tree || [];
   D.book = D.book || "教材";
+  // Older snapshots sometimes put the registry ID in both book fields.
+  var bookNames = [D.display_title, D.book].filter(function (name) { return typeof name === 'string' && name.trim(); });
+  var bookName = bookNames.find(function (name) { return /\p{Script=Han}/u.test(name); }) ||
+    bookNames.find(function (name) { return name !== D.book || !/^[a-z\d._-]+$/.test(name); });
   D.scope = (D.scope && D.scope.length) ? D.scope : Object.keys(D.units);
   // A teaching snapshot can intentionally contain only its ungenerated-unit list.
   // Missing data.js must still fail visibly, so require that explicit report.
@@ -208,7 +212,7 @@
     var source = {key:key, target:scopedReaderTarget(scope, entry.anchor), scope:scope};
     readerTheoremSources.set(key, source); return source;
   }
-  var readerTopics = [], readerSurfaceTimers = new WeakMap();
+  var readerTopics = [], lastCrumbTopic, readerSurfaceTimers = new WeakMap();
   function readerMotionEnabled() {
     return typeof window.matchMedia === "function" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   }
@@ -254,7 +258,8 @@
     var rect = popup.getBoundingClientRect();
     var width = rect.width || Math.min(480, window.innerWidth - 16);
     var height = rect.height || Math.min(360, window.innerHeight - 16);
-    popup.style.left = Math.max(8, Math.min(left, window.innerWidth - width - 8)) + "px";
+    var viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+    popup.style.left = Math.max(8, Math.min(left, viewportWidth - width - 8)) + "px";
     popup.style.top = Math.max(8, Math.min(top, window.innerHeight - height - 8)) + "px";
   }
   function rememberReaderPopupOrigin(entry, origin) {
@@ -398,8 +403,16 @@
     document.body.appendChild(popup); rememberReaderPopupOrigin(entry, origin); raiseReaderPopup(entry);
     var studyDispose = mountReaderStudyScope(body, entry.scope && entry.scope.unitId || renderedUnitId);
     if (typeof studyDispose === 'function') entry.dispose.push(studyDispose);
-    var rect = origin.getBoundingClientRect(), offset = (readerPopups.size - 1) * 24;
-    placeReaderPopup(popup, rect.right + 16 + offset, Math.max(88, rect.top) + offset);
+    var rect = origin.getBoundingClientRect();
+    var header = document.querySelector('.bookbar');
+    var above = rect.top - (header ? header.getBoundingClientRect().bottom : 0) - 16;
+    var nextLine = rect.bottom + (parseFloat(getComputedStyle(origin).lineHeight) || 32) + 12;
+    var below = window.innerHeight - nextLine - 8;
+    // Keep the following line readable even when the window must share its column.
+    var useAbove = above >= popup.offsetHeight || above > below;
+    var room = useAbove ? above : below;
+    if (room >= 140) popup.style.setProperty('--reader-popup-room', room + 'px');
+    placeReaderPopup(popup, rect.right + 16, useAbove ? rect.top - popup.offsetHeight - 8 : nextLine);
     enterReaderSurface(popup);
     focusReader(popup);
   }
@@ -502,8 +515,11 @@
     var path = pathTo(readerNavigationTree, []) || [];
     var chapter = path.find(function (node) { return /^CH\d+$/.test(node.id); }) || (path.length > 1 ? path[0] : null);
     if (!chapter) chapter = readerNavigationTree.find(function (node) { return /^CH\d+$/.test(node.id); });
+    var bookTitle = bookName || (chapter && chapter.title) || '教材';
+    el.title.textContent = bookTitle; el.title.title = bookTitle;
+    document.title = bookTitle + ' · 讲解';
     var title = document.getElementById('reader-chapter-title'); if (!title) return;
-    title.innerHTML = R.renderInline(chapter ? chapter.title : (D.display_title || D.book));
+    title.innerHTML = R.renderInline(chapter ? chapter.title : bookTitle);
     if (chapter && chapter.unit && D.units[chapter.id]) {
       title.href = '#/' + chapter.id; title.title = '阅读本章导读';
       if (chapter.id === unitId) title.setAttribute('aria-current', 'page'); else title.removeAttribute('aria-current');
@@ -519,11 +535,21 @@
   function updateReaderActiveTopic() {
     var current = readerTopics[0];
     readerTopics.forEach(function (topic) { if (topic.element.getBoundingClientRect().top <= 150) current = topic; });
-    if (!current) return;
     var crumb = document.getElementById('reader-current-topic');
     if (crumb) {
+      if (lastCrumbTopic === current) return;
+      lastCrumbTopic = current;
+      var unit = document.getElementById('reader-current-unit');
+      if (!current || (unit && current.title === unit.textContent.trim())) { crumb.textContent = ''; return; }
       var titleNode = current.element.querySelector('.reader-topic-title');
-      crumb.innerHTML = ' / ' + (titleNode ? readerSearchHtml(titleNode) : esc(current.title));
+      var html = titleNode ? readerSearchHtml(titleNode) : esc(current.title);
+      var plain = document.createElement('span'); plain.innerHTML = html;
+      plain.querySelectorAll('.katex-mathml').forEach(function (node) { node.remove(); });
+      var label = plain.textContent.trim();
+      if (/[：:]$/.test(label)) {
+        label = label.slice(0, -1).trim();
+        crumb.textContent = ' / ' + (label.length > 16 ? label.slice(0, 16) + '…' : label);
+      } else crumb.innerHTML = ' / ' + html;
     }
   }
 
@@ -556,7 +582,7 @@
       var blocks = (unit.reader_document || {}).blocks || [];
       // Build the index with the same generic topic boundaries as the visible
       // reader; no chapter-specific map or inferred animation correspondence.
-      var indexedBody = false;
+      var indexedBody = false, indexedExamples = new Set();
       if (unit.reader_document && window.DSHReaderLayout) {
         var searchRenderer = window.DSHRenderCore.createRenderer({marked:window.marked, katex:window.katex,
           concepts:D.concepts, figures:D.figures, diagrams:D.diagrams, models:D.models, sourceAssets:D.source_assets || {}});
@@ -567,12 +593,16 @@
           var copy = topic.element.cloneNode(true);
           copy.querySelectorAll('.reader-media, [hidden]').forEach(function (node) { node.remove(); });
           var titleNode = copy.querySelector('.reader-topic-title');
+          if (topic.kind === 'example') {
+            var examples = copy.querySelectorAll('details[data-reader-group="examples"]');
+            if (examples.length === 1) indexedExamples.add(examples[0].id);
+          }
           readerSearchRows.push({unitId:unitId, unitTitle:unit.title || unitId,
             title:titleNode ? titleNode.textContent.trim() : topic.title,
             titleHtml:titleNode ? readerSearchHtml(titleNode) : esc(topic.title), fragments:readerSearchFragments(copy),
             kind:{example:'例题',concept:'概念',property:'性质'}[topic.kind] || '正文',
             text:copy.textContent.replace(/\s+/g, ' ').trim(), target:topic.id});
-          indexedBody = true;
+          if (topic.element.closest('[data-reader-pointer="/body_markdown"], .markdown.body')) indexedBody = true;
         });
       }
       blocks.forEach(function (block) {
@@ -582,11 +612,12 @@
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(block);
       });
-      if (!groups.size) groups.set('body', [{group:'body', raw_text:unit.body_markdown || unit.explanation_markdown || ''}]);
+      if (!groups.size && !indexedBody) groups.set('body', [{group:'body', raw_text:unit.body_markdown || unit.explanation_markdown || ''}]);
       groups.forEach(function (fields) {
         if (unit.reader_document && R.readerConceptRegistrationTarget(fields, unit.reader_document, unit.reader_layout)) return;
         var first = fields[0], titleField = fields.find(function (b) { return /\/(title|name|label|statement|prompt|statement_markdown)$/.test(b.json_pointer || ''); });
         var pitfall = /\/(?:examples|explainables)\/\d+\/pitfalls\/(\d+)$/.exec(first.json_pointer || '');
+        if (!pitfall && first.group === 'examples' && indexedExamples.has(first.anchor)) return;
         var kind = pitfall ? '易错' : {examples:'例题',learning_checks:'自测',explainables:'解释',references:'概念'}[first.group] || '正文';
         if (first.group === 'annotations') kind = /直觉|易错|先修/.test(first.field_label || '') ? first.field_label : '解释';
         var title = pitfall ? '易错 · 第 ' + (Number(pitfall[1]) + 1) + ' 点' : readerSearchText(titleField ? titleField.markdown || titleField.raw_text : /body/.test(first.group) ? unit.title : first.field_label || unit.title);
@@ -1418,9 +1449,12 @@
                        R.renderInline(concept.brief || "（没有简介）");
     el.tip.classList.remove("hidden");
     var box = link.getBoundingClientRect();
-    var top = box.bottom + window.scrollY + 8;
-    var left = Math.min(box.left + window.scrollX, window.innerWidth - el.tip.offsetWidth - 12);
-    el.tip.style.top = top + "px";
+    var above = box.top - el.tip.offsetHeight - 8;
+    var header = document.querySelector('.bookbar');
+    var top = above >= (header ? header.getBoundingClientRect().bottom : 0) ? above :
+      box.bottom + (parseFloat(getComputedStyle(link).lineHeight) || 32) + 8;
+    var left = Math.min(box.left + window.scrollX, (document.documentElement.clientWidth || window.innerWidth) - el.tip.offsetWidth - 12);
+    el.tip.style.top = (window.scrollY + top) + "px";
     el.tip.style.left = Math.max(8, left) + "px";
   }
 
@@ -1717,10 +1751,16 @@
   window.addEventListener("resize", updateReaderProgress);
   el.main.addEventListener("load", updateReaderProgress, true);
   el.main.addEventListener("toggle", updateReaderProgress, true);
+  document.addEventListener("toggle", function (event) {
+    if (!event.target.matches('details.reader-theorem-proof')) return;
+    var summary = event.target.querySelector(':scope > summary');
+    if (summary && /^(展开|收起)/.test(summary.textContent))
+      summary.textContent = summary.textContent.replace(/^(展开|收起)/, event.target.open ? '收起' : '展开');
+  }, true);
   // 关页/刷新：停播放器（浏览器会关掉资源，但不该依赖它）
   window.addEventListener("pagehide", function () { clearReaderPopups(); disposeDrawerStudy(); disposeAnimations(); });
 
-  el.title.textContent = D.display_title || D.book;
+  el.title.textContent = el.title.title = bookName || '教材';
   /* ── P-025-2：**绝不把读者留在"正在加载…"上** ──────────────────────────
      用户报的现象：页面卡在"正在加载…"，等多久都不动、也不说为什么。
      根因是 `#content` 里那句占位文字只在渲染成功时才被替换 —— 启动一旦出异常

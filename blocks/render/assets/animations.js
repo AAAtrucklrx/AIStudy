@@ -197,6 +197,17 @@
     } catch (err) { return {url: fileUrl, from_payload: false}; }
   }
 
+  function observationHeading(value) {
+    var text = typeof value === "string" ? value.trim() : "";
+    // Consume complete math spans before looking for a clause boundary in prose.
+    var tokens = /\$\$[\s\S]*?\$\$|\$(?:\\.|[^$\\])+\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|([，。；：！？\n])/g;
+    var match;
+    while ((match = tokens.exec(text))) {
+      if (match[1]) return text.slice(0, match.index).trim();
+    }
+    return text;
+  }
+
   function stepsOf(payload) {
     var rows = (payload && payload.steps) || [];
     return rows.map(function (row, index) {
@@ -209,7 +220,7 @@
       if (!title && caption.trim() && Array.from(caption.trim()).length <= 24) title = caption.trim();
       return {
         id: String(row.step_id || ("s" + (index + 1))),
-        title: title || ("第 " + (index + 1) + " 步"),
+        title: title || observationHeading(row.observation) || ("第 " + (index + 1) + " 步"),
         caption: caption || ("第 " + (index + 1) + " 步"),
         start: Math.max(0, number(row.start, 0)),
         end: number(row.end, null),
@@ -378,7 +389,7 @@
     currentAction.appendChild(actionTitle);actionRow.appendChild(currentAction);details.appendChild(actionRow);
     var playButton = button("play", steps.length ? "播放这一步" : "播放", options.compact?'播放':steps.length ? "播放这一步" : "播放");
     playButton.classList.add("animation-primary");
-    var replayButton = button("replay", "重播这一步", "重播");
+    var replayButton = button("replay", steps.length ? "从本步开头重播" : "从头重播动画", "重播");
     replayButton.classList.add("animation-replay");
     controls.appendChild(playButton);
     controls.appendChild(replayButton);
@@ -547,7 +558,10 @@
     }
 
     function setPlayLabel(label) {
-      playButton.textContent = options.compact?(label==='暂停'?'暂停':'播放'):label;
+      var replay = label === "重播这一步" || label === "重播";
+      replayButton.hidden = replay && (activeStep >= 0 || !steps.length);
+      if (label === "暂停" || !options.compact) playButton.textContent = label;
+      else playButton.textContent = replay ? "重播" : "播放";
       playButton.setAttribute("aria-label", label);
     }
 

@@ -188,3 +188,41 @@ test('real first chapter retains all content and original-numbered unit links wi
   }
   assert.equal(JSON.stringify(data.units),before);assert.equal(JSON.stringify(data.tree),treeBefore);
 });
+
+test('old book IDs use chapter context and prose headings stay short in the breadcrumb', t => {
+  const id = 'CH01-S01', sentence = '下面我们从这四个条件出发逐一考察向量加法的基本性质：';
+  const data = {book:'math-trial', display_title:'math-trial', units:{[id]:{title:'加法', body_markdown:'## '+sentence+'\n\n正文。'}},
+    tree:[{id:'CH01',title:'向量',children:[{id,title:'加法',unit:true}]}]};
+  const f = fixture({data, unitId:id}); finish(t,f);
+  assert.equal(f.d.getElementById('book-title').textContent,'向量');
+  assert.equal(f.d.getElementById('book-title').title,'向量');
+  const topic = f.d.getElementById('reader-current-topic').textContent;
+  assert.ok(topic.includes('下面我们') && topic.length < sentence.length);
+  assert.doesNotMatch(topic, /[：:]/);
+  assert.match(f.d.getElementById('content').textContent, new RegExp(sentence));
+});
+
+test('example search indexes each source once and keeps same-named examples in different lessons', t => {
+  function unit(id, anchor) {
+    const field = (group, owner, pointer, markdown, target) => ({
+      group, owner_id:owner, json_pointer:pointer, raw_text:markdown, markdown,
+      block_id:pointer, anchor:target, field_label:group, collapsed:group==='examples',
+    });
+    const name = '例1 求长度';
+    return {title:'小节 '+id, reader_document:{schema_version:'ReaderDocumentV1', blocks:[
+      field('body_markdown',id,'/body_markdown','['+name+'](#'+anchor+')','reader-body-'+id),
+      field('examples','E','/examples/0/label',name,anchor),
+      field('examples','E','/examples/0/statement','请计算线段长度。',anchor),
+    ]}};
+  }
+  const data = {book:'几何', units:{A:unit('A','reader-'+ 'a'.repeat(20)),B:unit('B','reader-'+ 'b'.repeat(20))}};
+  const f = fixture({data, unitId:'A'}); finish(t,f);
+  f.d.getElementById('reader-search-toggle').click();
+  f.d.querySelector('[data-reader-search-filter="例题"]').click();
+  const rows = [...f.d.querySelectorAll('#reader-search-results button')];
+  assert.deepEqual(rows.map(row=>row.dataset.readerSearchUnit),['A','B']);
+  assert.ok(rows.every(row=>row.querySelector('strong').textContent==='例1 求长度'));
+  rows[1].click();
+  assert.equal(f.w.location.hash,'#/B');
+  assert.equal(f.d.getElementById(rows[1].dataset.readerSearchTarget).dataset.scrolled,'true');
+});

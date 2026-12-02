@@ -13,20 +13,29 @@ w.HTMLElement.prototype.scrollIntoView=function(){this.dataset.scrolled='true';}
 w.console={warn(){},error(){},log(){}};
 try {
   for (const script of w.document.querySelectorAll('script[src]')) {
-    const relative=script.getAttribute('src');
+    const relative=script.getAttribute('src').replace(/\?v=[a-f0-9]+$/, '');
     assert.match(relative,/^(?:assets|data)\/[A-Za-z0-9._/-]+\.js$/);
     w.eval(fs.readFileSync(path.join(root,relative),'utf8'));
   }
   const body=w.document.querySelector('[data-reader-pointer="/body_markdown"]');
   assert.ok(body,'actual teaching body is mounted');
+  function revealManualAnswer(check) {
+    assert.doesNotMatch(check.textContent,/暂不支持自动评分/);
+    const answer=check.querySelector('[data-reader-pointer$="/answer"]');
+    const solution=answer.closest('details');
+    assert.notEqual(solution,check);
+    assert.equal(solution.open,false);
+    solution.querySelector('summary').click();
+    assert.equal(solution.open,true);
+    return answer.textContent;
+  }
   if (process.argv[3]==='unscored') {
     const statement=w.document.querySelector('[data-reader-pointer="/learning_checks/0/statement"]');
     const check=statement&&statement.closest('details');
     assert.ok(check,'question remains in its normal expandable reader group');
     check.querySelector('summary').click();
     assert.ok(check.open);
-    assert.match(check.textContent,/本题暂不支持自动评分，请对照答案自查。/);
-    assert.match(check.textContent,/实部不变，虚部变号/);
+    assert.match(revealManualAnswer(check),/实部不变，虚部变号/);
     assert.equal(check.querySelector('[data-check-action="submit"]'),null);
     assert.equal(check.hasAttribute('data-check-config'),false);
     process.stdout.write(JSON.stringify({unscored_answer_visible:true}));
@@ -48,8 +57,7 @@ try {
     groups.forEach((group,i)=>{
       group.querySelector('summary').click();
       assert.ok(group.open);
-      assert.match(group.textContent,/本题暂不支持自动评分，请对照答案自查。/);
-      assert.ok(group.textContent.includes(i===0?'第一题答案：正确。':'第二题答案：错误。'));
+      assert.ok(revealManualAnswer(group).includes(i===0?'第一题答案：正确。':'第二题答案：错误。'));
       assert.ok(!group.textContent.includes(i===0?'第二题答案':'第一题答案'));
       assert.equal(group.querySelector('[data-check-action="submit"]'),null);
       assert.equal(group.hasAttribute('data-check-config'),false);
@@ -64,12 +72,14 @@ try {
   } else {
   const links=[...body.querySelectorAll('a[href^="#reader-"]')];
   assert.equal(links.length,4);
-  let opened=0;
+  const collapsedGroups=[];
   for (const link of links) {
     const target=w.document.getElementById(link.getAttribute('href').slice(1));
     assert.ok(target,'target exists for '+link.textContent);
     const home=target.parentNode;
-    if (target.tagName==='DETAILS') { target.open=false;opened++; }
+    assert.equal(target.tagName,'DETAILS');
+    assert.equal(target.open,false,'each reference starts with its own collapsed source');
+    collapsedGroups.push(target.dataset.readerGroup);
     w.scrollY=345;link.click();
     const popup=w.document.querySelector('.reader-popup[data-reader-target="'+target.id+'"]');
     assert.ok(popup,'reference opens a reading window');
@@ -78,12 +88,12 @@ try {
     assert.ok(target.tagName!=='DETAILS'||!target.open,'source details stays collapsed');
     assert.equal(w.scrollY,345);assert.equal(target.dataset.scrolled,undefined);
     link.click();assert.equal(w.document.querySelector('.reader-popup[data-reader-target="'+target.id+'"]'),popup);
-    if (link.textContent==='看解释') {
+    if (target.dataset.readerGroup==='explainables') {
       assert.match(popup.textContent,/作者解释：横坐标仍是 x/);
       assert.doesNotMatch(popup.textContent,/冻结定义/,'catalog formal must not replace author explanation');
     }
-    if (link.textContent==='看例题') assert.match(popup.textContent,/保持 2，把 3 改为 -3/);
-    if (link.textContent==='看易错点') assert.match(popup.textContent,/不要同时改变实部符号/);
+    if (target.dataset.readerGroup==='examples') assert.match(popup.textContent,/保持 2，把 3 改为 -3/);
+    if (target.dataset.readerGroup==='annotations') assert.match(popup.textContent,/不要同时改变实部符号/);
     const ids=[...w.document.querySelectorAll('[id]')].map(node=>node.id);
     assert.equal(new Set(ids).size,ids.length,'source anchors remain unique');
     const close=popup.querySelector('[data-reader-popup-close]');assert.ok(close);close.click();
@@ -92,6 +102,6 @@ try {
     assert.equal(w.document.getElementById(target.id),target);
   }
   assert.equal(Object.keys(w.__DATA__.concepts).length,0,'links use current reader projection');
-  process.stdout.write(JSON.stringify({links:links.length,opened,author_explanation:true}));
+  process.stdout.write(JSON.stringify({links:links.length,collapsedGroups,author_explanation:true}));
   }
 } finally { w.close(); }

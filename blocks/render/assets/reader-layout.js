@@ -303,7 +303,8 @@
         if(bodyCount>=2) {
           var details=element(doc,'details','reader-example-alternative');
           details.open=false;
-          var summary=element(doc,'summary');summary.textContent='步骤整理与补充依据 · '+groupTitle(group);
+          var name=groupTitle(group),summary=element(doc,'summary');
+          summary.textContent='步骤整理与补充依据'+(name===target.getAttribute('data-reader-topic-title')?'':' · '+name);
           details.appendChild(summary);target.appendChild(details);details.appendChild(group);
         } else target.appendChild(group);
       } else {
@@ -485,13 +486,10 @@
       // A topic made only for one structured example already has its owner
       // disclosure. Reuse it rather than adding a second control around it.
       var substantive=Array.prototype.filter.call(topic.children,function(node){return !node.matches('.reader-topic-title');});
-      if(substantive.length===1&&substantive[0].matches('details.reader-structured-example[data-reader-group="examples"]')) {
-        var owner=substantive[0],heading=topic.querySelector(':scope > .reader-topic-title');
-        owner.classList.add('reader-example-disclosure');owner.setAttribute('data-reader-disclosure','example');
-        if(heading){var ownerSummary=owner.querySelector(':scope > summary');ownerSummary.textContent='';ownerSummary.appendChild(heading);}
-        return;
-      }
-      var title=topic.querySelector(':scope > .reader-topic-title'),details=disclosure(topic.ownerDocument,'example',topic.getAttribute('data-reader-topic-title')||'例题');
+      var reuse=substantive.length===1&&substantive[0].matches('details.reader-structured-example[data-reader-group="examples"]');
+      var title=topic.querySelector(':scope > .reader-topic-title');
+      var details=reuse?substantive[0]:disclosure(topic.ownerDocument,'example',topic.getAttribute('data-reader-topic-title')||'例题');
+      if(reuse){details.classList.add('reader-example-disclosure');details.setAttribute('data-reader-disclosure','example');}
       var summary=details.querySelector('summary');
       if(title){summary.textContent='';summary.appendChild(title);}
       // The authored EXAMPLE anchor now labels a native expansion control.
@@ -503,6 +501,11 @@
         while(link.firstChild)label.appendChild(link.firstChild);
         link.replaceWith(label);
       });
+      if(reuse)return;
+      var innerGroups=topic.querySelectorAll('details.reader-structured-example');
+      if(innerGroups.length===1 && groupTitle(innerGroups[0])===topic.getAttribute('data-reader-topic-title')){
+        innerGroups[0].querySelector(':scope > summary').textContent='题解与步骤';
+      }
       var remaining=Array.prototype.slice.call(topic.childNodes), protectedIndex=remaining.findIndex(function(node){return node.nodeType===1&&(node.matches('[data-teaching-main]')||node.querySelector('[data-teaching-main]'));});
       var end=protectedIndex<0?remaining.length:protectedIndex;
       topic.insertBefore(details,remaining[0]||null);
@@ -559,6 +562,17 @@
       while(source.firstChild)proof.appendChild(source.firstChild);source.replaceWith(proof);
     });
     foldBodyExamples(root);
+    root.querySelectorAll('details[data-reader-group="examples"]').forEach(function(group) {
+      var field=group.querySelector(':scope > [data-reader-pointer$="/label"]');
+      if(!field)return;
+      // Retain field identities and media, even when the summary displays the same label.
+      var topic=group.closest('[data-reader-topic-kind="example"]');
+      var titles=[readable(group.querySelector(':scope > summary')),topic && topic.getAttribute('data-reader-topic-title')];
+      if(titles.includes(readable(field)) && !field.querySelector('.reader-media')) field.hidden=true;
+      else Array.from(field.children).forEach(function(node){
+        if(!node.querySelector('.reader-media') && node.matches('p') && titles.includes(readable(node))) node.hidden=true;
+      });
+    });
     root.querySelectorAll('[data-reader-pointer="/body_markdown"], .markdown.body').forEach(foldProofContainer);
   }
 

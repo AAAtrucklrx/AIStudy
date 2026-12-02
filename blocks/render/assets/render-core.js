@@ -347,9 +347,7 @@
       if (ref.type === "CONCEPT") {
         var concept = concepts[ref.id];
         var label = ref.display || (concept && concept.name) || ref.id;
-        if (!concept) {
-          return '<span class="missing-ref" title="概念表里没有这个 id">' + escapeHtml(label) + "</span>";
-        }
+        if (!concept) return renderInline(label);
         return '<a class="concept" href="#concept=' + encodeURIComponent(ref.id) +
           '" data-concept-id="' + escapeHtml(ref.id) + '">' + renderInline(label) + "</a>";
       }
@@ -360,7 +358,7 @@
         return modelHtml(ref.id);
       }
       if (ref.type === "NOTE") {
-        return noteHtml(ref.id);
+        return noteHtml(ref.id, ref.display);
       }
       if (ref.type === "EXPLAIN") {
         return explainHtml(ref.id, ref.display);
@@ -440,13 +438,9 @@
     }
 
     /** 正文里那个"带编号的小圆点" + 紧跟其后的就地展开批注。 */
-    function noteHtml(id) {
+    function noteHtml(id, display) {
       var note = unitCtx && unitCtx.notes ? unitCtx.notes[id] : null;
-      if (!note) {
-        // 没有上下文（node 侧单独渲染一段文本时就是这样）→ 退回老样子：跳转到批注区
-        return '<a class="note-badge" href="#note-' + encodeURIComponent(id) +
-          '" data-note-id="' + escapeHtml(id) + '" title="看批注">注</a>';
-      }
+      if (!note) return renderInline(display || '注');
       if (unitCtx.noteOrder.indexOf(id) < 0) unitCtx.noteOrder.push(id);
       var ordinal = unitCtx.noteOrder.indexOf(id) + 1;
       var kind = note.kind || "note";
@@ -472,10 +466,7 @@
     function explainHtml(id, display) {
       var item = unitCtx && unitCtx.explain ? unitCtx.explain[id] : null;
       var label = display || (item && item.name) || id;
-      if (!item) {
-        return '<span class="missing-ref" title="详解表里没有这一条">' +
-          escapeHtml(label) + "</span>";
-      }
+      if (!item) return renderInline(label);
       if (unitCtx.explainOrder.indexOf(id) < 0) unitCtx.explainOrder.push(id);
       if (popDepth > 0) return '<span class="mk-inline">' + renderInline(label) + "</span>";
       var kind = item.kind === "theorem" ? "定理" : "公式";
@@ -927,42 +918,68 @@
         mounts.forEach(function(m){(m.edge==='before'?before:after).push(readerMountHtml(m));});
         mounts=[];
       }
-      var content = readerMarkdown.renderReaderField(parsed,mounts,readerMountHtml,{inline:tag==='h1',bareMath:!!katex,mathHtml:mathHtml,teachingRoles:(readerPresentation||{}).roles,disclosureRole:block.group==='examples'?'worked_example':''});
+      var content = readerMarkdown.renderReaderField(parsed,mounts,readerMountHtml,{inline:tag==='h1',bareMath:!!katex,mathHtml:mathHtml,renderInline:renderInline,teachingRoles:(readerPresentation||{}).roles,disclosureRole:block.group==='examples'?'worked_example':''});
       return before.join('')+'<' + tag + ' class="reader-block markdown" data-reader-pointer="' + escapeHtml(block.json_pointer) +
         '" data-reader-block="' + escapeHtml(block.block_id) + '"' + step + (extra || "") + '>' +
         (block.group === "title" ? "" : '<span class="reader-field-label">' + escapeHtml(block.field_label) + '</span>') +
         content + '</' + tag + '>'+after.join('');
     }
 
-    function learningCheckHtml(blocks, check) {
-      var out = ['<details class="reader-group learning-check" data-reader-group="learning_checks" data-reader-owner="' + escapeHtml(check.id) + '" id="' + escapeHtml(blocks[0].anchor) +
-        '" data-learning-check="' + escapeHtml(check.id) + '" data-check-config="' + escapeHtml(JSON.stringify(check)) + '">',
-        '<summary>随文自测 · 派生练习</summary>'];
+    function hasCheckBindings(check, optionBlocks, feedbackBlocks) {
+      if (!check || !check.scoring || !Array.isArray(check.scoring.accepted_inputs)) return false;
+      if (check.scoring.normalization === 'casefold' && !check.casefold_map) return false;
+      var feedback = check.misconception_feedback;
+      if (!Array.isArray(feedback) || feedback.length !== feedbackBlocks.length || !feedback.every(function (row, i) {
+        return row && row.id && Array.isArray(row.inputs) && feedbackBlocks[i].json_pointer.endsWith('/misconception_feedback/' + i + '/feedback');
+      })) return false;
+      if (check.kind !== 'choice') return optionBlocks.length === 0;
+      var options = check.input_spec && check.input_spec.options;
+      return Array.isArray(options) && options.length > 0 && options.length === optionBlocks.length && options.every(function (row, i) {
+        return row && row.id && optionBlocks[i].json_pointer.endsWith('/input_spec/options/' + i + '/label');
+      });
+    }
+    function learningCheckHtml(blocks, check, anchor) {
+      var questionBlocks = [];
       var hintBlocks = [], answerBlocks = [], feedbackBlocks = [], optionBlocks = [];
       blocks.forEach(function (block) {
         var p = block.json_pointer;
         if (/\/hints\//.test(p)) hintBlocks.push(block);
         else if (/\/answer$/.test(p)) answerBlocks.push(block);
-        else if (/\/misconception_feedback\//.test(p)) feedbackBlocks.push(block);
-        else if (/\/input_spec\/options\//.test(p)) optionBlocks.push(block);
-        else out.push(readerBlockHtml(block));
+        else if (/\/misconception_feedback\/|\/feedback(?:\/|$)/.test(p)) feedbackBlocks.push(block);
+        else if (/\/options\/\d+(?:\/label)?$/.test(p)) optionBlocks.push(block);
+        else questionBlocks.push(block);
       });
-      if (check.kind === "choice" || check.kind === "boolean") {
-        out.push('<fieldset style="min-width:0"><legend>选择你的答案</legend>');
-        if (check.kind === "choice") {
-          check.input_spec.options.forEach(function (option, i) {
-            out.push('<label style="display:block;overflow-wrap:anywhere"><input type="radio" data-check-input name="' + escapeHtml(blocks[0].anchor) +
-              '" value="' + escapeHtml(option.id) + '">' + readerBlockHtml(optionBlocks[i]) + '</label>');
-          });
-        } else {
-          out.push('<label><input type="radio" data-check-input name="' + escapeHtml(blocks[0].anchor) + '" value="true">正确</label> ' +
-            '<label><input type="radio" data-check-input name="' + escapeHtml(blocks[0].anchor) + '" value="false">错误</label>');
-        }
+      // Older snapshots can contain only part of the scoring metadata.
+      // Bind controls only when each value and feedback branch has its own visible block.
+      if (!hasCheckBindings(check, optionBlocks, feedbackBlocks)) check = null;
+      var grading = check ? ' data-learning-check="' + escapeHtml(check.id) + '" data-check-config="' + escapeHtml(JSON.stringify(check)) + '"' : '';
+      var out = ['<details class="reader-group learning-check" data-reader-group="learning_checks" data-reader-owner="' + escapeHtml(blocks[0].owner_id) +
+        '" id="' + escapeHtml(anchor) + '"' + grading + '><summary>随文自测</summary>'];
+      questionBlocks.forEach(function (block) { out.push(readerBlockHtml(block)); });
+      if (optionBlocks.length && (!check || check.kind === "choice")) {
+        out.push('<fieldset class="check-options"><legend>选择你的答案</legend>');
+        optionBlocks.forEach(function (block) {
+          var index = Number(block.json_pointer.match(/\/options\/(\d+)/)[1]);
+          var letter = index < 26 ? String.fromCharCode(65 + index) : String(index + 1);
+          var value = check ? check.input_spec.options[index].id : letter;
+          var hasLetter = new RegExp('^\\s*(?:选项\\s*)?' + letter + '\\s*[.．、:：)）]', 'i').test(block.markdown);
+          out.push('<label class="check-option"><input type="radio"' + (check ? ' data-check-input' : '') + ' name="' + escapeHtml(anchor) +
+            '" value="' + escapeHtml(value) + '">' + (hasLetter ? '' : '<span class="check-letter">' + letter + '.</span>') + readerBlockHtml(block) + '</label>');
+        });
         out.push('</fieldset>');
-      } else {
+      } else if (check && check.kind === "boolean") {
+        out.push('<fieldset><legend>选择你的答案</legend><label><input type="radio" data-check-input name="' + escapeHtml(anchor) + '" value="true">正确</label> ' +
+          '<label><input type="radio" data-check-input name="' + escapeHtml(anchor) + '" value="false">错误</label></fieldset>');
+      } else if (check) {
         var label = check.kind === "numeric" ? "输入数值" : check.kind === "self_explanation" ? "写下你的理由（自行对照）" : "补出关键一步";
         out.push('<label style="display:block">' + label + '<textarea data-check-input rows="2" style="display:block;width:100%;max-width:100%;box-sizing:border-box"' +
           (check.kind === "numeric" ? ' inputmode="decimal"' : '') + '></textarea></label>');
+      }
+      if (!check) {
+        if (hintBlocks.length) out.push('<details class="check-hints"><summary>查看提示</summary>' + hintBlocks.map(function (b) { return readerBlockHtml(b); }).join('') + '</details>');
+        if (answerBlocks.length || feedbackBlocks.length) out.push('<details data-check-solution><summary>查看答案与解析</summary>' +
+          answerBlocks.concat(feedbackBlocks).map(function (b) { return readerBlockHtml(b); }).join('') + '</details>');
+        return out.join('') + '</details>';
       }
       out.push('<button type="button" data-check-action="submit">' + (check.kind === "self_explanation" ? "完成作答并自评" : "检查答案") + '</button> ' +
         '<button type="button" data-check-action="hint" disabled>查看下一条提示</button>',
@@ -971,7 +988,7 @@
         out.push(readerBlockHtml(block, ' data-check-feedback="' + escapeHtml(check.misconception_feedback[i].id) + '" hidden'));
       });
       hintBlocks.forEach(function (block, i) { out.push(readerBlockHtml(block, ' data-check-hint="' + i + '" hidden')); });
-      out.push('<details data-check-solution hidden><summary>查看解法' + (check.kind === "self_explanation" ? '与自评依据' : '') + '</summary>');
+      out.push('<details data-check-solution hidden><summary>' + (check.kind === "self_explanation" ? '查看答案与自评依据' : '查看答案与解析') + '</summary>');
       answerBlocks.forEach(function (block) { out.push(readerBlockHtml(block)); });
       out.push('</details></details>');
       return out.join("");
@@ -1098,10 +1115,9 @@
         if (first.group === "learning_checks") {
           var checks = (document.learning_checks || []).filter(function (row) { return row.id === first.owner_id; });
           var questions = groups.filter(function (group) { return group[0].group === "learning_checks" && group[0].owner_id === first.owner_id; });
-          if (checks.length === 1 && questions.length === 1) { out.push(learningCheckHtml(blocks,checks[0])); return; }
           if (questions.length > 1) groupAnchor += "-question-" + first.json_pointer.split("/")[2];
-          // Keep the question, hints and answer readable when scoring metadata
-          // is absent or ambiguous. Never borrow another question's grading.
+          var check = checks.length === 1 && questions.length === 1 ? checks[0] : null;
+          out.push(learningCheckHtml(blocks, check, groupAnchor)); return;
         }
         out.push('<' + tag + ' class="reader-group' + (support ? ' reader-support-item' : '') + '" data-reader-group="' + escapeHtml(first.group) +
           '" data-reader-owner="' + escapeHtml(first.owner_id) + '" id="' + escapeHtml(groupAnchor) + '"' +
@@ -1115,11 +1131,8 @@
             var titleField = blocks.find(function (block) { return /\/(title|name|label)$/.test(block.json_pointer); });
             out.push(readerSupportSummary(supportKind, titleField ? titleField.markdown || titleField.raw_text : '', groupAnchor));
           } else {
-            out.push('<summary>' + escapeHtml(first.group === 'learning_checks' ? '随文自测' : first.field_label) + '</summary>');
+            out.push('<summary>' + escapeHtml(first.field_label) + '</summary>');
           }
-        }
-        if (first.group === "learning_checks") {
-          out.push('<p>本题暂不支持自动评分，请对照答案自查。</p>');
         }
         var reviewKey = "";
         blocks.forEach(function (block) {

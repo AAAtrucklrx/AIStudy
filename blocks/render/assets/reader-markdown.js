@@ -7,6 +7,12 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
   function escapeHtml(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+  // Resolved references are already ordinary links in the frozen projection.
+  // Keep leftover markers in one source-mapped slot, including inside table cells.
+  var unresolvedReference = /\[\[(CONCEPT|EXPLAIN|NOTE)\s*:\s*([^\]|]*?)(?:\|([^\]]*?))?\s*\]\]/;
+  function referenceLabel(type, id, display) {
+    return (display || '').trim() || (type === 'NOTE' ? '注' : id.trim());
+  }
   function cpLength(s) { return Array.from(s).length; }
   function projectedMap(markdown, field) {
     var raw = field.raw_text === undefined ? markdown : field.raw_text;
@@ -45,7 +51,7 @@
     }
     return {text:out,map:map};
   }
-  function protectMath(text, map) {
+  function protectInlineSpans(text, map) {
     var ranges=[], offset=0, fence=null, listIndent=null;
     text.split(/(?<=\n)/).forEach(function(line) {
       var content=line.replace(/^(?: {0,3}> ?)+/,''), list=/^( *)(?:[-+*]|\d+[.)]) +/.exec(content);
@@ -63,6 +69,13 @@
     var spans=[];
     for(var i=0;i<text.length;) {
       if(inCode(i)) { i++;continue; }
+      if (text.startsWith('[[', i)) {
+        var marker = unresolvedReference.exec(text.slice(i));
+        if (marker && marker.index === 0) {
+          spans.push({start:i,end:i+marker[0].length,raw:marker[0],label:referenceLabel(marker[1],marker[2],marker[3])});
+          i+=marker[0].length; continue;
+        }
+      }
       var open='',close='';
       if(text.slice(i,i+2)==='\\(') {open='\\(';close='\\)';}
       else if(text.slice(i,i+2)==='\\[') {open='\\[';close='\\]';}
@@ -73,7 +86,7 @@
       spans.push({start:i,end:end+close.length,raw:text.slice(i,end+close.length)});i=end+close.length;
     }
     var prefix='\uE000READERMATH'; while(text.indexOf(prefix)>=0) prefix+='X';
-    var out='', result=[map[0]], cursor=0, math=[];
+    var out='', result=[map[0]], cursor=0, math=[], references=[];
     function append(start,end) {
       var from=cpLength(text.slice(0,start)), chars=Array.from(text.slice(start,end));out+=chars.join('');
       chars.forEach(function(_,n){result.push(map[from+n+1]);});
@@ -82,15 +95,17 @@
       append(cursor,span.start);var slot=prefix+index+'\uE001';out+=slot;
       var a=map[cpLength(text.slice(0,span.start))],b=map[cpLength(text.slice(0,span.end))];
       Array.from(slot).forEach(function(_,n){result.push(n===slot.length-1?b:a);});
-      math.push({slot:slot,raw:span.raw});cursor=span.end;
+      if (span.label !== undefined) references.push({slot:slot,raw:span.raw,label:span.label});
+      else math.push({slot:slot,raw:span.raw});
+      cursor=span.end;
     });
-    append(cursor,text.length);return {text:out,map:result,math:math};
+    append(cursor,text.length);return {text:out,map:result,math:math,references:references};
   }
   function parseReaderField(markdown, options) {
     options=options||{};var marked=options.marked;
     if(!marked || !marked.lexer) throw new Error('Local Marked lexer required');
     var field=options.field||{}, source=projectedMap(markdown,field);
-    var normal=normalize(markdown,source), prepared=protectMath(normal.text,normal.map);
+    var normal=normalize(markdown,source), prepared=protectInlineSpans(normal.text,normal.map);
     var tokens=marked.lexer(prepared.text,Object.assign({},marked.getDefaults(),{mangle:false,headerIds:false})), blocks=[],cursor=0;
     tokens.forEach(function(token,index){
       var start=prepared.text.indexOf(token.raw,cursor);
@@ -101,7 +116,7 @@
         target_pointer:field.json_pointer||'',owner_id:field.owner_id||'',token_index:index,token_type:token.type,
         source_start_cp:prepared.map[cpLength(prepared.text.slice(0,start))],source_end_cp:prepared.map[cpLength(prepared.text.slice(0,end))]});
     });
-    return {tokens:tokens,links:tokens.links||{},sourceMap:prepared.map,blocks:blocks,math:prepared.math,marked:marked,field:field};
+    return {tokens:tokens,links:tokens.links||{},sourceMap:prepared.map,blocks:blocks,math:prepared.math,references:prepared.references,marked:marked,field:field};
   }
   // Only an explicit numbered heading/definition in this same field can supply
   // a target. Duplicate numbers, code, math and existing links are never guessed.
@@ -232,12 +247,20 @@
   function renderReaderField(parsed, mounts, renderMount, options) {
     options=options||{};var marked=parsed.marked,renderer=new marked.Renderer();
     var codeRenderer=renderer.code,codespanRenderer=renderer.codespan;
-    function restoreCode(text) { parsed.math.forEach(function(item){text=text.split(item.slot).join(item.raw);});return text; }
+    function restoreCode(text) { parsed.math.concat(parsed.references).forEach(function(item){text=text.split(item.slot).join(item.raw);});return text; }
     renderer.code=function(text,language,escaped){return codeRenderer.call(this,restoreCode(text),language,escaped);};
     renderer.codespan=function(text){return codespanRenderer.call(this,restoreCode(text));};
-    renderer.html=function(raw){return escapeHtml(raw);};
-    renderer.link=function(href,title,text){return /^(?:https?:\/\/|#reader-[a-f0-9]{20}$)/i.test(href)?'<a href="'+escapeHtml(href)+'">'+text+'</a>':text+' ('+escapeHtml(href)+')';};
-    renderer.image=function(href,title,text){return escapeHtml(text)+' ('+escapeHtml(href)+')';};
+    function fillLabels(text, renderLabel) {
+      parsed.references.forEach(function(item) {
+        if (text.includes(item.slot)) text=text.split(item.slot).join(renderLabel(item.label));
+      });
+      return text;
+    }
+    function literal(text) { return fillLabels(escapeHtml(text), escapeHtml); }
+    renderer.text=function(text){return fillLabels(text, options.renderInline || escapeHtml);};
+    renderer.html=literal;
+    renderer.link=function(href,title,text){return /^(?:https?:\/\/|#reader-[a-f0-9]{20}$)/i.test(href)?'<a href="'+literal(href)+'">'+text+'</a>':text+' ('+literal(href)+')';};
+    renderer.image=function(href,title,text){return literal(text)+' ('+literal(href)+')';};
     function renderMath(item) {
       // Legacy authors sometimes put a reader reference inside a formula.
       // Keep its label in the mathematical expression (it may be a variable),
@@ -247,6 +270,7 @@
         links.push({label:label,anchor:anchor});
         return label;
       });
+      raw=raw.replace(new RegExp(unresolvedReference.source,'g'),function(_,type,id,display){return referenceLabel(type,id,display);});
       var html=options.mathHtml?options.mathHtml(raw):escapeHtml(raw);
       if (!links.length) return html;
       return html+'<span class="reader-math-references">'+links.map(function(link){

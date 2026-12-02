@@ -118,7 +118,7 @@
 .book-page .animation-poster { position: absolute; inset: 0; display: block; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; border-radius: 0; background: #fff; cursor: pointer; }
 .book-page .animation-poster[hidden] { display: none; }
 .book-page .animation-poster img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.book-page .animation-poster-play { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); padding: 12px 19px; border: 1px solid #c0d4ec; border-radius: 30px; background: #fffffff0; color: #215d9d; box-shadow: 0 3px 18px #284a6b22; font: 600 16px/1.5 var(--sans); }
+.book-page .animation-poster-play { position: absolute; right: 10px; bottom: 8px; padding: 4px 10px; border: 1px solid #c0d4ec; border-radius: 20px; background: #ffffffe6; color: #215d9d; box-shadow: 0 1px 5px #284a6b22; font: 600 13px/1.5 var(--sans); }
 .book-page .animation-player:fullscreen .animation-viewport { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .book-page .animation-player:fullscreen .animation-video { width: 100%; height: auto; max-height: 55dvh; object-fit: contain; }
 .book-page .animation-stage .animation-video { filter: none !important; background: #fff; }
@@ -191,8 +191,6 @@
 .book-page .lesson-media-rail .study-expanded .tlf-measure dd { font-size: 17px; }
 .book-page .lesson-media-rail .study-expanded .tlf-note, .book-page .lesson-media-rail .study-expanded .study-text-led-caption { display: block; }
 .book-page .lesson-media-rail .study-expanded .cm2-canvas { max-height: 58vh; }
-html:not([data-notes-tool]) .notes-toolbar > :not(.notes-collapse), html[data-notes-tool=read] .notes-toolbar > :not(.notes-collapse) { display: none; }
-.notes-toolbar:not(.is-collapsed):focus-within > :not(.notes-collapse) { display: revert !important; }
 .book-page .lesson-media-rail .study-tools { gap: 5px; margin-top: 9px; }
 .book-page .lesson-media-rail .study-camera-settings { margin-top: 9px; font-size: 12px; color: #607080; }
 .book-page .lesson-media-rail .study-camera-settings > summary { cursor: pointer; }
@@ -240,11 +238,4 @@ html:not([data-notes-tool]) .notes-toolbar > :not(.notes-collapse), html[data-no
   .book-page .study-parameter { font-size: 12px; grid-template-columns: minmax(75px,auto) minmax(50px,1fr) 58px; gap: 6px; }
   .book-page .study-visual button { min-height: 36px; }
   .book-page .animation-caption-layer { font-size: 15px; padding: 12px; }
-  /* Reading starts with the native collapse control only. Activating an
-     annotation tool reveals the existing toolbar without changing notes.js. */
-  html:not([data-notes-tool]) .notes-toolbar > :not(.notes-collapse),
-  html[data-notes-tool=read] .notes-toolbar > :not(.notes-collapse) { display: none; }
-  .notes-toolbar { right: 8px; bottom: 8px; max-width: calc(100vw - 16px); background: #fffffff2; box-shadow: 0 2px 12px #25476b14; }
-  .notes-toolbar:not(.is-collapsed):focus-within > :not(.notes-collapse) { display: revert !important; }
-  .notes-panel { right: 8px; bottom: 56px; }
 }

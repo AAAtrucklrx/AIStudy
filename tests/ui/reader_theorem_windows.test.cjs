@@ -103,3 +103,16 @@ test('a theorem popup mounts study scenes using its original unit scope',t=>{
  bodyLink(f,ids.refB).click();const win=popup(f,'商的共轭定理');assert.equal(win.querySelector('.reader-popup-body').dataset.mountedStudyUnit,'V');assert.equal(mounted,1);
  win.querySelector('[data-reader-popup-close]').click();assert.equal(disposed,1);
 });
+
+test('proof summary follows its own disclosure in the lesson and in a reference window',async t=>{
+ const f=fixture();finish(t,f);
+ bodyLink(f,ids.refB).click();
+ for (const proof of [f.d.getElementById(ids.a),popup(f,'商的共轭定理')].map(n=>n.querySelector('.reader-theorem-proof'))) {
+   const summary=proof.querySelector('summary');
+   for (const label of ['收起完整证明','展开完整证明']) {
+     const toggled=new Promise(resolve=>proof.addEventListener('toggle',resolve,{once:true}));
+     summary.click();await toggled;
+     assert.equal(summary.textContent,label);
+   }
+ }
+});

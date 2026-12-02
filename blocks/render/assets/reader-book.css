@@ -430,6 +430,7 @@
 .book-page .animation-action-title { color: var(--accent); }
 .book-page .animation-status { margin: 12px 0 15px; min-height: 17px; text-align: center; font-size: 11px; color: #879088; }
 .book-page .animation-controls { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 9px; margin: 0; }
+.book-page .animation-controls:has(> .animation-replay[hidden]) { grid-template-columns: 1.3fr 1fr; }
 .book-page .animation-button, .book-page .animation-step {
   border-color: #d7dfd8;
   background: #fbfcf9;
@@ -497,8 +498,8 @@
   }
 }
 .reader-popup {
-  width: min(400px, calc(100vw - 24px));
-  max-height: min(660px, calc(100dvh - var(--bookbar-height) - 26px));
+  width: min(400px, calc(100% - 24px));
+  max-height: min(660px, var(--reader-popup-room, 100dvh), calc(100dvh - var(--bookbar-height) - 26px));
   border-radius: 13px;
   font-family: var(--serif);
   font-size: 15px;

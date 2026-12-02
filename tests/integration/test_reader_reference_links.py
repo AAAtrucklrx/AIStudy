@@ -104,7 +104,8 @@ def test_offline_page_expands_explicit_concept_note_explanation_and_example(tmp_
     result=subprocess.run([shutil.which('node'),str(script),str(output)],capture_output=True,text=True,timeout=20)
     assert result.returncode==0,result.stdout+result.stderr
     checks=json.loads(result.stdout)
-    assert checks['links']==4 and checks['opened']==3 and checks['author_explanation']
+    assert checks['links']==4 and checks['author_explanation']
+    assert checks['collapsedGroups']==['references','explainables','examples','annotations']
 
 
 @pytest.mark.parametrize('mode', [True, False])
