@@ -1,0 +1,23 @@
+[Unit]
+Description=Starry AIStudy Catalog & Release Distribution Backend
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/starry
+EnvironmentFile=/opt/starry/.env
+ExecStart=/opt/starry/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8100 --workers 1 --proxy-headers
+Restart=on-failure
+RestartSec=3
+
+# 与同机 xiaowo-web 做好资源隔离
+MemoryMax=256M
+CPUQuota=50%
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

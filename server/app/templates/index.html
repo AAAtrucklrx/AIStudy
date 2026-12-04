@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Starry · AIStudy 伴学阅读器与在线书源</title>
+  <style>
+    :root {
+      --bg: #f6f8fb;
+      --card: #ffffff;
+      --ink: #172033;
+      --muted: #5a667a;
+      --line: #e2e8f0;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.6;
+    }
+    main { max-width: 920px; margin: 0 auto; padding: 40px 20px 64px; }
+    header { margin-bottom: 28px; }
+    h1 { margin: 0 0 8px; font-size: 28px; }
+    .sub { color: var(--muted); margin: 0; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 22px 24px;
+      margin-bottom: 20px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    .card h2 { margin: 0 0 14px; font-size: 18px; }
+    .catalog-box {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+      background: var(--accent-soft);
+      border: 1px solid #bfdbfe;
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .catalog-box code {
+      flex: 1;
+      font-size: 14px;
+      word-break: break-all;
+      color: #1e3a8a;
+    }
+    button, .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--accent);
+      color: #fff;
+      border: 0;
+      border-radius: 8px;
+      padding: 8px 14px;
+      font-size: 14px;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .btn.secondary { background: #e2e8f0; color: var(--ink); }
+    .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+    .item {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .meta { font-size: 13px; color: var(--muted); }
+    .sha { font-family: ui-monospace, monospace; font-size: 12px; color: var(--muted); word-break: break-all; }
+    .book-row {
+      border-top: 1px solid var(--line);
+      padding: 14px 0;
+    }
+    .book-row:first-child { border-top: 0; padding-top: 0; }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+    .chip {
+      font-size: 13px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #f1f5f9;
+      color: var(--ink);
+      text-decoration: none;
+    }
+    .empty { color: var(--muted); font-size: 14px; }
+    footer { margin-top: 28px; font-size: 13px; color: var(--muted); display: flex; justify-content: space-between; }
+    footer a { color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Starry · AIStudy 伴学阅读器</h1>
+      <p class="sub">桌面端安装包分发与在线教材书源</p>
+    </header>
+
+    <section class="card">
+      <h2>桌面端下载</h2>
+      <div id="release-meta" class="meta" style="margin-bottom: 12px;">正在加载最新版本…</div>
+      <div id="release-list" class="grid"></div>
+    </section>
+
+    <section class="card">
+      <h2>在线书源地址</h2>
+      <p class="meta" style="margin-top:0">新版桌面端已默认内置此地址；旧版可在「设置 → 书源清单地址」中粘贴：</p>
+      <div class="catalog-box">
+        <code id="catalog-url"></code>
+        <button id="copy-btn" type="button">复制地址</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>已上架教材</h2>
+      <div id="book-list" class="empty">正在加载书目…</div>
+    </section>
+
+    <footer>
+      <span>Starry Distribution Service</span>
+      <a href="/admin">管理后台</a>
+    </footer>
+  </main>
+
+  <script>
+    const catalogUrl = new URL('/catalog.json', window.location.origin).href;
+    document.getElementById('catalog-url').textContent = catalogUrl;
+    document.getElementById('copy-btn').addEventListener('click', async () => {
+      const btn = document.getElementById('copy-btn');
+      try {
+        await navigator.clipboard.writeText(catalogUrl);
+        btn.textContent = '已复制';
+        setTimeout(() => { btn.textContent = '复制地址'; }, 1500);
+      } catch {
+        btn.textContent = '请手动复制';
+      }
+    });
+
+    const PLATFORM_LABELS = {
+      'linux-appimage': 'Linux (AppImage)',
+      'linux-deb': 'Linux (Debian / Ubuntu .deb)',
+      'win-x64': 'Windows (x64)',
+      'macos-arm64': 'macOS (Apple Silicon)',
+      'macos-x64': 'macOS (Intel)',
+    };
+
+    function fmtSize(bytes) {
+      if (!bytes) return '';
+      if (bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+      return Math.max(1, Math.round(bytes / 1024)) + ' KB';
+    }
+
+    function el(tag, props, children) {
+      const node = document.createElement(tag);
+      if (props) Object.assign(node, props);
+      for (const child of children || []) {
+        if (typeof child === 'string') node.appendChild(document.createTextNode(child));
+        else if (child) node.appendChild(child);
+      }
+      return node;
+    }
+
+    async function loadReleases() {
+      const meta = document.getElementById('release-meta');
+      const list = document.getElementById('release-list');
+      try {
+        const res = await fetch('/releases/latest.json', { cache: 'no-cache' });
+        const data = await res.json();
+        if (!data.version || !data.artifacts.length) {
+          meta.textContent = '暂未发布桌面端安装包。';
+          return;
+        }
+        meta.textContent = `最新版本 ${data.version}${data.notes ? ' · ' + data.notes : ''}`;
+        list.textContent = '';
+        for (const item of data.artifacts) {
+          const card = el('div', { className: 'item' }, [
+            el('strong', { textContent: PLATFORM_LABELS[item.platform] || item.platform }),
+            el('div', { className: 'meta', textContent: `${item.filename} (${fmtSize(item.size_bytes)})` }),
+            el('div', { className: 'sha', textContent: `SHA-256: ${item.sha256.slice(0, 16)}…` }),
+            el('a', { className: 'btn', href: '/' + item.url, textContent: '下载安装包' }),
+          ]);
+          list.appendChild(card);
+        }
+      } catch {
+        meta.textContent = '版本信息加载失败，请稍后刷新。';
+      }
+    }
+
+    async function loadBooks() {
+      const root = document.getElementById('book-list');
+      try {
+        const res = await fetch('/catalog.json', { cache: 'no-cache' });
+        const data = await res.json();
+        if (!data.books || !data.books.length) {
+          root.textContent = '暂无已上架教材。';
+          return;
+        }
+        root.textContent = '';
+        for (const book of data.books) {
+          const chips = el('div', { className: 'chips' });
+          if (book.archive) {
+            chips.appendChild(el('a', { className: 'chip', href: '/' + book.archive.url, textContent: '整书 ZIP' }));
+          }
+          for (const ch of book.chapters || []) {
+            chips.appendChild(el('a', { className: 'chip', href: '/' + ch.url, textContent: `${ch.id} ${ch.title}` }));
+          }
+          root.appendChild(el('div', { className: 'book-row' }, [
+            el('strong', { textContent: `${book.title} (${book.id} · ${book.version})` }),
+            chips,
+          ]));
+        }
+      } catch {
+        root.textContent = '书目加载失败，请稍后刷新。';
+      }
+    }
+
+    loadReleases();
+    loadBooks();
+  </script>
+</body>
+</html>

@@ -8,7 +8,8 @@ export interface Settings {
 }
 type Stored = Omit<Settings,'apiKey'> & { encryptedKey: string };
 const defaults: Stored = {
-  encryptedKey:'', baseURL:'https://api.deepseek.com', model:'deepseek-flash', visionModel:'', catalogURL:''
+  encryptedKey:'', baseURL:'https://api.deepseek.com', model:'deepseek-flash', visionModel:'',
+  catalogURL:'https://starry.xn--fiqy8y78zk5k.com/catalog.json'
 };
 
 async function read(userData: string): Promise<Stored> {
