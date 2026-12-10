@@ -1,8 +1,9 @@
-import { app, BrowserWindow, dialog, ipcMain, session, shell, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, session, shell, type IpcMainInvokeEvent } from 'electron';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { importSlides, listSlides, pagePreview } from './slides.js';
 import { checkRelease, listBookUpdates, updateInstalledBook, validatedReleaseURL } from './update.js';
+import { loadBoard, saveBoard, saveBoardImage, readBoardImage, exportBoards, importBoards } from './board.js';
 import { submitFeedback } from './feedback.js';
 import { companionIPC } from './companion-ipc.js';
 import { finishRemovals, importBook, listBooks, removeBook } from './library.js';
@@ -74,6 +75,42 @@ async function open() {
   });
   handle('shelf:updates', () => listBookUpdates(userData));
   handle('shelf:update', id => updateInstalledBook(userData, id));
+  handle('clipboard:write-text', text => {
+    if (typeof text !== 'string') throw new Error('复制内容需要文本。');
+    clipboard.writeText(text);
+  });
+  handle('board:load', (book, unit) => loadBoard(userData, book, unit));
+  handle('board:save', board => saveBoard(userData, board));
+  handle('board:save-image', (book, input) => {
+    // Normalize clipboard encodings to PNG before the workspace stores them.
+    const maxBytes = 32 * 1024 * 1024;
+    let image;
+    if (typeof input === 'string' && input.length <= Math.ceil(maxBytes * 4 / 3) + 64 &&
+        /^data:image\/(?:png|jpeg|webp);base64,/.test(input)) {
+      image = nativeImage.createFromDataURL(input);
+    } else if ((input instanceof Uint8Array || input instanceof ArrayBuffer) && input.byteLength <= maxBytes) {
+      image = nativeImage.createFromBuffer(Buffer.from(new Uint8Array(input)));
+    }
+    if (!image || image.isEmpty()) throw new Error('无法读取剪贴板图片，请使用有效的图片文件。');
+    return saveBoardImage(userData, book, image.toPNG());
+  });
+  handle('board:read-image', (book, path) => readBoardImage(userData, book, path));
+  handle('board:export', async book => {
+    const choice = await dialog.showSaveDialog(win!, {
+      title: '导出整书白板', defaultPath: '教材白板.zip', filters: [{name:'白板备份', extensions:['zip']}]
+    });
+    if (choice.canceled || !choice.filePath) return false;
+    await exportBoards(userData, book, choice.filePath);
+    return true;
+  });
+  handle('board:import', async book => {
+    const choice = await dialog.showOpenDialog(win!, {
+      title: '导入备份并替换这本书的白板', properties:['openFile'], filters:[{name:'白板备份', extensions:['zip']}]
+    });
+    if (choice.canceled) return false;
+    await importBoards(userData, book, choice.filePaths[0]);
+    return true;
+  });
   handle('feedback:submit', input => submitFeedback(input, app.getVersion()));
   companionIPC(handle,win,userData);
   await win.loadURL(home);

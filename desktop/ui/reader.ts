@@ -4,7 +4,112 @@ type Command = {unitId?:string; blockId?:string; conceptId?:string};
 type BookWindow = Window & { __DATA__?:{units?:Record<string,{title?:string}>; concepts?:Record<string,unknown>} };
 let refresh = () => {};
 let detach = () => {};
-const notify = (payload: unknown) => window.parent.postMessage(payload,'*'); // file: host has an opaque origin.
+const notify = (payload: object) => window.parent.postMessage({...payload, entryPath:address},'*'); // file: host has an opaque origin.
+
+function asElement(node: Node) {
+  return node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
+}
+
+function formulaSource(element: Element | null) {
+  return element?.querySelector('annotation[encoding="application/x-tex"]')?.textContent;
+}
+
+function readRange(original: Range) {
+  if (original.collapsed) return {text:'', isFormula:false};
+  const enclosing = asElement(original.commonAncestorContainer)?.closest('.katex');
+  const latex = formulaSource(enclosing ?? null);
+  if (latex) return {text:latex, isFormula:true};
+  const range = original.cloneRange();
+  // Selections often start in KaTeX's visual span, after its separate MathML annotation.
+  const firstMath = asElement(range.startContainer)?.closest('.katex');
+  const lastMath = asElement(range.endContainer)?.closest('.katex');
+  if (firstMath) range.setStartBefore(firstMath);
+  if (lastMath) range.setEndAfter(lastMath);
+  const content = range.cloneContents();
+  const mathNodes = content.querySelectorAll('.katex');
+  for (const math of mathNodes) {
+    const source = formulaSource(math);
+    if (!source) continue;
+    const delimiter = math.closest('.katex-display') ? '$$' : '$';
+    const marked = delimiter + source + delimiter;
+    math.replaceWith(marked);
+    if (mathNodes.length === 1 && content.textContent?.trim() === marked) return {text:source, isFormula:true};
+  }
+  for (const el of content.querySelectorAll('script,style,button,[aria-hidden="true"]')) el.remove();
+  for (const br of content.querySelectorAll('br')) br.replaceWith('\n');
+  for (const block of content.querySelectorAll('p,h1,h2,h3,h4,h5,h6,li,pre,tr,section,[data-reader-block]')) block.append('\n');
+  return {text:(content.textContent || '').replace(/\n{3,}/g,'\n\n').trim(), isFormula:false};
+}
+
+function bodySelection(doc: Document) {
+  const selection = doc.getSelection();
+  if (!selection?.rangeCount || selection.isCollapsed) return;
+  const range = selection.getRangeAt(0);
+  const main = doc.getElementById('content');
+  if (main?.contains(range.startContainer) && main.contains(range.endContainer)) return range;
+}
+
+function unitText(doc: Document) {
+  const main = doc.getElementById('content');
+  if (!main) return '';
+  const blocks = [...main.querySelectorAll('[data-reader-block]')];
+  const seen = new Set<string>();
+  return (blocks.length ? blocks : [main]).flatMap(block => {
+    const id = block.getAttribute('data-reader-block');
+    if (id && seen.has(id)) return [];
+    if (id) seen.add(id);
+    const range = doc.createRange();
+    range.selectNodeContents(block);
+    const {text,isFormula} = readRange(range);
+    return text ? [isFormula ? '$' + text + '$' : text] : [];
+  }).join('\n\n');
+}
+
+function bindGestures(doc: Document, win: Window, signal: AbortSignal) {
+  const options = {capture:true, passive:false, signal};
+  const editable = (target: EventTarget | null) =>
+    (target as Element | null)?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"])');
+  const position = (e: MouseEvent) => ({x:e.clientX / win.innerWidth, y:e.clientY / win.innerHeight});
+  doc.addEventListener('wheel', e => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const factor = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? win.innerHeight : 1;
+    notify({type:'board-gesture', gesture:{kind:'zoom', ...position(e), dx:0, dy:e.deltaY * factor}});
+  }, options);
+  let space = false;
+  let drag: {id:number; x:number; y:number} | null = null;
+  doc.addEventListener('keydown', e => {
+    if (e.code === 'Space' && !editable(e.target) && !(e.target as Element)?.closest?.('button,a[href],summary')) {
+      e.preventDefault();
+      space = true;
+    }
+  }, options);
+  doc.addEventListener('keyup', e => { if (e.code === 'Space') space = false; }, options);
+  win.addEventListener('blur', () => { space = false; drag = null; }, {signal});
+  doc.addEventListener('pointerdown', e => {
+    if (e.button !== 1 && !(space && e.button === 0)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    drag = {id:e.pointerId, x:e.screenX, y:e.screenY};
+    doc.documentElement.setPointerCapture(e.pointerId);
+  }, options);
+  doc.addEventListener('pointermove', e => {
+    if (!drag || drag.id !== e.pointerId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    // The frame moves during a pan, so its local event coordinates would feed back into the next delta.
+    const dx = e.screenX - drag.x, dy = e.screenY - drag.y;
+    drag.x = e.screenX;
+    drag.y = e.screenY;
+    notify({type:'board-gesture', gesture:{kind:'pan', ...position(e), dx, dy}});
+  }, options);
+  for (const event of ['pointerup','pointercancel','lostpointercapture'] as const) {
+    doc.addEventListener(event, e => {
+      if (drag?.id === e.pointerId) drag = null;
+    }, options);
+  }
+}
 
 function observeBook() {
   detach();
@@ -30,26 +135,21 @@ function observeBook() {
         .sort((a,b)=>distance(a.box,middle) - distance(b.box,middle))[0]?.p;
       return {id:node.dataset.readerBlock || '',text:(near || node).innerText.trim().slice(0,candidates.length === 1 ? 1500 : 750)};
     });
-    const range = doc!.getSelection();
-    let selection = range?.toString().trim() || '';
-    let selectionBlockId = '';
-    if (selection && range?.rangeCount) {
-      const selectedRange = range.getRangeAt(0);
-      const start = selectedRange.startContainer;
-      const startElement = start.nodeType === 1 ? start as Element : start.parentElement;
-      selectionBlockId = startElement?.closest<HTMLElement>('#content [data-reader-block]')?.dataset.readerBlock || '';
-      const common = selectedRange.commonAncestorContainer;
-      const element = common.nodeType === 1 ? common as Element : common.parentElement;
-      const formula = element?.closest('.katex')?.querySelector('annotation[encoding="application/x-tex"]');
-      if (formula?.textContent) selection = formula.textContent;
-    }
+    const range = bodySelection(doc!);
+    const {text:selection, isFormula:selectionIsFormula} = range ? readRange(range) : {text:'',isFormula:false};
+    const selectionBlockId = range ? asElement(range.startContainer)?.closest<HTMLElement>('[data-reader-block]')?.dataset.readerBlock || '' : '';
+    const rect = range?.getBoundingClientRect();
+    const selectionRect = rect && rect.height && rect.bottom >= 0 && rect.top <= win!.innerHeight ? {
+      x:Math.max(0, Math.min(1, (rect.left + rect.width / 2) / win!.innerWidth)),
+      y:Math.max(0, Math.min(1, rect.bottom / win!.innerHeight))
+    } : null;
     const activeVideo = lastVideo?.isConnected ? lastVideo : [...doc!.querySelectorAll('video')].find(v=>{
       const box = v.getBoundingClientRect(); return box.height > 0 && box.bottom > 0 && box.top < win!.innerHeight;
     });
     const concept = win!.location.hash.startsWith('#concept=') && doc!.querySelector('#drawer[aria-hidden="false"]')
       ? win!.location.hash.slice(9) : '';
     const context = {unitId,title:win!.__DATA__?.units?.[unitId]?.title || doc!.querySelector('#reader-current-unit')?.textContent || unitId,
-      blocks,selection:selection.slice(0,1000),selectionBlockId,concept,videoTime:activeVideo ? Math.floor(activeVideo.currentTime) : null};
+      blocks,selection,selectionIsFormula,selectionBlockId,selectionRect,concept,videoTime:activeVideo ? Math.floor(activeVideo.currentTime) : null};
     const serialized = JSON.stringify(context);
     if (serialized !== last) { last = serialized; notify({type:'reader-context',context}); }
   }
@@ -74,6 +174,16 @@ function observeBook() {
   const main = doc.getElementById('content');
   if (main) redraw.observe(main,{childList:true});
   redraw.observe(doc.documentElement,{attributes:true,attributeFilter:['data-reader-unit']});
+  bindGestures(doc, win, signal.signal);
+  doc.addEventListener('copy', e => {
+    const range = bodySelection(doc);
+    if (!range || !e.clipboardData) return;
+    const {text} = readRange(range);
+    if (text) {
+      e.clipboardData.setData('text/plain', text);
+      e.preventDefault();
+    }
+  }, {signal:signal.signal});
   doc.addEventListener('selectionchange',schedule,{signal:signal.signal});
   win.addEventListener('scroll',schedule,{signal:signal.signal,passive:true});
   win.addEventListener('resize',schedule,{signal:signal.signal});
@@ -135,7 +245,12 @@ async function control(command:Command) {
 
 window.addEventListener('message', async event=>{
   const data = event.data;
-  if (event.source !== window.parent || data?.type !== 'reader-control' || typeof data.requestId !== 'string') return;
+  if (event.source !== window.parent) return;
+  if (data?.type === 'reader-copy-unit') {
+    notify({type:'reader-unit-text', text:reader.contentDocument ? unitText(reader.contentDocument) : ''});
+    return;
+  }
+  if (data?.type !== 'reader-control' || typeof data.requestId !== 'string') return;
   try {
     await control(data.command);
     notify({type:'reader-controlled',requestId:data.requestId,ok:true});

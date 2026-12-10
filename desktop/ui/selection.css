@@ -1,0 +1,5 @@
+#selection-tools { position: fixed; z-index: 7; display: flex; gap: 2px; padding: 4px; border: 1px solid var(--line); background: #fffdf3; border-radius: 6px; box-shadow: 0 3px 12px #20372926; }
+#selection-tools button { padding: .3rem .55rem; font-size: 13px; border: 0; }
+#selection-tools #ask-selection { box-shadow: none; }
+#feedback-quote { margin: .5rem 0; border-left: 3px solid var(--line); padding-left: .75rem; max-height: 5rem; overflow: auto; overflow-wrap: anywhere; color: var(--muted); }
+#feedback-note { resize: vertical; }

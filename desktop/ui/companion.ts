@@ -1,3 +1,5 @@
+import { initBoard, type BoardAPI } from './board.js';
+import { initSelection, type SelectionAPI } from './selection.js';
 import { initSlides, type SlidesAPI, type SlideRef } from './slides.js';
 
 type Provider = 'deepseek' | 'dashscope' | 'siliconflow' | 'custom';
@@ -7,9 +9,9 @@ type ModelForm = Partial<ModelFields> & { provider: Provider; apiKey?: string };
 type ReaderContext = { unitId: string; title: string; blocks: { id: string; text: string }[]; selection: string; selectionBlockId: string; concept: string; videoTime: number | null };
 export type Command = { entry?: string; unitId?: string; blockId?: string; conceptId?: string; slidePage?: number; uploadId?: string };
 type History = { role: 'user' | 'assistant'; content: string };
-type Reader = { bookId: string; version: string; entry: string; origin: string; goToEntry(key: string): void };
+type Reader = { bookId: string; version: string; entry: string; entryPath: string; origin: string; goToEntry(key: string): void };
 type CatalogBook = { id: string; title: string; version: string; archive?: unknown; chapters: { id: string; title: string }[] };
-export interface CompanionAPI extends SlidesAPI {
+export interface CompanionAPI extends SlidesAPI, BoardAPI, SelectionAPI {
   settings(): Promise<Settings>;
   saveSettings(value: ModelForm): Promise<unknown>;
   testConnection(value: ModelForm): Promise<{ ok: boolean; message: string; latencyMs?: number }>;
@@ -24,7 +26,7 @@ export interface CompanionAPI extends SlidesAPI {
 }
 declare global {
   interface Window {
-    katex: { render(latex: string, element: HTMLElement, options: { throwOnError: boolean; displayMode: boolean; trust: boolean }): void };
+    katex: { renderToString(tex: string, options: Record<string, unknown>): string; render(latex: string, element: HTMLElement, options: { throwOnError: boolean; displayMode: boolean; trust: boolean }): void };
   }
 }
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -128,6 +130,8 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
   let running: { node: HTMLElement; answer: string } | null = null;
   let control: { id: string; command: Command; waiting: boolean; done(): void; fail(e: Error): void } | null = null;
 
+  const board = initBoard(api, follow);
+  const selection = initSelection(api, (source, markdown) => board.excerpt(source, markdown));
   const slides = initSlides(api, () => setMode('full'), prompt => {
     question.value = prompt;
     void submit();
@@ -176,12 +180,16 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
     });
   }
   window.addEventListener('message', event => {
-    if (!reader || event.origin !== reader.origin || event.source !== frame.contentWindow || !event.data) return;
+    if (!reader || event.origin !== reader.origin || event.source !== frame.contentWindow || event.data?.entryPath !== reader.entryPath) return;
     if (event.data.type === 'reader-context' && event.data.context) {
       context = readContext(event.data.context);
+      void board.bind(reader.bookId, context.unitId);
+      selection.update(event.data.context);
       updateChip();
       if (control?.waiting) postControl();
     }
+    if (event.data.type === 'board-gesture') board.gesture(event.data.gesture);
+    if (event.data.type === 'reader-unit-text') selection.copied(event.data.text);
     if (event.data.type === 'reader-controlled' && control && event.data.requestId === control.id) {
       if (event.data.ok) control.done();
       else control.fail(new Error(clip(event.data.error, 500) || '阅读器无法定位该引用。'));
@@ -448,9 +456,11 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
   return {
     bindReader(next: Reader) {
       if (reader?.bookId !== next.bookId || reader.version !== next.version) resetChat();
+      void board.leave(); selection.bind(next);
       reader = next; context = null; pinnedSelection = null; updateChip(); void slides.load(next.bookId);
     },
     leaveReader() {
+      void board.leave(); selection.bind(null);
       void slides.load(''); reader = null; context = null; control?.fail(new Error('阅读器已关闭。')); resetChat(); updateChip();
     }
   };

@@ -97,7 +97,7 @@ function openEntry(book: Book, version: string, entries: Entry[], entry: Entry) 
     const next = entries.find(item => item.key === chapterMenu.value);
     if (next) openEntry(book, version, entries, next);
   };
-  companion.bindReader({ bookId: book.id, version, entry: entry.key, origin, goToEntry: key => {
+  companion.bindReader({ bookId: book.id, version, entry: entry.key, entryPath:address.searchParams.get('entry')!, origin, goToEntry: key => {
     const target = entries.find(item => item.key === key);
     if (!target) throw new Error("教材中找不到章节 " + key);
     openEntry(book, version, entries, target);

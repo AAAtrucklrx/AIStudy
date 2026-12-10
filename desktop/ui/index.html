@@ -7,6 +7,8 @@
   <title>AIStudy · 我的书架</title>
   <link rel="stylesheet" href="../../node_modules/katex/dist/katex.min.css">
   <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./selection.css">
+  <script defer src="./marked.min.js"></script>
   <script defer src="../../node_modules/katex/dist/katex.min.js"></script>
 </head>
 <body>
@@ -34,10 +36,33 @@
       <button id="back-shelf" class="text-button" type="button">← 返回书架</button>
       <span id="reader-title"></span>
       <select id="reader-chapter" aria-label="切换阅读章节"></select>
+      <button id="copy-unit">复制正文</button>
       <button id="upload-slides">导入课件</button>
     </nav>
     <div id="reading-space">
-      <iframe id="reader-host" title="教材阅读器"></iframe>
+      <section id="board-panel" aria-label="阅读白板">
+        <div id="board-tools" role="group" aria-label="白板工具">
+          <div class="board-scale-tools">
+            <button id="board-zoom-out" type="button" aria-label="缩小白板">−</button>
+            <button id="board-scale" type="button" aria-label="恢复百分之百缩放">100%</button>
+            <button id="board-zoom-in" type="button" aria-label="放大白板">＋</button>
+          </div>
+          <button id="board-center" type="button">复位居中</button>
+          <button id="board-note" type="button">＋ 笔记</button>
+          <details id="board-backup"><summary>备份</summary><div>
+            <button id="board-export" type="button">导出整书白板</button>
+            <button id="board-import" type="button">导入整书白板…</button>
+          </div></details>
+        </div>
+        <div id="board-viewport" tabindex="0" aria-label="白板画布">
+          <div id="board-world">
+            <iframe id="reader-host" title="教材阅读器"></iframe>
+            <svg id="board-edges" aria-label="卡片连线"></svg>
+            <div id="board-cards"></div>
+          </div>
+        </div>
+        <div id="board-notice"><p id="board-status" role="status" hidden></p><button id="board-retry" type="button" hidden>重试</button></div>
+      </section>
       <section id="slides-panel" aria-label="课件预览" hidden>
         <header class="slides-heading"><h2>课件</h2><select id="slide-deck" aria-label="选择课件"></select></header>
         <div class="page-tools">
@@ -64,8 +89,20 @@
         </form>
       </aside>
     </div>
+    <div id="selection-tools" role="toolbar" aria-label="选区操作" hidden>
+      <button id="copy-selection">复制</button><button id="excerpt-selection">摘录到白板</button>
+      <button id="ask-selection" type="button">问桌宠</button><button id="report-selection">报错</button>
+    </div>
+    <dialog id="feedback-dialog">
+      <form id="feedback-form">
+        <header class="modal-heading"><h2>反馈教材问题</h2><button class="text-button" type="button" data-dismiss aria-label="关闭反馈">×</button></header>
+        <blockquote id="feedback-quote"></blockquote>
+        <label>问题说明<textarea id="feedback-note" rows="3" maxlength="2000" required></textarea></label>
+        <p id="feedback-status" role="status"></p>
+        <footer><button class="primary" type="submit">提交反馈</button></footer>
+      </form>
+    </dialog>
     <div id="pet-dock">
-      <button id="ask-selection" type="button" hidden>问桌宠</button>
       <button id="pet" type="button" aria-label="打开伴学助手" title="打开伴学助手，拖动可移动">
         <svg viewBox="0 0 62 62" aria-hidden="true">
           <ellipse class="pet-shadow" cx="31" cy="53" rx="17" ry="3" fill="#436049" opacity=".18"/>
