@@ -132,8 +132,9 @@ def _zip_readers(zf: zipfile.ZipFile, cfg: Settings, chapter_id: str) -> dict[Pu
     for info in infos:
         name = info.orig_filename.removesuffix("/")
         parts = name.split("/")
-        if len(parts) > 64 or any(not part or part.startswith(".") or UNSAFE_COMPONENT.search(part)
-                                  or len(part.encode("utf-8")) > 255 for part in parts):
+        if (len(parts) > 64 or len(name.encode("utf-8")) > 2048
+                or any(not part or part.startswith(".") or part.endswith((" ", "."))
+                       or UNSAFE_COMPONENT.search(part) or len(part.encode("utf-8")) > 255 for part in parts)):
             raise StorageError(f"ZIP 内包含不安全路径：{name!r}")
         key = name.casefold()
         if key in seen:

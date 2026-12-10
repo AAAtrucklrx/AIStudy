@@ -14,6 +14,7 @@ from typing import Annotated, Literal
 from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
+from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field, StringConstraints, ValidationError
 
@@ -33,6 +34,14 @@ from .storage import (
 )
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
+
+
+class SiteAssets(StaticFiles):
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "public, max-age=2592000"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
 
 
 class PublishToggle(BaseModel):
@@ -75,6 +84,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     store = Store(cfg.db_path)
 
     app = FastAPI(title="Starry Distribution Backend", version="0.1.0", docs_url=None, redoc_url=None)
+    app.mount("/static", SiteAssets(directory=TEMPLATES_DIR.parent / "static"), name="static")
     app.state.settings = cfg
     app.state.store = store
 
@@ -151,6 +161,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     def reader_entries(book: dict, requested: str | None = None) -> dict[str, tuple[str, Path]]:
         """Independent chapter uploads take precedence over the matching archive entry."""
+        def available_paths(relpath: str, digest: str) -> dict[str, Path]:
+            try:
+                return preview_entries(cfg, relpath, digest)
+            except StorageError:
+                # A legacy ZIP may lack a safe preview. Its sibling chapters can still open.
+                return {}
+
         prefix = f"packages/{book['id']}/{book['version']}/"
         entries = {}
         reserved = set(book["deleted_preview_entries"])
@@ -160,22 +177,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 continue
             reserved.add(key)
             if ch["published"] and (requested is None or requested == key):
-                paths = preview_entries(cfg, ch["relpath"], ch["sha256"])
+                paths = available_paths(ch["relpath"], ch["sha256"])
                 if key in paths:
                     entries[key] = (ch["title"], paths[key])
         if book["archive_relpath"] == prefix + "all.zip" and requested not in reserved:
-            for key, path in preview_entries(cfg, book["archive_relpath"], book["archive_sha256"]).items():
+            for key, path in available_paths(book["archive_relpath"], book["archive_sha256"]).items():
                 if key not in reserved and (requested is None or key == requested):
                     entries[key] = ("整书" if key == "all" else key, path)
         return entries
 
+    @app.get("/api/library")
+    def public_library() -> JSONResponse:
+        catalog = store.build_public_catalog()
+        for row in catalog["books"]:
+            book = store.get_book(row["id"])
+            entries = {}
+            if book and book["published"] and book["version"] == row["version"]:
+                entries = reader_entries(book)
+            row["ready"] = bool(entries)
+            row["reader_chapters"] = [
+                {"id": key, "title": title} for key, (title, _path) in entries.items() if key != "all"
+            ]
+        return JSONResponse(catalog, headers={"Cache-Control": "no-cache"})
+
     @app.get("/read/{book_id}", response_class=HTMLResponse)
     def online_reader(book_id: str, chapter: str | None = None) -> HTMLResponse:
         book = current_book(book_id)
-        try:
-            entries = reader_entries(book)
-        except StorageError as exc:
-            raise HTTPException(404, "预览文件不可用。") from exc
+        entries = reader_entries(book)
         selected = chapter if chapter is not None else ("all" if "all" in entries else next(iter(entries), None))
         if selected not in entries:
             raise HTTPException(404, "章节未上架。")

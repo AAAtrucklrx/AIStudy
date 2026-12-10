@@ -3,225 +3,105 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Starry · AIStudy 伴学阅读器与在线书源</title>
-  <style>
-    :root {
-      --bg: #f6f8fb;
-      --card: #ffffff;
-      --ink: #172033;
-      --muted: #5a667a;
-      --line: #e2e8f0;
-      --accent: #2563eb;
-      --accent-soft: #eff6ff;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
-      background: var(--bg);
-      color: var(--ink);
-      line-height: 1.6;
-    }
-    main { max-width: 920px; margin: 0 auto; padding: 40px 20px 64px; }
-    header { margin-bottom: 28px; }
-    h1 { margin: 0 0 8px; font-size: 28px; }
-    .sub { color: var(--muted); margin: 0; }
-    .card {
-      background: var(--card);
-      border: 1px solid var(--line);
-      border-radius: 14px;
-      padding: 22px 24px;
-      margin-bottom: 20px;
-      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-    }
-    .card h2 { margin: 0 0 14px; font-size: 18px; }
-    .catalog-box {
-      display: flex;
-      gap: 10px;
-      align-items: center;
-      flex-wrap: wrap;
-      background: var(--accent-soft);
-      border: 1px solid #bfdbfe;
-      border-radius: 10px;
-      padding: 12px 14px;
-    }
-    .catalog-box code {
-      flex: 1;
-      font-size: 14px;
-      word-break: break-all;
-      color: #1e3a8a;
-    }
-    button, .btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      background: var(--accent);
-      color: #fff;
-      border: 0;
-      border-radius: 8px;
-      padding: 8px 14px;
-      font-size: 14px;
-      text-decoration: none;
-      cursor: pointer;
-    }
-    .btn.secondary { background: #e2e8f0; color: var(--ink); }
-    .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
-    .item {
-      border: 1px solid var(--line);
-      border-radius: 10px;
-      padding: 14px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-    .meta { font-size: 13px; color: var(--muted); }
-    .sha { font-family: ui-monospace, monospace; font-size: 12px; color: var(--muted); word-break: break-all; }
-    .book-row {
-      border-top: 1px solid var(--line);
-      padding: 14px 0;
-    }
-    .book-row:first-child { border-top: 0; padding-top: 0; }
-    .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-    .chip {
-      font-size: 13px;
-      padding: 4px 10px;
-      border-radius: 999px;
-      background: #f1f5f9;
-      color: var(--ink);
-      text-decoration: none;
-    }
-    .empty { color: var(--muted); font-size: 14px; }
-    footer { margin-top: 28px; font-size: 13px; color: var(--muted); display: flex; justify-content: space-between; }
-    footer a { color: var(--muted); }
-  </style>
+  <meta name="theme-color" content="#f6f4eb">
+  <meta name="description" content="在 Starry 在线书库免安装阅读交互教材，或下载 AIStudy 桌面端，用无限白板记录思路，与 AI 一起研读课件。">
+  <title>Starry · AIStudy | 交互教材与在线书库</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/portal.css?v=1">
+  <script defer src="/static/portal.js?v=1"></script>
 </head>
 <body>
-  <main>
-    <header>
-      <h1>Starry · AIStudy 伴学阅读器</h1>
-      <p class="sub">桌面端安装包分发与在线教材书源</p>
-    </header>
-
-    <section class="card">
-      <h2>桌面端下载</h2>
-      <div id="release-meta" class="meta" style="margin-bottom: 12px;">正在加载最新版本…</div>
-      <div id="release-list" class="grid"></div>
-    </section>
-
-    <section class="card">
-      <h2>在线书源地址</h2>
-      <p class="meta" style="margin-top:0">新版桌面端已默认内置此地址；旧版可在「设置 → 书源清单地址」中粘贴：</p>
-      <div class="catalog-box">
-        <code id="catalog-url"></code>
-        <button id="copy-btn" type="button">复制地址</button>
+  <a class="skip-link" href="#content">跳到正文</a>
+  <header class="masthead">
+    <div class="wrap masthead-inner">
+      <a href="/" class="brand" aria-label="Starry · AIStudy 首页">
+        <span class="book-mark" aria-hidden="true"><i></i></span>
+        <span>Starry <small>· AIStudy</small></span>
+      </a>
+      <nav aria-label="主导航">
+        <a href="#features">产品亮点</a><a href="#library">在线书库</a><a href="#downloads">客户端下载</a>
+      </nav>
+    </div>
+  </header>
+  <main id="content">
+    <section class="hero">
+      <div class="wrap hero-inner">
+        <div class="hero-copy">
+          <h1>让教材成为<br>一本活讲义<span class="full-stop">。</span></h1>
+          <p>在无限白板上展开书页，边读边记，与 AI 对照课件提问。公式、图解与交互动画，都在讲义里。</p>
+          <div class="hero-actions">
+            <a href="#downloads" class="button primary" id="download-cta"><span class="download-icon" aria-hidden="true">↓</span><span>下载桌面端</span></a>
+            <a href="#library" class="button outline">直接在线看书 <span aria-hidden="true">→</span></a>
+          </div>
+        </div>
+        <figure class="showcase" aria-label="桌面端实景展示">
+          <div class="screen">
+            <img id="showcase-image" src="/static/showcase/01-open-default.png" width="1366" height="820" alt="无限白板中的线性代数讲义，书页与笔记空间并排展开" fetchpriority="high">
+          </div>
+          <figcaption>
+            <div class="showcase-switch" role="group" aria-label="切换桌面端展示">
+              <button type="button" aria-pressed="true" data-image="01-open-default.png" data-alt="无限白板中的线性代数讲义，书页与笔记空间并排展开">白板阅读</button>
+              <button type="button" aria-pressed="false" data-image="04-chat-floating.png" data-alt="浮在讲义旁的 AI 伴学对话窗口">伴学悬浮窗</button>
+              <button type="button" aria-pressed="false" data-image="05-chat-docked.png" data-alt="讲义、课件与伴学对话停靠的三栏工作区">三栏停靠</button>
+            </div>
+            <a href="/static/showcase/01-open-default.png" id="showcase-full" target="_blank" rel="noopener" aria-label="在新标签页查看当前展示原图">原图 ↗</a>
+          </figcaption>
+        </figure>
       </div>
     </section>
 
-    <section class="card">
-      <h2>已上架教材</h2>
-      <div id="book-list" class="empty">正在加载书目…</div>
+    <section class="wrap features" id="features" aria-labelledby="feature-heading">
+      <h2 id="feature-heading">读书，也整理思路</h2>
+      <div class="feature-grid">
+        <article>
+          <span class="feature-icon board-icon" aria-hidden="true"></span>
+          <h3>无限白板与贴图笔记</h3>
+          <p>把书页、截图和笔记放在一张白板上，拖开空间，写下自己的推导。</p>
+        </article>
+        <article>
+          <span class="feature-icon slides-icon" aria-hidden="true"></span>
+          <h3>AI 伴学与 PPT 对照</h3>
+          <p>把课件停靠在讲义旁，选中读不懂的一段，带着上下文与 AI 讨论。</p>
+        </article>
+        <article>
+          <span class="feature-icon leaf-icon" aria-hidden="true"></span>
+          <h3>离线阅读与开源书源</h3>
+          <p>从书架下载整书或单章，离线也能翻读。教材 ZIP 可单独保存。</p>
+        </article>
+      </div>
+      <div class="getting-started">
+        <h3>桌面端上手</h3>
+        <ol>
+          <li>下载并安装客户端</li>
+          <li>打开书架，下载教材</li>
+          <li>在设置中填入 API Key，启用伴学</li>
+        </ol>
+      </div>
     </section>
 
-    <footer>
-      <span>Starry Distribution Service</span>
-      <a href="/admin">管理后台</a>
-    </footer>
+    <section class="library" id="library" aria-labelledby="library-heading">
+      <div class="wrap split-section">
+        <div class="section-intro">
+          <h2 id="library-heading">在线书库</h2>
+          <p>翻开一本教材，直接在浏览器里开始阅读。</p>
+        </div>
+        <div id="book-list" class="book-list" aria-live="polite"><p class="state">正在载入书目…</p></div>
+      </div>
+    </section>
+
+    <section class="downloads" id="downloads" aria-labelledby="download-heading">
+      <div class="wrap split-section">
+        <div class="section-intro">
+          <h2 id="download-heading">桌面端下载</h2>
+          <p id="release-meta" aria-live="polite">正在载入最新版本…</p>
+        </div>
+        <div class="release-content">
+          <div id="release-list" class="release-list"></div>
+          <p id="release-notes" hidden></p>
+        </div>
+      </div>
+    </section>
   </main>
-
-  <script>
-    const catalogUrl = new URL('/catalog.json', window.location.origin).href;
-    document.getElementById('catalog-url').textContent = catalogUrl;
-    document.getElementById('copy-btn').addEventListener('click', async () => {
-      const btn = document.getElementById('copy-btn');
-      try {
-        await navigator.clipboard.writeText(catalogUrl);
-        btn.textContent = '已复制';
-        setTimeout(() => { btn.textContent = '复制地址'; }, 1500);
-      } catch {
-        btn.textContent = '请手动复制';
-      }
-    });
-
-    const PLATFORM_LABELS = {
-      'linux-appimage': 'Linux (AppImage)',
-      'linux-deb': 'Linux (Debian / Ubuntu .deb)',
-      'win-x64': 'Windows (x64)',
-      'macos-arm64': 'macOS (Apple Silicon)',
-      'macos-x64': 'macOS (Intel)',
-    };
-
-    function fmtSize(bytes) {
-      if (!bytes) return '';
-      if (bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
-      return Math.max(1, Math.round(bytes / 1024)) + ' KB';
-    }
-
-    function el(tag, props, children) {
-      const node = document.createElement(tag);
-      if (props) Object.assign(node, props);
-      for (const child of children || []) {
-        if (typeof child === 'string') node.appendChild(document.createTextNode(child));
-        else if (child) node.appendChild(child);
-      }
-      return node;
-    }
-
-    async function loadReleases() {
-      const meta = document.getElementById('release-meta');
-      const list = document.getElementById('release-list');
-      try {
-        const res = await fetch('/releases/latest.json', { cache: 'no-cache' });
-        const data = await res.json();
-        if (!data.version || !data.artifacts.length) {
-          meta.textContent = '暂未发布桌面端安装包。';
-          return;
-        }
-        meta.textContent = `最新版本 ${data.version}${data.notes ? ' · ' + data.notes : ''}`;
-        list.textContent = '';
-        for (const item of data.artifacts) {
-          const card = el('div', { className: 'item' }, [
-            el('strong', { textContent: PLATFORM_LABELS[item.platform] || item.platform }),
-            el('div', { className: 'meta', textContent: `${item.filename} (${fmtSize(item.size_bytes)})` }),
-            el('div', { className: 'sha', textContent: `SHA-256: ${item.sha256.slice(0, 16)}…` }),
-            el('a', { className: 'btn', href: '/' + item.url, textContent: '下载安装包' }),
-          ]);
-          list.appendChild(card);
-        }
-      } catch {
-        meta.textContent = '版本信息加载失败，请稍后刷新。';
-      }
-    }
-
-    async function loadBooks() {
-      const root = document.getElementById('book-list');
-      try {
-        const res = await fetch('/catalog.json', { cache: 'no-cache' });
-        const data = await res.json();
-        if (!data.books || !data.books.length) {
-          root.textContent = '暂无已上架教材。';
-          return;
-        }
-        root.textContent = '';
-        for (const book of data.books) {
-          const chips = el('div', { className: 'chips' });
-          if (book.archive) {
-            chips.appendChild(el('a', { className: 'chip', href: '/' + book.archive.url, textContent: '整书 ZIP' }));
-          }
-          for (const ch of book.chapters || []) {
-            chips.appendChild(el('a', { className: 'chip', href: '/' + ch.url, textContent: `${ch.id} ${ch.title}` }));
-          }
-          root.appendChild(el('div', { className: 'book-row' }, [
-            el('strong', { textContent: `${book.title} (${book.id} · ${book.version})` }),
-            chips,
-          ]));
-        }
-      } catch {
-        root.textContent = '书目加载失败，请稍后刷新。';
-      }
-    }
-
-    loadReleases();
-    loadBooks();
-  </script>
+  <footer class="wrap footer"><span>Starry · AIStudy 伴学阅读器</span><a href="/admin">管理后台 ↗</a></footer>
 </body>
 </html>

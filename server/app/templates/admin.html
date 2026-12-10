@@ -2,340 +2,73 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Starry 管理后台</title>
-  <style>
-    :root { --bg: #f8fafc; --card: #fff; --ink: #0f172a; --muted: #64748b; --line: #e2e8f0; --accent: #2563eb; --danger: #dc2626; }
-    * { box-sizing: border-box; }
-    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; background: var(--bg); color: var(--ink); }
-    main { max-width: 980px; margin: 0 auto; padding: 28px 20px 60px; }
-    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-    .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; margin-bottom: 18px; }
-    h1 { margin: 0 0 12px; font-size: 22px; }
-    h2 { margin: 0 0 12px; font-size: 16px; }
-    input, select, button { font-size: 14px; padding: 7px 10px; border-radius: 8px; border: 1px solid #cbd5e1; }
-    button { background: var(--accent); color: #fff; border: 0; cursor: pointer; }
-    button.secondary { background: #e2e8f0; color: var(--ink); }
-    button.danger { background: var(--danger); }
-    table { width: 100%; border-collapse: collapse; font-size: 14px; }
-    th, td { border-top: 1px solid var(--line); padding: 8px 6px; text-align: left; vertical-align: top; }
-    .status { font-size: 13px; color: var(--muted); min-height: 20px; margin-top: 8px; }
-    .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
-    label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
-    #feedback-list article { border-top: 1px solid var(--line); padding: 10px 0; }
-    #feedback-list p { white-space: pre-wrap; overflow-wrap: anywhere; }
-    #feedback-list details { color: var(--muted); font-size: 14px; margin-bottom: 8px; }
-  </style>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>书源与发布管理 · Starry</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/admin.css?v=1">
+  <script defer src="/static/admin.js?v=1"></script>
 </head>
 <body>
-  <main>
-    <div class="row" style="justify-content:space-between; margin-bottom:14px;">
-      <h1>Starry 书源与发布管理</h1>
-      <a href="/" style="font-size:14px; color:#2563eb;">返回公开页</a>
+  <header class="bar"><div class="shell bar-inner">
+    <a class="brand" href="/"><span class="mark" aria-hidden="true">✧</span>Starry <small>· AIStudy</small></a>
+    <div class="bar-actions"><a href="/">返回官网 ↗</a><button type="button" id="clear-btn" hidden>退出管理</button></div>
+  </div></header>
+  <main class="shell">
+    <div class="heading"><h1>书源与发布管理</h1><p id="global-status" role="status"></p></div>
+    <form class="panel login" id="login-form">
+      <label for="token-input">管理员令牌</label>
+      <div class="login-input"><input id="token-input" type="password" autocomplete="current-password" required placeholder="输入 STARRY_ADMIN_TOKEN"><button id="connect-btn" class="primary">连接并加载</button></div>
+    </form>
+    <div id="workspace" hidden>
+      <div class="overview">
+        <section class="panel">
+          <div class="panel-head"><h2>教材书目 <span id="books-count"></span></h2><button type="button" data-open="book-dialog">＋ 上传教材</button></div>
+          <div id="books-list"></div>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2>读者反馈</h2><select id="feedback-filter" aria-label="反馈处理状态"><option value="open">待处理</option><option value="resolved">已处理</option><option value="">全部反馈</option></select></div>
+          <div id="feedback-list"></div><p id="feedback-status" class="status" role="status"></p>
+        </section>
+      </div>
+      <section class="panel releases">
+        <div class="panel-head"><h2>桌面端安装包 <span id="releases-count"></span></h2><button type="button" data-open="release-dialog">＋ 上传安装包</button></div>
+        <table><thead><tr><th scope="col">平台</th><th scope="col">文件与版本</th><th scope="col">状态</th><th scope="col">管理操作</th></tr></thead><tbody id="releases-tbody"></tbody></table>
+      </section>
     </div>
-
-    <section class="card">
-      <h2>管理员令牌</h2>
-      <div class="row">
-        <input id="token-input" type="password" placeholder="输入 STARRY_ADMIN_TOKEN" style="flex:1; min-width:240px;">
-        <button id="connect-btn" type="button">连接并加载</button>
-        <button id="clear-btn" type="button" class="secondary">清除</button>
-      </div>
-      <div id="global-status" class="status"></div>
-    </section>
-
-    <section class="card">
-      <h2>上传教材包（整书或单章 ZIP）</h2>
-      <form id="book-form">
-        <div class="grid2">
-          <label>教材 ID (book_id)<input name="book_id" required placeholder="linear-algebra-trial"></label>
-          <label>教材标题<input name="title" required placeholder="线性代数"></label>
-          <label>版本号<input name="version" required placeholder="v1"></label>
-          <label>章节 ID（留空表示整书 ZIP）<input name="chapter_id" placeholder="CH01"></label>
-          <label>章节标题（单章时填）<input name="chapter_title" placeholder="向量"></label>
-          <label>ZIP 文件<input name="file" type="file" accept=".zip" required></label>
-        </div>
-        <div class="row" style="margin-top:12px;">
-          <button type="submit">上传教材 ZIP</button>
-        </div>
-      </form>
-      <div id="book-status" class="status"></div>
-    </section>
-
-    <section class="card">
-      <h2>上传桌面端安装包</h2>
-      <form id="release-form">
-        <div class="grid2">
-          <label>版本号<input name="version" required placeholder="0.1.0"></label>
-          <label>平台
-            <select name="platform" required>
-              <option value="linux-appimage">linux-appimage</option>
-              <option value="linux-deb">linux-deb</option>
-              <option value="win-nsis">Windows 安装包（NSIS）</option>
-              <option value="win-x64">win-x64</option>
-              <option value="macos-arm64">macos-arm64</option>
-              <option value="macos-x64">macos-x64</option>
-            </select>
-          </label>
-          <label>更新说明<input name="notes" placeholder="首次发布"></label>
-          <label>安装包文件<input name="file" type="file" required></label>
-        </div>
-        <div class="row" style="margin-top:12px;">
-          <button type="submit">上传安装包</button>
-        </div>
-      </form>
-      <div id="release-status" class="status"></div>
-    </section>
-
-    <section class="card">
-      <h2>教材列表</h2>
-      <table>
-        <thead><tr><th>教材</th><th>版本</th><th>内容</th><th>状态</th><th>操作</th></tr></thead>
-        <tbody id="books-tbody"><tr><td colspan="5" style="color:#64748b">请先输入管理员令牌连接</td></tr></tbody>
-      </table>
-    </section>
-
-    <section class="card">
-      <h2>安装包列表</h2>
-      <table>
-        <thead><tr><th>版本</th><th>平台</th><th>文件</th><th>状态</th><th>操作</th></tr></thead>
-        <tbody id="releases-tbody"><tr><td colspan="5" style="color:#64748b">请先输入管理员令牌连接</td></tr></tbody>
-      </table>
-    </section>
-    <section class="card">
-      <div class="row">
-        <h2>读者反馈</h2>
-        <label>处理状态
-          <select id="feedback-filter">
-            <option value="open">待处理</option>
-            <option value="resolved">已处理</option>
-            <option value="">全部</option>
-          </select>
-        </label>
-      </div>
-      <div id="feedback-list">请先输入管理员令牌连接</div>
-      <div id="feedback-status" class="status" role="status"></div>
-    </section>
   </main>
-
-  <script>
-    const tokenInput = document.getElementById('token-input');
-    const globalStatus = document.getElementById('global-status');
-    tokenInput.value = sessionStorage.getItem('starry_admin_token') || '';
-
-    function getToken() { return tokenInput.value.trim(); }
-    function authHeaders() { return { Authorization: 'Bearer ' + getToken() }; }
-
-    async function apiFetch(path, options = {}) {
-      const res = await fetch(path, { ...options, headers: { ...authHeaders(), ...(options.headers || {}) } });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
-      return data;
-    }
-
-    async function refresh() {
-      const token = getToken();
-      if (!token) { globalStatus.textContent = '请先输入管理员令牌。'; return; }
-      sessionStorage.setItem('starry_admin_token', token);
-      globalStatus.textContent = '正在加载…';
-      try {
-        const data = await apiFetch('/api/admin/overview');
-        renderBooks(data.books);
-        renderReleases(data.releases);
-        await refreshFeedback();
-        globalStatus.textContent = `已连接：${data.books.length} 本教材，${data.releases.length} 个安装包。`;
-      } catch (err) {
-        globalStatus.textContent = '加载失败：' + err.message;
-      }
-    }
-
-    function renderBooks(books) {
-      const tbody = document.getElementById('books-tbody');
-      tbody.textContent = '';
-      if (!books.length) {
-        tbody.innerHTML = '<tr><td colspan="5" style="color:#64748b">暂无教材</td></tr>';
-        return;
-      }
-      for (const b of books) {
-        const tr = document.createElement('tr');
-        const parts = [];
-        if (b.archive_relpath) parts.push('整书');
-        if (b.chapters.length) parts.push(`${b.chapters.length} 章节`);
-        tr.innerHTML = `<td><strong></strong><div style="color:#64748b;font-size:12px"></div></td><td></td><td></td><td></td><td></td>`;
-        tr.children[0].children[0].textContent = b.title;
-        tr.children[0].children[1].textContent = b.id;
-        tr.children[1].textContent = b.version;
-        tr.children[2].textContent = parts.join(' + ') || '空';
-        tr.children[3].textContent = b.published ? '已上架' : '已下架';
-        const actions = tr.children[4];
-        const toggle = document.createElement('button');
-        toggle.type = 'button';
-        toggle.className = 'secondary';
-        toggle.textContent = b.published ? '下架' : '上架';
-        toggle.onclick = async () => {
-          await apiFetch(`/api/admin/books/${encodeURIComponent(b.id)}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ published: !b.published }),
-          });
-          refresh();
-        };
-        const del = document.createElement('button');
-        del.type = 'button';
-        del.className = 'danger';
-        del.style.marginLeft = '6px';
-        del.textContent = '删除';
-        del.onclick = async () => {
-          if (!confirm(`确定删除教材 ${b.id}？`)) return;
-          await apiFetch(`/api/admin/books/${encodeURIComponent(b.id)}`, { method: 'DELETE' });
-          refresh();
-        };
-        actions.append(toggle, del);
-        tbody.appendChild(tr);
-      }
-    }
-
-    function renderReleases(releases) {
-      const tbody = document.getElementById('releases-tbody');
-      tbody.textContent = '';
-      if (!releases.length) {
-        tbody.innerHTML = '<tr><td colspan="5" style="color:#64748b">暂无安装包</td></tr>';
-        return;
-      }
-      for (const r of releases) {
-        const tr = document.createElement('tr');
-        tr.innerHTML = `<td></td><td></td><td></td><td></td><td></td>`;
-        tr.children[0].textContent = r.version;
-        tr.children[1].textContent = r.platform;
-        tr.children[2].textContent = r.filename;
-        tr.children[3].textContent = r.published ? '已发布' : '已隐藏';
-        const actions = tr.children[4];
-        const toggle = document.createElement('button');
-        toggle.type = 'button';
-        toggle.className = 'secondary';
-        toggle.textContent = r.published ? '隐藏' : '发布';
-        toggle.onclick = async () => {
-          await apiFetch(`/api/admin/releases/${r.id}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ published: !r.published }),
-          });
-          refresh();
-        };
-        const del = document.createElement('button');
-        del.type = 'button';
-        del.className = 'danger';
-        del.style.marginLeft = '6px';
-        del.textContent = '删除';
-        del.onclick = async () => {
-          if (!confirm(`确定删除安装包 ${r.filename}？`)) return;
-          await apiFetch(`/api/admin/releases/${r.id}`, { method: 'DELETE' });
-          refresh();
-        };
-        actions.append(toggle, del);
-        tbody.appendChild(tr);
-      }
-    }
-
-    const feedbackFilter = document.getElementById('feedback-filter');
-    const feedbackList = document.getElementById('feedback-list');
-    const feedbackStatus = document.getElementById('feedback-status');
-    let feedbackRequest = 0;
-    async function refreshFeedback() {
-      const request = ++feedbackRequest;
-      feedbackList.replaceChildren();
-      feedbackStatus.textContent = '';
-      if (!getToken()) {
-        feedbackList.textContent = '请先输入管理员令牌连接';
-        return;
-      }
-      const query = feedbackFilter.value ? '?status=' + feedbackFilter.value : '';
-      try {
-        const { feedback } = await apiFetch('/api/admin/feedback' + query);
-        if (request !== feedbackRequest) return;
-        if (!feedback.length) feedbackList.textContent = '暂无符合条件的反馈。';
-        for (const report of feedback) {
-          const article = document.createElement('article');
-          const title = document.createElement('strong');
-          title.textContent = `${report.book_id} · ${report.version} · ${report.status === 'open' ? '待处理' : '已处理'}`;
-          const note = document.createElement('p');
-          note.textContent = report.note;
-          const details = document.createElement('details');
-          const summary = document.createElement('summary');
-          summary.textContent = '查看出处和提交详情';
-          const context = document.createElement('p');
-          context.textContent = [
-            '入口 / 单元 / 正文块：' + [report.entry, report.unit_id, report.block_id].map(value => value || '—').join(' / '),
-            '选中原文：' + (report.selected_text || '—'),
-            '客户端版本：' + (report.client_version || '—'),
-            '提交时间：' + report.created_at,
-            report.resolved_at && '处理时间：' + report.resolved_at,
-          ].filter(Boolean).join('\n');
-          details.append(summary, context);
-          const button = document.createElement('button');
-          button.type = 'button';
-          button.className = 'secondary';
-          button.textContent = report.status === 'open' ? '标记已处理' : '重新打开';
-          button.onclick = async () => {
-            button.disabled = true;
-            try {
-              await apiFetch('/api/admin/feedback/' + report.id, {
-                method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ status: report.status === 'open' ? 'resolved' : 'open' }),
-              });
-              await refreshFeedback();
-            } catch (err) {
-              feedbackStatus.textContent = '更新失败：' + err.message;
-            } finally {
-              button.disabled = false;
-            }
-          };
-          article.append(title, note, details, button);
-          feedbackList.append(article);
-        }
-      } catch (err) {
-        if (request === feedbackRequest) feedbackStatus.textContent = '加载反馈失败：' + err.message;
-      }
-    }
-
-    feedbackFilter.onchange = refreshFeedback;
-    document.getElementById('connect-btn').onclick = refresh;
-    document.getElementById('clear-btn').onclick = () => {
-      sessionStorage.removeItem('starry_admin_token');
-      tokenInput.value = '';
-      refreshFeedback();
-      globalStatus.textContent = '已清除本地令牌。';
-    };
-
-    document.getElementById('book-form').onsubmit = async (e) => {
-      e.preventDefault();
-      const status = document.getElementById('book-status');
-      status.textContent = '上传中…';
-      try {
-        await apiFetch('/api/admin/books/upload', { method: 'POST', body: new FormData(e.target) });
-        status.textContent = '教材上传成功。';
-        e.target.reset();
-        refresh();
-      } catch (err) {
-        status.textContent = '上传失败：' + err.message;
-      }
-    };
-
-    document.getElementById('release-form').onsubmit = async (e) => {
-      e.preventDefault();
-      const status = document.getElementById('release-status');
-      status.textContent = '上传中…';
-      try {
-        await apiFetch('/api/admin/releases/upload', { method: 'POST', body: new FormData(e.target) });
-        status.textContent = '安装包上传成功。';
-        e.target.reset();
-        refresh();
-      } catch (err) {
-        status.textContent = '上传失败：' + err.message;
-      }
-    };
-
-    if (tokenInput.value) refresh();
-  </script>
+  <template id="metadata-fields">
+    <label>教材标题<input name="title" required></label>
+    <label>学科标签<input name="subject" placeholder="例如 数学"></label>
+    <label class="wide">简介<textarea name="description" rows="3"></textarea></label>
+    <fieldset class="wide"><legend>封面主色</legend><div class="palette"><input aria-label="自定义封面主色" type="color" name="cover_color" value="#274e3d">
+      <button type="button" data-color="#274e3d">墨绿</button><button type="button" data-color="#394e74">靛蓝</button>
+      <button type="button" data-color="#8c5139">赭石</button><button type="button" data-color="#696078">灰紫</button>
+    </div></fieldset>
+  </template>
+  <dialog id="edit-dialog" aria-labelledby="edit-heading"><form id="edit-form">
+    <div class="dialog-head"><h2 id="edit-heading">编辑书目</h2><button type="button" class="close" aria-label="关闭">×</button></div>
+    <div class="fields metadata"></div><div class="form-foot"><p role="status"></p><button class="primary">保存修改</button></div>
+  </form></dialog>
+  <dialog id="book-dialog" aria-labelledby="book-heading"><form id="book-form">
+    <div class="dialog-head"><h2 id="book-heading">上传教材</h2><button type="button" class="close" aria-label="关闭">×</button></div>
+    <div class="fields"><label>教材 ID<input name="book_id" required placeholder="linear-algebra"></label><label>版本<input name="version" required placeholder="v1"></label></div>
+    <div class="fields metadata"></div>
+    <div class="fields">
+      <label>章节 ID<input name="chapter_id" placeholder="整书请留空"></label><label>章节标题<input name="chapter_title" placeholder="上传单章时填写"></label>
+      <label>教材 ZIP<input type="file" name="file" accept=".zip" required></label>
+      <label>发布状态<select name="published"><option value="true">上架</option><option value="false">草稿</option></select></label>
+    </div>
+    <div class="form-foot"><p role="status"></p><button class="primary">上传教材 ZIP</button></div>
+  </form></dialog>
+  <dialog id="release-dialog" aria-labelledby="release-heading"><form id="release-form">
+    <div class="dialog-head"><h2 id="release-heading">上传桌面端安装包</h2><button type="button" class="close" aria-label="关闭">×</button></div>
+    <div class="fields"><label>版本<input name="version" required placeholder="0.1.1"></label>
+      <label>平台<select name="platform" required>
+        <option value="win-nsis">Windows · NSIS</option><option value="win-x64">Windows · x64</option><option value="linux-appimage">Linux · AppImage</option>
+        <option value="linux-deb">Linux · deb</option><option value="macos-arm64">macOS · arm64</option><option value="macos-x64">macOS · x64</option>
+      </select></label><label class="wide">更新说明<textarea name="notes" rows="3"></textarea></label>
+      <label class="wide">安装包文件<input type="file" name="file" required></label></div>
+    <div class="form-foot"><p role="status"></p><button class="primary">上传安装包</button></div>
+  </form></dialog>
 </body>
 </html>

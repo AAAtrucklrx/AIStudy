@@ -262,3 +262,37 @@ def test_catalog_tracks_each_assets_edition_during_staggered_uploads(tmp_path: P
         assert hashlib.sha256(client.get("/" + chapter["url"]).content).hexdigest() == chapter["sha256"]
     upload("v2")
     assert catalog()["archive"]["url"] == "packages/linear-algebra-trial/v2/all.zip"
+
+
+def test_portal_assets_library_metadata_and_admin_editor(tmp_path: Path) -> None:
+    client = TestClient(create_app(make_settings(tmp_path)))
+    home = client.get("/")
+    assert home.status_code == 200
+    for anchor in ("features", "library", "downloads"):
+        assert f'id="{anchor}"' in home.text
+    for asset in ("portal.js", "portal.css", "admin.js", "admin.css"):
+        assert client.get("/static/" + asset).status_code == 200
+    for name in ("01-open-default.png", "04-chat-floating.png", "05-chat-docked.png"):
+        source = REPO_ROOT / "desktop/test-artifacts/ux-review" / name
+        asset = client.get("/static/showcase/" + name)
+        assert asset.content == source.read_bytes()
+        assert "max-age=" in asset.headers["cache-control"] and asset.headers["content-type"] == "image/png"
+
+    upload = client.post(
+        "/api/admin/books/upload", headers=auth_headers(),
+        data={"book_id": "math", "title": "数学", "version": "v1", "subject": "基础学科"},
+        files={"file": ("book.zip", make_book_zip(["CH01", "CH02"]), "application/zip")},
+    )
+    assert upload.status_code == 200
+    assert client.patch("/api/admin/books/math", headers=auth_headers(), json={
+        "description": "两章入门课", "cover_color": "#805932",
+    }).status_code == 200
+    item, = client.get("/api/library").json()["books"]
+    assert item["ready"]
+    assert [ch["id"] for ch in item["reader_chapters"]] == ["CH01", "CH02"]
+    assert (item["description"], item["cover_color"], item["subject"]) == ("两章入门课", "#805932", "基础学科")
+    assert "/preview/math/v1/CH02/index.html" in client.get("/read/math?chapter=CH02").text
+    admin = client.get("/admin")
+    assert admin.status_code == 200
+    for field in ("subject", "description", "cover_color"):
+        assert f'name="{field}"' in admin.text
