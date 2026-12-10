@@ -10,7 +10,7 @@ const code = 'const result = 1 + 1;';
 const toolName = 'get_reader_context';
 const unconfirmed = 'aifs://unit/unread-unit';
 
-async function replayModel() {
+export async function replayModel({prompt = question, reply} = {}) {
   const calls = [];
   let error;
   const server = createServer(async (req,res) => {
@@ -28,7 +28,7 @@ async function replayModel() {
       calls.push(previous.role);
       let delta;
       if (first) {
-        assert.equal(previous.content, question);
+        assert.equal(previous.content, prompt);
         assert.ok(request.tools.some(tool => tool.function.name === toolName));
         delta = {role:'assistant',tool_calls:[{index:0,id:'reader-position',type:'function',function:{name:toolName,arguments:'{}'}}]};
       } else {
@@ -37,7 +37,7 @@ async function replayModel() {
         const context = JSON.parse(previous.content);
         const token = context.blocks?.find(block => block.citation)?.citation || context.citation;
         assert.match(token, /^【B[a-f0-9]+-\d+】$/);
-        delta = {role:'assistant',content:['## 公式核对','','行内公式 $x+1$。','',
+        delta = {role:'assistant',content:reply ? reply(token) : ['## 公式核对','','行内公式 $x+1$。','',
           '| 步骤 | 结果 |','| --- | --- |','| 代入 | 2 |','','```js',code,'```','',token,'','[未核实的示例][unread]','','[unread]: '+unconfirmed].join('\n')};
       }
       res.writeHead(200, {'Content-Type':'text/event-stream'});
@@ -102,7 +102,7 @@ async function checkLayout(page) {
   return floating;
 }
 
-async function setupModel(page,baseURL) {
+export async function setupModel(page,baseURL) {
   await page.locator('#chat-settings').click();
   const form = page.locator('#settings-form');
   await form.locator('[name=provider]').selectOption('custom');
