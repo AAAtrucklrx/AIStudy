@@ -85,7 +85,11 @@ function bookCard(book) {
   info.append(meta);
   if (book.description) info.append(element("p", "", book.description));
   const readerUrl = "/read/" + encodeURIComponent(book.id);
-  info.append(book.ready ? link(readerUrl, "在线阅读 →", "read-link") : element("p", "", "在线预览暂不可用"));
+  if (book.ready || book.preview_pending) {
+    info.append(link(readerUrl, book.ready ? "在线阅读 →" : "准备在线阅读 →", "read-link"));
+  } else {
+    info.append(element("p", "", "在线预览暂不可用"));
+  }
   main.append(cover, info);
   article.append(main, chapterDetails(book, readerUrl));
   return article;

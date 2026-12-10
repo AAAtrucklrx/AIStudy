@@ -9,7 +9,7 @@ User=ubuntu
 Group=ubuntu
 WorkingDirectory=/opt/starry
 EnvironmentFile=/opt/starry/.env
-ExecStart=/opt/starry/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8100 --workers 1 --proxy-headers
+ExecStart=/opt/starry/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8100 --workers 1 --no-proxy-headers
 Restart=on-failure
 RestartSec=3
 

@@ -215,9 +215,15 @@ for (const button of document.querySelectorAll('[data-open]')) {
 for (const close of document.querySelectorAll('.close')) close.onclick = () => close.closest('dialog').close();
 for (const fields of document.querySelectorAll('.metadata')) {
   fields.append(byId('metadata-fields').content.cloneNode(true));
+  const color = fields.querySelector('[name=cover_color]');
+  color.oninput = color.onchange = () => { color.dataset.edited = 'true'; };
+  color.form.addEventListener('reset', () => { delete color.dataset.edited; });
   for (const swatch of fields.querySelectorAll('[data-color]')) {
     swatch.style.setProperty('--swatch', swatch.dataset.color);
-    swatch.onclick = () => { fields.querySelector('[type=color]').value = swatch.dataset.color; };
+    swatch.onclick = () => {
+      color.value = swatch.dataset.color;
+      color.dataset.edited = 'true';
+    };
   }
 }
 
@@ -241,6 +247,13 @@ function handleForm(id, send, successMessage) {
   };
 }
 handleForm('edit-form', data => patch('books/' + encodeURIComponent(editingId), Object.fromEntries(data)), '书目已更新');
-handleForm('book-form', data => api('books/upload', {method: 'POST', body: data}), '教材已上传');
+handleForm('book-form', data => {
+  // The same upload form adds chapters to existing books. Send only optional metadata the editor supplied.
+  for (const name of ['description', 'subject']) {
+    if (!data.get(name).trim()) data.delete(name);
+  }
+  if (!byId('book-form').elements.cover_color.dataset.edited) data.delete('cover_color');
+  return api('books/upload', {method: 'POST', body: data});
+}, '教材已上传');
 handleForm('release-form', data => api('releases/upload', {method: 'POST', body: data}), '安装包已上传');
 if (token) { tokenInput.value = token; connect(); }

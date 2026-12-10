@@ -21,13 +21,14 @@ from pydantic import BaseModel, Field, StringConstraints, ValidationError
 from .config import Settings, load_settings
 from .db import Store
 from .storage import (
+    PUBLICATION_LOCK,
     StorageError,
     ensure_within,
     preview_entries,
     remove_book_previews,
     remove_chapter_previews,
     remove_stored_file,
-    save_upload_stream,
+    publish_upload,
     validate_ident,
     validate_platform,
     validate_release_filename,
@@ -159,11 +160,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404, "教材未上架。")
         return book
 
-    def reader_entries(book: dict, requested: str | None = None) -> dict[str, tuple[str, Path]]:
+    def reader_entries(
+        book: dict, requested: str | None = None, *, pending: set[str] | None = None,
+    ) -> dict[str, tuple[str, Path]]:
         """Independent chapter uploads take precedence over the matching archive entry."""
         def available_paths(relpath: str, digest: str) -> dict[str, Path]:
             try:
-                return preview_entries(cfg, relpath, digest)
+                paths = preview_entries(cfg, relpath, digest, prepare=pending is None)
+                if paths is None:
+                    assert pending is not None
+                    pending.add(relpath)
+                    return {}
+                return paths
             except StorageError:
                 # A legacy ZIP may lack a safe preview. Its sibling chapters can still open.
                 return {}
@@ -192,8 +200,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         for row in catalog["books"]:
             book = store.get_book(row["id"])
             entries = {}
+            pending = set()
             if book and book["published"] and book["version"] == row["version"]:
-                entries = reader_entries(book)
+                entries = reader_entries(book, pending=pending)
+            row["preview_pending"] = bool(pending)
             row["ready"] = bool(entries)
             row["reader_chapters"] = [
                 {"id": key, "title": title} for key, (title, _path) in entries.items() if key != "all"
@@ -337,7 +347,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }
 
     @app.post("/api/admin/books/upload", dependencies=[Depends(require_admin)])
-    async def admin_upload_book(
+    def admin_upload_book(
         book_id: Annotated[str, Form()],
         title: Annotated[str, Form()],
         version: Annotated[str, Form()],
@@ -366,41 +376,40 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         filename = f"{ch_id}.zip" if ch_id else "all.zip"
         relpath = f"packages/{b_id}/{ver}/{filename}"
         try:
-            stored = await save_upload_stream(
+            with publish_upload(
                 file,
                 settings=cfg,
                 target_relpath=relpath,
                 max_bytes=cfg.max_book_upload_bytes,
                 validate_zip=True,
-            )
+            ) as stored:
+                metadata = {"description": description, "subject": subject, "cover_color": cover_color}
+                if ch_id:
+                    book = store.upsert_book(
+                        book_id=b_id, title=clean_title, version=ver, published=published,
+                        preserve_publication=True, **metadata,
+                        chapter={
+                            "chapter_id": ch_id, "title": ch_title, "relpath": stored.relpath,
+                            "sha256": stored.sha256, "size_bytes": stored.size_bytes,
+                            "sort_order": sort_order, "published": published,
+                        },
+                    )
+                    chapter = next(ch for ch in book["chapters"] if ch["chapter_id"] == ch_id)
+                    return {"book": book, "chapter": chapter}
+
+                book = store.upsert_book(
+                    book_id=b_id,
+                    title=clean_title,
+                    version=ver,
+                    archive_relpath=stored.relpath,
+                    archive_sha256=stored.sha256,
+                    archive_size=stored.size_bytes,
+                    **metadata,
+                    published=published,
+                )
+                return {"book": book}
         except StorageError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-        metadata = {"description": description, "subject": subject, "cover_color": cover_color}
-        if ch_id:
-            book = store.upsert_book(
-                book_id=b_id, title=clean_title, version=ver, published=published,
-                preserve_publication=True, **metadata,
-                chapter={
-                    "chapter_id": ch_id, "title": ch_title, "relpath": stored.relpath,
-                    "sha256": stored.sha256, "size_bytes": stored.size_bytes,
-                    "sort_order": sort_order, "published": published,
-                },
-            )
-            chapter = next(ch for ch in book["chapters"] if ch["chapter_id"] == ch_id)
-            return {"book": book, "chapter": chapter}
-
-        book = store.upsert_book(
-            book_id=b_id,
-            title=clean_title,
-            version=ver,
-            archive_relpath=stored.relpath,
-            archive_sha256=stored.sha256,
-            archive_size=stored.size_bytes,
-            **metadata,
-            published=published,
-        )
-        return {"book": book}
 
     @app.patch("/api/admin/books/{book_id}", dependencies=[Depends(require_admin)])
     def admin_edit_book(book_id: str, payload: BookPatch) -> dict[str, object]:
@@ -411,14 +420,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.delete("/api/admin/books/{book_id}", dependencies=[Depends(require_admin)])
     def admin_delete_book(book_id: str) -> dict[str, object]:
-        removed = store.delete_book(book_id)
-        if removed is None:
-            raise HTTPException(status_code=404, detail="找不到指定教材。")
-        remove_book_previews(cfg, book_id)
-        remove_stored_file(cfg, removed.get("archive_relpath"))
-        for ch in removed.get("chapters", []):
-            remove_stored_file(cfg, ch.get("relpath"))
-        return {"deleted": book_id}
+        with PUBLICATION_LOCK:
+            removed = store.delete_book(book_id)
+            if removed is None:
+                raise HTTPException(status_code=404, detail="找不到指定教材。")
+            remove_book_previews(cfg, book_id)
+            remove_stored_file(cfg, removed.get("archive_relpath"))
+            for ch in removed.get("chapters", []):
+                remove_stored_file(cfg, ch.get("relpath"))
+            return {"deleted": book_id}
 
     @app.patch("/api/admin/books/{book_id}/chapters/{chapter_id}", dependencies=[Depends(require_admin)])
     def admin_toggle_chapter(book_id: str, chapter_id: str, payload: PublishToggle) -> dict[str, object]:
@@ -432,15 +442,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         dependencies=[Depends(require_admin)],
     )
     def admin_delete_chapter(book_id: str, chapter_id: str) -> dict[str, object]:
-        removed = store.delete_chapter(book_id, chapter_id)
-        if removed is None:
-            raise HTTPException(status_code=404, detail="找不到指定章节。")
-        remove_stored_file(cfg, removed.get("relpath"))
-        remove_chapter_previews(cfg, book_id, chapter_id, Path(removed["relpath"]).parent.name)
-        return {"deleted": f"{book_id}/{chapter_id}"}
+        with PUBLICATION_LOCK:
+            removed = store.delete_chapter(book_id, chapter_id)
+            if removed is None:
+                raise HTTPException(status_code=404, detail="找不到指定章节。")
+            remove_stored_file(cfg, removed.get("relpath"))
+            remove_chapter_previews(cfg, book_id, chapter_id, Path(removed["relpath"]).parent.name)
+            return {"deleted": f"{book_id}/{chapter_id}"}
 
     @app.post("/api/admin/releases/upload", dependencies=[Depends(require_admin)])
-    async def admin_upload_release(
+    def admin_upload_release(
         version: Annotated[str, Form()],
         platform: Annotated[str, Form()],
         file: Annotated[UploadFile, File()],
@@ -456,27 +467,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         relpath = f"releases/{ver}/{clean_name}"
         try:
-            stored = await save_upload_stream(
+            with publish_upload(
                 file,
                 settings=cfg,
                 target_relpath=relpath,
                 max_bytes=cfg.max_release_upload_bytes,
                 validate_zip=False,
-            )
+            ) as stored:
+                release = store.upsert_release(
+                    version=ver,
+                    platform=plat,
+                    filename=clean_name,
+                    relpath=stored.relpath,
+                    sha256=stored.sha256,
+                    size_bytes=stored.size_bytes,
+                    notes=notes.strip(),
+                    published=published,
+                )
+                return {"release": release}
         except StorageError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-        release = store.upsert_release(
-            version=ver,
-            platform=plat,
-            filename=clean_name,
-            relpath=stored.relpath,
-            sha256=stored.sha256,
-            size_bytes=stored.size_bytes,
-            notes=notes.strip(),
-            published=published,
-        )
-        return {"release": release}
 
     @app.patch("/api/admin/releases/{release_id}", dependencies=[Depends(require_admin)])
     def admin_toggle_release(release_id: int, payload: PublishToggle) -> dict[str, object]:
@@ -487,11 +497,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.delete("/api/admin/releases/{release_id}", dependencies=[Depends(require_admin)])
     def admin_delete_release(release_id: int) -> dict[str, object]:
-        removed = store.delete_release(release_id)
-        if removed is None:
-            raise HTTPException(status_code=404, detail="找不到指定安装包。")
-        remove_stored_file(cfg, removed.get("relpath"))
-        return {"deleted": release_id}
+        with PUBLICATION_LOCK:
+            removed = store.delete_release(release_id)
+            if removed is None:
+                raise HTTPException(status_code=404, detail="找不到指定安装包。")
+            remove_stored_file(cfg, removed.get("relpath"))
+            return {"deleted": release_id}
 
     return app
 

@@ -204,7 +204,12 @@ def test_old_zip_is_backfilled_only_when_its_digest_matches(tmp_path):
     client = TestClient(app)
     assert client.get(READ).status_code == 404
     stored.write_bytes(package)
+    listing, = client.get("/api/library").json()["books"]
+    assert listing["preview_pending"] and not listing["ready"]
+    assert not (settings.data_dir / "preview").exists()
     assert client.get(READ).status_code == 200
+    listing, = client.get("/api/library").json()["books"]
+    assert listing["ready"] and not listing["preview_pending"]
     assert (settings.data_dir / "preview/math/v1/CH01/index.html").is_file()
 
 
@@ -215,3 +220,69 @@ def test_retiring_an_old_chapter_keeps_the_current_archive_entry(tmp_path):
     assert upload(client, package, version="v2").status_code == 200
     assert client.delete(BOOK + "/chapters/CH01", headers=auth_headers()).status_code == 200
     assert client.get("/preview/math/v2/CH01/index.html").status_code == 200
+
+
+def test_database_failure_rolls_back_package_and_its_aliases(tmp_path, monkeypatch):
+    settings = make_settings(tmp_path)
+    app = create_app(settings)
+    client = TestClient(app, raise_server_exceptions=False)
+    original = make_book_zip(["CH01", "CH02"])
+    assert upload(client, original).status_code == 200
+    alias_dir = settings.data_dir / "preview/math/v1"
+    original_links = {link.name: link.readlink() for link in alias_dir.iterdir()}
+    before = client.get("/catalog.json").json()
+    def fail_write(**kwargs):
+        raise sqlite3.OperationalError("simulated write failure")
+    monkeypatch.setattr(app.state.store, "upsert_book", fail_write)
+    replacement = make_book_zip(["CH02", "CH03"])
+    assert upload(client, replacement).status_code == 500
+    assert client.get("/catalog.json").json() == before
+    assert client.get("/packages/math/v1/all.zip").content == original
+    assert {link.name: link.readlink() for link in alias_dir.iterdir()} == original_links
+    assert client.get(PREVIEW + "/CH01/index.html").status_code == 200
+    assert client.get(PREVIEW + "/CH03/index.html").status_code == 404
+    assert upload(client, replacement, book_id="new-book").status_code == 500
+    assert client.get("/packages/new-book/v1/all.zip").status_code == 404
+    assert not list((settings.data_dir / "preview/new-book").rglob("index.html"))
+
+
+def test_reupload_waits_for_concurrent_book_deletion(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import contextmanager
+    from threading import Event
+    from app import main
+
+    client = TestClient(create_app(make_settings(tmp_path)))
+    original = make_book_zip(["CH01"])
+    replacement = make_book_zip(["CH02"])
+    assert upload(client, original).status_code == 200
+    deleting, resume_delete, uploading, installed = Event(), Event(), Event(), Event()
+    remove_previews = main.remove_book_previews
+    publish_upload = main.publish_upload
+
+    def pause_cleanup(*args):
+        deleting.set()
+        assert resume_delete.wait(timeout=5)
+        remove_previews(*args)
+
+    @contextmanager
+    def observe_install(*args, **kwargs):
+        uploading.set()
+        with publish_upload(*args, **kwargs) as stored:
+            installed.set()
+            yield stored
+
+    monkeypatch.setattr(main, "remove_book_previews", pause_cleanup)
+    monkeypatch.setattr(main, "publish_upload", observe_install)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        deletion = pool.submit(client.delete, BOOK, headers=auth_headers())
+        assert deleting.wait(timeout=5)
+        submission = pool.submit(upload, client, replacement)
+        try:
+            assert uploading.wait(timeout=5)
+            assert not installed.wait(timeout=.2)
+        finally:
+            resume_delete.set()
+        assert deletion.result().status_code == submission.result().status_code == 200
+    assert client.get("/packages/math/v1/all.zip").content == replacement
+    assert client.get(PREVIEW + "/CH02/index.html").status_code == 200

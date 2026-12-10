@@ -12,9 +12,11 @@ import tempfile
 import uuid
 import zipfile
 import zlib
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import BinaryIO
+from threading import RLock
+from typing import BinaryIO, Iterator
 
 from fastapi import UploadFile
 
@@ -32,6 +34,7 @@ STATIC_EXTENSIONS = frozenset({
     ".ogg", ".webm", ".map",
 })
 UNSAFE_COMPONENT = re.compile(r'[\\:*?"<>|\x00-\x1f\x7f]')
+PUBLICATION_LOCK = RLock()  # The production service uses one worker.
 CHUNK_BYTES = 1024 * 1024
 MAX_ZIP_INDEX_BYTES = 12 * 1024 * 1024
 
@@ -226,46 +229,67 @@ def _install_preview(cfg: Settings, source: BinaryIO, generation: Path, package:
                 raise
 
 
-def _link_entries(generation: Path, aliases: Path, package: str) -> None:
-    # Only these server-created links exist in the public layout. Assets are
-    # actually served from the immutable, DB-selected generation behind them.
+def _set_alias(link: Path, target: str | None) -> None:
+    if target is None:
+        link.unlink(missing_ok=True)
+        return
+    temporary = link.with_name(f".entry-{uuid.uuid4().hex}")
+    try:
+        temporary.symlink_to(target, target_is_directory=True)
+        temporary.replace(link)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _link_entries(generation: Path, aliases: Path, package: str, rollback: ExitStack | None = None) -> None:
+    # Only server-created symlinks exist here. Record their original targets
+    # so partial installation and metadata write failures restore the old layout.
+    def change(link: Path, target: str | None) -> None:
+        old = os.readlink(link) if link.is_symlink() else None
+        if target != old:
+            _set_alias(link, target)
+            if rollback is not None:
+                rollback.callback(_set_alias, link, old)
+
     aliases.mkdir(parents=True, exist_ok=True)
     for target in generation.iterdir():
         link = aliases / target.name
         if package == "all" and link.is_symlink() and link.resolve().parent.parent.name != "all":
             continue  # A separately published chapter wins over its archive copy.
-        tmp_link = aliases / f".entry-{uuid.uuid4().hex}"
-        try:
-            tmp_link.symlink_to(os.path.relpath(target, aliases), target_is_directory=True)
-            tmp_link.replace(link)
-        finally:
-            tmp_link.unlink(missing_ok=True)
+        change(link, os.path.relpath(target, aliases))
     if package == "all":
         for link in aliases.iterdir():
             if link.name.startswith(".") or not link.is_symlink():
                 continue
             target = link.resolve()
             if target.parent.parent == generation.parent and target.parent != generation:
-                link.unlink(missing_ok=True)
+                change(link, None)
 
 
-def preview_entries(settings: Settings, package_relpath: str, sha256: str) -> dict[str, Path]:
+def preview_entries(
+    settings: Settings, package_relpath: str, sha256: str, *, prepare: bool = True,
+) -> dict[str, Path] | None:
     """Locate verified readers; backfill a pre-upgrade ZIP once on its first read."""
     generation, aliases, package = _preview_location(settings, package_relpath, sha256)
     if not generation.is_dir():
         path = ensure_within(settings.data_dir, settings.data_dir / package_relpath)
-        try:
-            with path.open("rb") as source:
-                digest = hashlib.sha256()
-                while chunk := source.read(CHUNK_BYTES):
-                    digest.update(chunk)
-                if digest.hexdigest() != sha256:
-                    raise StorageError("存储的教材 ZIP 与登记的 SHA-256 不符。")
-                source.seek(0)
-                _install_preview(settings, source, generation, package)
-        except FileNotFoundError as exc:
-            raise StorageError("教材 ZIP 文件不存在。") from exc
-        _link_entries(generation, aliases, package)
+        if not prepare:
+            # None means a legacy package is present and awaits its first reader.
+            return None if path.is_file() else {}
+        with PUBLICATION_LOCK:
+            if not generation.is_dir():
+                try:
+                    with path.open("rb") as source:
+                        digest = hashlib.sha256()
+                        while chunk := source.read(CHUNK_BYTES):
+                            digest.update(chunk)
+                        if digest.hexdigest() != sha256:
+                            raise StorageError("存储的教材 ZIP 与登记的 SHA-256 不符。")
+                        source.seek(0)
+                        _install_preview(settings, source, generation, package)
+                except FileNotFoundError as exc:
+                    raise StorageError("教材 ZIP 文件不存在。") from exc
+                _link_entries(generation, aliases, package)
     return {entry.name: entry for entry in sorted(generation.iterdir()) if entry.is_dir()}
 
 
@@ -290,50 +314,53 @@ def remove_chapter_previews(settings: Settings, book_id: str, chapter_id: str, v
             shutil.rmtree(target)
 
 
-async def save_upload_stream(
+@contextmanager
+def publish_upload(
     upload: UploadFile,
     *,
     settings: Settings,
     target_relpath: str,
     max_bytes: int,
     validate_zip: bool = False,
-) -> StoredFile:
+) -> Iterator[StoredFile]:
+    """Install a spooled upload and commit its files only if the caller commits its metadata."""
     settings.tmp_dir.mkdir(parents=True, exist_ok=True)
-    tmp_path = settings.tmp_dir / f"upload-{uuid.uuid4().hex}.tmp"
-    dest_path = ensure_within(settings.data_dir, settings.data_dir / target_relpath)
-    hasher = hashlib.sha256()
-    total = 0
-    try:
-        with tmp_path.open("wb") as fh:
-            while True:
-                chunk = await upload.read(CHUNK_BYTES)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > max_bytes:
+    destination = ensure_within(settings.data_dir, settings.data_dir / target_relpath)
+    digest = hashlib.sha256()
+    size = 0
+    with tempfile.TemporaryDirectory(dir=settings.tmp_dir, prefix="upload-") as tmp:
+        staged = Path(tmp) / "staged"
+        with staged.open("wb") as output:
+            while chunk := upload.file.read(CHUNK_BYTES):
+                size += len(chunk)
+                if size > max_bytes:
                     raise StorageError(f"文件超出最大限制（{max_bytes // (1024 * 1024)} MB）。")
-                hasher.update(chunk)
-                fh.write(chunk)
-        if total == 0:
+                digest.update(chunk)
+                output.write(chunk)
+        if not size:
             raise StorageError("上传文件为空。")
-        if validate_zip:
-            generation, aliases, package = _preview_location(settings, target_relpath, hasher.hexdigest())
-            if not generation.is_dir():
-                with tmp_path.open("rb") as source:
-                    _install_preview(settings, source, generation, package)
-            _link_entries(generation, aliases, package)
-        dest_path.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(tmp_path, dest_path)
-        os.chmod(dest_path, 0o644)
-        return StoredFile(
-            relpath=target_relpath.replace("\\", "/"),
-            abs_path=dest_path,
-            sha256=hasher.hexdigest(),
-            size_bytes=total,
-        )
-    finally:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
+        staged.chmod(0o644)
+        sha256 = digest.hexdigest()
+        with PUBLICATION_LOCK, ExitStack() as rollback:
+            if validate_zip:
+                generation, aliases, package = _preview_location(settings, target_relpath, sha256)
+                if not generation.is_dir():
+                    with staged.open("rb") as source:
+                        _install_preview(settings, source, generation, package)
+                    rollback.callback(shutil.rmtree, generation)
+                _link_entries(generation, aliases, package, rollback)
+
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            backup = Path(tmp) / "previous"
+            if destination.is_file():
+                os.link(destination, backup)
+            os.replace(staged, destination)
+            if backup.exists():
+                rollback.callback(os.replace, backup, destination)
+            else:
+                rollback.callback(destination.unlink, missing_ok=True)
+            yield StoredFile(target_relpath, destination, sha256, size)
+            rollback.pop_all()
 
 
 def remove_stored_file(settings: Settings, relpath: str | None) -> None:
