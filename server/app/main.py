@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import hmac
+from math import ceil
 from pathlib import Path
-from typing import Annotated
+from threading import Lock
+from time import monotonic
+from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Response, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, StringConstraints, ValidationError
 
 from .config import Settings, load_settings
 from .db import Store
@@ -26,6 +29,25 @@ TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 
 class PublishToggle(BaseModel):
     published: bool
+
+
+ReportStatus = Literal["open", "resolved"]
+RequiredShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=96)]
+
+
+class Feedback(BaseModel):
+    book_id: RequiredShortText
+    version: RequiredShortText
+    entry: str = Field(default="", max_length=96)
+    unit_id: str = Field(default="", max_length=256)
+    block_id: str = Field(default="", max_length=256)
+    selected_text: str = Field(default="", max_length=4000)
+    note: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    client_version: str = Field(default="", max_length=96)
+
+
+class FeedbackStatus(BaseModel):
+    status: ReportStatus
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -131,7 +153,49 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             media_type="application/octet-stream",
         )
 
+    feedback_counts: dict[str, int] = {}
+    feedback_window_end = monotonic() + 60
+    feedback_lock = Lock()
+
+    async def read_feedback(request: Request) -> Feedback:
+        nonlocal feedback_window_end
+        address = request.client.host if request.client else "unknown"
+        with feedback_lock:
+            now = monotonic()
+            if now >= feedback_window_end:
+                feedback_counts.clear()
+                feedback_window_end = now + 60
+            count = feedback_counts.get(address, 0)
+            if count >= 10:
+                raise HTTPException(429, "提交过于频繁，请稍后再试。",
+                                    headers={"Retry-After": str(ceil(feedback_window_end - now))})
+            feedback_counts[address] = count + 1
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > 96 * 1024:
+                raise HTTPException(413, "反馈内容过长。")
+            body.extend(chunk)
+        try:
+            return Feedback.model_validate_json(body)
+        except ValidationError as exc:
+            raise HTTPException(422, "请检查教材、版本与反馈说明，并缩短过长的字段。") from exc
+
+    @app.post("/api/feedback", status_code=201)
+    def submit_feedback(payload: Feedback = Depends(read_feedback)) -> dict[str, int]:
+        return {"id": store.add_feedback(payload.model_dump())}
+
     # ── Admin API (Bearer Token Protected) ────────────────────────────
+
+    @app.get("/api/admin/feedback", dependencies=[Depends(require_admin)])
+    def admin_feedback(status: ReportStatus | None = None) -> dict[str, object]:
+        return {"feedback": store.list_feedback(status)}
+
+    @app.patch("/api/admin/feedback/{report_id}", dependencies=[Depends(require_admin)])
+    def admin_set_feedback(report_id: int, payload: FeedbackStatus) -> dict[str, object]:
+        feedback = store.set_feedback_status(report_id, payload.status)
+        if feedback is None:
+            raise HTTPException(404, "找不到指定反馈。")
+        return {"feedback": feedback}
 
     @app.get("/api/admin/overview", dependencies=[Depends(require_admin)])
     def admin_overview() -> dict[str, object]:

@@ -20,6 +20,10 @@ button:disabled { opacity: .6; cursor: default; }
 button:focus-visible, select:focus-visible { outline: 3px solid #ac6b24; outline-offset: 3px; }
 .masthead, .collection { width: min(1152px, calc(100% - clamp(40px, 9vw, 144px))); margin: auto; }
 .masthead { display: flex; align-items: center; gap: .7rem; height: 78px; border-bottom: 1px solid var(--line); font: 700 25px/1 Georgia, serif; }
+#release-banner { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; width: min(1152px, calc(100% - clamp(40px, 9vw, 144px))); margin: 10px auto 0; padding: 8px 12px; background: #e7ecdf; font-size: 14px; }
+#release-downloads { display: flex; flex-wrap: wrap; gap: 6px; }
+#release-downloads button { padding: .3rem .65rem; }
+#dismiss-release { margin-left: auto; }
 .logomark, .empty-book { display: inline-block; width: 22px; height: 24px; border: 2px solid currentColor; border-left: 6px double; border-radius: 2px 4px 4px 2px; transform: rotate(-6deg); }
 .collection { padding: clamp(34px, 6vh, 76px) 0 64px; }
 .shelf-heading, .import-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -37,6 +41,9 @@ h1 { font: 650 clamp(32px, 4.5vw, 54px)/1.26 var(--serif); letter-spacing: .025e
 #empty-shelf p { font-size: 14px; line-height: 1.65; }
 #book-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(234px, 100%), 1fr)); gap: 24px; }
 .book-card { min-width: 0; overflow: hidden; background: #fcfaf3; box-shadow: 0 2px 5px #23362615; border: 1px solid var(--line); border-radius: 3px; }
+.book-card { position: relative; }
+.book-update-badge { position: absolute; top: 10px; right: 10px; padding: .18rem .55rem; color: #2c452f; background: #f1e9ba; border-radius: 3px; font-size: 12px; pointer-events: none; }
+.update-book { justify-self: start; font-size: 13px; padding: .38rem .75rem; }
 .book-cover { width: 100%; min-height: 145px; height: 12rem; padding: 1.3rem 1.7rem 1.3rem 2.2rem; display: flex; align-items: flex-end; text-align: left; overflow-wrap: anywhere; overflow: auto; border: none; border-radius: 0; color: #fffbee; background: linear-gradient(90deg,#15392e 9px,#55725c 10px,#335644 12px,#335644); font: 600 1.52rem/1.48 var(--serif); }
 .book-cover:hover { filter: brightness(1.08); }
 .book-cover:focus-visible { outline-offset: -5px; }

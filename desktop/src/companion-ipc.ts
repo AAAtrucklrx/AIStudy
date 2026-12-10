@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { answer, type Question, type ReaderCommand } from './agent.js';
 import { testConnection } from './connection.js';
 import { publicSettings, saveSettings, starryBase } from './settings.js';
+import { listBooks } from './library.js';
+import { bookNeedsUpdate } from './update.js';
 import { downloadBook, getCatalog } from './catalog.js';
 
 export function companionIPC(handle: (name:string,fn:(...args:any[])=>unknown)=>void, win:BrowserWindow, userData:string) {
@@ -11,7 +13,11 @@ export function companionIPC(handle: (name:string,fn:(...args:any[])=>unknown)=>
   handle('companion:settings', () => publicSettings(userData));
   handle('companion:test-connection', values => testConnection(userData, values));
   handle('companion:save', values => saveSettings(userData, values));
-  handle('shelf:catalog', () => getCatalog(starryBase() + '/catalog.json'));
+  handle('shelf:catalog', async () => {
+    const [catalog, local] = await Promise.all([getCatalog(starryBase() + '/catalog.json'), listBooks(userData)]);
+    const updates = local.filter(book => catalog.books.some(remote => remote.id === book.id && bookNeedsUpdate(book, remote)));
+    return { ...catalog, updates: updates.map(book => book.id) };
+  });
   handle('shelf:download', (bookId,entry) => downloadBook(userData,starryBase() + '/catalog.json',bookId,entry));
   handle('reader:result',(id,ok,error) => pending.get(id)?.(ok === true ? undefined : String(error || '定位失败，请重新打开教材。')));
   function control(command:ReaderCommand, signal:AbortSignal) {

@@ -16,7 +16,7 @@ from .config import Settings
 #: Matches desktop/src/catalog.ts `id()` validation exactly.
 IDENT_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,95}$", re.IGNORECASE)
 FILENAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,160}$")
-ALLOWED_PLATFORMS = frozenset({"linux-appimage", "linux-deb", "win-x64", "macos-arm64", "macos-x64"})
+ALLOWED_PLATFORMS = frozenset({"linux-appimage", "linux-deb", "win-nsis", "win-x64", "macos-arm64", "macos-x64"})
 ALLOWED_RELEASE_EXTS = frozenset({".appimage", ".deb", ".exe", ".msi", ".dmg", ".zip", ".tar.gz"})
 CHUNK_BYTES = 1024 * 1024
 

@@ -1,7 +1,9 @@
-import { app, BrowserWindow, dialog, ipcMain, session, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, session, shell, type IpcMainInvokeEvent } from 'electron';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { importSlides, listSlides, pagePreview } from './slides.js';
+import { checkRelease, listBookUpdates, updateInstalledBook, validatedReleaseURL } from './update.js';
+import { submitFeedback } from './feedback.js';
 import { companionIPC } from './companion-ipc.js';
 import { finishRemovals, importBook, listBooks, removeBook } from './library.js';
 import { startReaderServer } from './server.js';
@@ -61,6 +63,18 @@ async function open() {
       filters: [{ name:'PDF 或 PowerPoint 课件',extensions:['pdf','pptx'] }] });
     return chosen.canceled ? null : importSlides(userData,bookId,chosen.filePaths[0]);
   });
+  let release: Awaited<ReturnType<typeof checkRelease>> = null;
+  handle('update:check', async () => {
+    release = await checkRelease(app.getVersion());
+    return release && { version: release.version, artifacts: [{platform: release.platform}] };
+  });
+  handle('update:open', platform => {
+    if (!release || release.platform !== platform) throw new Error('当前平台没有可用的安装包。');
+    return shell.openExternal(validatedReleaseURL(release.url));
+  });
+  handle('shelf:updates', () => listBookUpdates(userData));
+  handle('shelf:update', id => updateInstalledBook(userData, id));
+  handle('feedback:submit', input => submitFeedback(input, app.getVersion()));
   companionIPC(handle,win,userData);
   await win.loadURL(home);
 }

@@ -13,7 +13,7 @@ export interface CompanionAPI extends SlidesAPI {
   settings(): Promise<Settings>;
   saveSettings(value: ModelForm): Promise<unknown>;
   testConnection(value: ModelForm): Promise<{ ok: boolean; message: string; latencyMs?: number }>;
-  catalog(): Promise<{ books: CatalogBook[] }>;
+  catalog(): Promise<{ books: CatalogBook[]; updates?: string[] }>;
   download(bookId: string, entry?: string): Promise<unknown>;
   chat(request: { bookId: string; version: string; entry: string; history: History[]; context: ReaderContext | null; slide?: SlideRef }): Promise<string>;
   cancel(): Promise<unknown>;
@@ -112,7 +112,7 @@ function answerBody(node: HTMLElement, answer: string, confirmed: boolean, follo
   node.replaceChildren(...parts, ...inline(answer.slice(at)));
 }
 
-export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<void>) {
+export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<void>, checkBookUpdates: (known?: string[]) => Promise<void>) {
   const frame = el<HTMLIFrameElement>('reader-host'), panel = el('chat-panel'), divider = el('panel-divider');
   const pet = el<HTMLButtonElement>('pet'), dock = el('pet-dock'), ask = el<HTMLButtonElement>('ask-selection');
   const chip = el<HTMLButtonElement>('context-chip'), question = el<HTMLTextAreaElement>('question'), feed = el('messages');
@@ -430,7 +430,8 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
     catalogList.replaceChildren();
     announce(catalogStatus, '正在读取清单…');
     try {
-      const { books } = await api.catalog();
+      const { books, updates } = await api.catalog();
+      void checkBookUpdates(updates);
       for (const book of books) {
         const row = document.createElement('section'), title = document.createElement('h3');
         title.textContent = book.title;

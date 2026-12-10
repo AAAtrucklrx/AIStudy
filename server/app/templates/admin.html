@@ -22,6 +22,9 @@
     .status { font-size: 13px; color: var(--muted); min-height: 20px; margin-top: 8px; }
     .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
     label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+    #feedback-list article { border-top: 1px solid var(--line); padding: 10px 0; }
+    #feedback-list p { white-space: pre-wrap; overflow-wrap: anywhere; }
+    #feedback-list details { color: var(--muted); font-size: 14px; margin-bottom: 8px; }
   </style>
 </head>
 <body>
@@ -68,6 +71,7 @@
             <select name="platform" required>
               <option value="linux-appimage">linux-appimage</option>
               <option value="linux-deb">linux-deb</option>
+              <option value="win-nsis">Windows 安装包（NSIS）</option>
               <option value="win-x64">win-x64</option>
               <option value="macos-arm64">macos-arm64</option>
               <option value="macos-x64">macos-x64</option>
@@ -98,6 +102,20 @@
         <tbody id="releases-tbody"><tr><td colspan="5" style="color:#64748b">请先输入管理员令牌连接</td></tr></tbody>
       </table>
     </section>
+    <section class="card">
+      <div class="row">
+        <h2>读者反馈</h2>
+        <label>处理状态
+          <select id="feedback-filter">
+            <option value="open">待处理</option>
+            <option value="resolved">已处理</option>
+            <option value="">全部</option>
+          </select>
+        </label>
+      </div>
+      <div id="feedback-list">请先输入管理员令牌连接</div>
+      <div id="feedback-status" class="status" role="status"></div>
+    </section>
   </main>
 
   <script>
@@ -124,6 +142,7 @@
         const data = await apiFetch('/api/admin/overview');
         renderBooks(data.books);
         renderReleases(data.releases);
+        await refreshFeedback();
         globalStatus.textContent = `已连接：${data.books.length} 本教材，${data.releases.length} 个安装包。`;
       } catch (err) {
         globalStatus.textContent = '加载失败：' + err.message;
@@ -218,10 +237,73 @@
       }
     }
 
+    const feedbackFilter = document.getElementById('feedback-filter');
+    const feedbackList = document.getElementById('feedback-list');
+    const feedbackStatus = document.getElementById('feedback-status');
+    let feedbackRequest = 0;
+    async function refreshFeedback() {
+      const request = ++feedbackRequest;
+      feedbackList.replaceChildren();
+      feedbackStatus.textContent = '';
+      if (!getToken()) {
+        feedbackList.textContent = '请先输入管理员令牌连接';
+        return;
+      }
+      const query = feedbackFilter.value ? '?status=' + feedbackFilter.value : '';
+      try {
+        const { feedback } = await apiFetch('/api/admin/feedback' + query);
+        if (request !== feedbackRequest) return;
+        if (!feedback.length) feedbackList.textContent = '暂无符合条件的反馈。';
+        for (const report of feedback) {
+          const article = document.createElement('article');
+          const title = document.createElement('strong');
+          title.textContent = `${report.book_id} · ${report.version} · ${report.status === 'open' ? '待处理' : '已处理'}`;
+          const note = document.createElement('p');
+          note.textContent = report.note;
+          const details = document.createElement('details');
+          const summary = document.createElement('summary');
+          summary.textContent = '查看出处和提交详情';
+          const context = document.createElement('p');
+          context.textContent = [
+            '入口 / 单元 / 正文块：' + [report.entry, report.unit_id, report.block_id].map(value => value || '—').join(' / '),
+            '选中原文：' + (report.selected_text || '—'),
+            '客户端版本：' + (report.client_version || '—'),
+            '提交时间：' + report.created_at,
+            report.resolved_at && '处理时间：' + report.resolved_at,
+          ].filter(Boolean).join('\n');
+          details.append(summary, context);
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'secondary';
+          button.textContent = report.status === 'open' ? '标记已处理' : '重新打开';
+          button.onclick = async () => {
+            button.disabled = true;
+            try {
+              await apiFetch('/api/admin/feedback/' + report.id, {
+                method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ status: report.status === 'open' ? 'resolved' : 'open' }),
+              });
+              await refreshFeedback();
+            } catch (err) {
+              feedbackStatus.textContent = '更新失败：' + err.message;
+            } finally {
+              button.disabled = false;
+            }
+          };
+          article.append(title, note, details, button);
+          feedbackList.append(article);
+        }
+      } catch (err) {
+        if (request === feedbackRequest) feedbackStatus.textContent = '加载反馈失败：' + err.message;
+      }
+    }
+
+    feedbackFilter.onchange = refreshFeedback;
     document.getElementById('connect-btn').onclick = refresh;
     document.getElementById('clear-btn').onclick = () => {
       sessionStorage.removeItem('starry_admin_token');
       tokenInput.value = '';
+      refreshFeedback();
       globalStatus.textContent = '已清除本地令牌。';
     };
 

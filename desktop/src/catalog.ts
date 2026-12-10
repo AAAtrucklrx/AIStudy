@@ -81,6 +81,11 @@ export async function downloadBook(userData: string, catalogURL: string, bookId:
   const catalog = await getCatalog(catalogURL);
   const book = catalog.books.find(book => book.id === bookId);
   if (!book) throw new Error('书源中找不到所选教材。');
+  return downloadCatalogBook(userData, book, entry);
+}
+
+export async function downloadCatalogBook(userData: string, book: CatalogBook, entry?: string) {
+  const bookId = book.id;
   const archive = entry === undefined ? book.archive : book.chapters.find(chapter => chapter.id === entry);
   if (!archive) throw new Error('书源未提供所选章节或整书 ZIP。');
   const library = join(userData,'library');

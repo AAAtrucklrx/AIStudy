@@ -36,6 +36,21 @@ CREATE TABLE IF NOT EXISTS chapters (
     FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS feedback (
+    id INTEGER PRIMARY KEY,
+    book_id TEXT NOT NULL,
+    version TEXT NOT NULL,
+    entry TEXT NOT NULL,
+    unit_id TEXT NOT NULL,
+    block_id TEXT NOT NULL,
+    selected_text TEXT NOT NULL,
+    note TEXT NOT NULL,
+    client_version TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved')),
+    created_at TEXT NOT NULL,
+    resolved_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS releases (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     version TEXT NOT NULL,
@@ -76,6 +91,38 @@ class Store:
             raise
         finally:
             conn.close()
+
+    def add_feedback(self, fields: dict[str, str]) -> int:
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO feedback
+                    (book_id, version, entry, unit_id, block_id, selected_text, note, client_version, created_at)
+                VALUES (:book_id, :version, :entry, :unit_id, :block_id, :selected_text, :note, :client_version, :created_at)
+                """,
+                {**fields, "created_at": utc_now()},
+            )
+            return cursor.lastrowid
+
+    def list_feedback(self, status: str | None) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM feedback WHERE ? IS NULL OR status = ? ORDER BY id DESC",
+                (status, status),
+            )
+            return [dict(row) for row in rows]
+
+    def set_feedback_status(self, report_id: int, status: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                UPDATE feedback SET status = ?,
+                    resolved_at = CASE WHEN ? = 'resolved' THEN COALESCE(resolved_at, ?) END
+                WHERE id = ? RETURNING *
+                """,
+                (status, status, utc_now(), report_id),
+            ).fetchone()
+            return dict(row) if row else None
 
     # ── Books & Chapters ──────────────────────────────────────────────
 
