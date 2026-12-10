@@ -3,6 +3,7 @@ import { citationCommand, type Command } from './citation.js';
 
 export interface Source { entry: string; unitId: string; blockId: string; quote: string }
 interface Point { x: number; y: number }
+export type ExcerptPlacement = { paperY?: number; clientPoint?: Point };
 interface Viewport extends Point { scale: number }
 interface Card extends Point {
   id: string; kind: 'note' | 'image' | 'excerpt' | 'ai'; w: number; h: number;
@@ -45,6 +46,21 @@ function curve(start: Point, end: Point) {
   const bend = Math.max(48, Math.abs(end.x - start.x) / 2);
   return 'M ' + start.x + ' ' + start.y + ' C ' + (start.x + bend) + ' ' + start.y + ', ' +
     (end.x - bend) + ' ' + end.y + ', ' + end.x + ' ' + end.y;
+}
+function connection(from: Card, to: Card) {
+  const a = {x:from.x + from.w / 2, y:from.y + from.h / 2};
+  const b = {x:to.x + to.w / 2, y:to.y + to.h / 2};
+  const dx = b.x - a.x, dy = b.y - a.y;
+  if (Math.abs(dx) / (from.w + to.w) >= Math.abs(dy) / (from.h + to.h)) {
+    a.x += Math.sign(dx) * from.w / 2;
+    b.x -= Math.sign(dx) * to.w / 2;
+    const middle = (a.x + b.x) / 2;
+    return `M ${a.x} ${a.y} C ${middle} ${a.y} ${middle} ${b.y} ${b.x} ${b.y}`;
+  }
+  a.y += Math.sign(dy) * from.h / 2;
+  b.y -= Math.sign(dy) * to.h / 2;
+  const middle = (a.y + b.y) / 2;
+  return `M ${a.x} ${a.y} C ${a.x} ${middle} ${b.x} ${middle} ${b.x} ${b.y}`;
 }
 const label = { note: '笔记', excerpt: '正文摘录', ai: '伴学回答', image: '图片' };
 
@@ -103,18 +119,22 @@ export class BoardPersistence {
   }
 }
 
-export function initBoard(api: BoardAPI, follow: (command: Command) => Promise<void>) {
+interface PaperView { top: number; bottom: number; hand: boolean }
+const paperTop = 22;
+
+export function initBoard(api: BoardAPI, follow: (command: Command) => Promise<void>, sendView: (view: PaperView) => void) {
   const viewport = id('board-viewport'), world = id('board-world'), frame = id('reader-host');
   const cards = id('board-cards'), edges = document.getElementById('board-edges') as unknown as SVGSVGElement;
   const status = id('board-status'), retry = id<HTMLButtonElement>('board-retry');
-  const controls = ['board-zoom-out','board-scale','board-zoom-in','board-center','board-note'].map(name => id<HTMLButtonElement>(name));
+  const controls = ['board-select','board-hand','board-zoom-out','board-scale','board-zoom-in','board-center','board-note'].map(name => id<HTMLButtonElement>(name));
   let active: Board | undefined;
   let target: { bookId: string; unitId: string } | undefined, loading = Promise.resolve();
   let version = 0, busy = false, space = false;
-  let pastePoint: Point | undefined;
+  let hand = false;
+  let lastPointer: Point | undefined;
   const home = (): Viewport => ({ x: 0, y: 0, scale: 1 });
-  const margin = () => (viewport.clientWidth - frame.offsetWidth) / 2;
-  const center = () => ({ x: viewport.clientWidth / 2, y: viewport.clientHeight / 2 });
+  const margin = () => Math.min(40, viewport.clientWidth * .035);
+  const center = () => ({ x: viewport.clientWidth / 2, y: viewport.clientHeight / 2 - paperTop });
   function notice(text: string, action?: () => void) {
     status.textContent = text; status.hidden = !text;
     retry.hidden = !action; retry.onclick = action || null;
@@ -125,12 +145,17 @@ export function initBoard(api: BoardAPI, follow: (command: Command) => Promise<v
   const save = (board = active) => board ? persistence.save(board) : Promise.resolve();
   function screenPoint(x: number, y: number) {
     const box = viewport.getBoundingClientRect();
-    return { x: x - box.left, y: y - box.top };
+    return { x: x - box.left, y: y - box.top - paperTop };
   }
   function layout() {
     const view = active?.viewport ?? home();
-    world.style.transform = 'translate(' + (margin() + view.x) + 'px,' + view.y + 'px) scale(' + view.scale + ')';
+    const x = margin() + view.x, y = paperTop + view.y;
+    world.style.transform = `translate(${x}px, ${y}px) scale(${view.scale})`;
+    viewport.style.backgroundPosition = `${x}px ${y}px`;
+    viewport.style.backgroundSize = `${18 * view.scale}px ${18 * view.scale}px`;
     id('board-scale').textContent = Math.round(view.scale * 100) + '%';
+    sendView({top: -y / view.scale, bottom: (viewport.clientHeight - y) / view.scale, hand: hand || space});
+    window.dispatchEvent(new Event('board-view-changed'));
   }
   new ResizeObserver(layout).observe(viewport);
   function availability() {
@@ -151,7 +176,7 @@ export function initBoard(api: BoardAPI, follow: (command: Command) => Promise<v
       line.classList.add('board-edge');
       line.dataset.edgeId = edge.id;
       line.setAttribute('role','button'); line.setAttribute('tabindex','0'); line.setAttribute('aria-label','删除连线');
-      line.setAttribute('d', curve({ x: from.x + from.w, y: from.y + from.h / 2 }, { x: to.x, y: to.y + to.h / 2 }));
+      line.setAttribute('d', connection(from,to));
       const remove = () => {
         if (!active || busy) return;
         active.edges = active.edges.filter(item => item !== edge); drawEdges(); void save();
@@ -178,7 +203,10 @@ export function initBoard(api: BoardAPI, follow: (command: Command) => Promise<v
       if (e.pointerId !== event.pointerId) return;
       events.abort(); viewport.classList.remove('dragging');
       if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
-      if (token === version) end(e, e.type !== 'pointerup');
+      if (token === version) {
+        if (e.type === 'pointerup') move(e.clientX - start.x, e.clientY - start.y, e);
+        end(e, e.type !== 'pointerup');
+      }
     };
     for (const type of ['pointerup','pointercancel','lostpointercapture'] as const) handle.addEventListener(type, finish, { signal: events.signal });
   }
@@ -199,7 +227,6 @@ export function initBoard(api: BoardAPI, follow: (command: Command) => Promise<v
       const source = button('原文','回到原文');
       source.onclick = async () => {
         if (busy) return;
-        board.viewport = home(); layout(); void save();
         try { await follow(card.source!); } catch (e) { notice(message(e)); }
       };
       header.append(source);
@@ -281,7 +308,7 @@ export function initBoard(api: BoardAPI, follow: (command: Command) => Promise<v
   async function bind(bookId: string, unitId: string, reload = false) {
     if (!reload && target?.bookId === bookId && target.unitId === unitId) return loading;
     const token = ++version;
-    target = { bookId, unitId }; active = undefined; pastePoint = undefined; render(); notice('');
+    target = { bookId, unitId }; active = undefined; lastPointer = undefined; render(); notice('');
     loading = (async () => {
       await persistence.waitForUnit(bookId,unitId);
       if (token !== version) return;
@@ -298,7 +325,7 @@ export function initBoard(api: BoardAPI, follow: (command: Command) => Promise<v
     return loading;
   }
   function leave() {
-    version++; active = target = undefined; render(); notice('');
+    version++; active = target = undefined; frame.style.removeProperty('height'); render(); notice('');
   }
   function zoom(point: Point, scale: number) {
     if (!active || busy) return;
@@ -310,12 +337,23 @@ export function initBoard(api: BoardAPI, follow: (command: Command) => Promise<v
       active.viewport.x += data.dx; active.viewport.y += data.dy; layout(); void save();
     } else if (data.kind === 'zoom') {
       const box = frame.getBoundingClientRect();
-      zoom(screenPoint(box.left + data.x * box.width, box.top + data.y * box.height),active.viewport.scale * Math.exp(-data.dy * .002));
+      lastPointer = screenPoint(box.left + data.x * box.width, box.top + data.y * box.height);
+      zoom(lastPointer,active.viewport.scale * Math.exp(-data.dy * .002));
     }
   }
-  id('board-zoom-in').onclick = () => zoom(center(), (active?.viewport.scale ?? 1) * 1.2);
-  id('board-zoom-out').onclick = () => zoom(center(), (active?.viewport.scale ?? 1) / 1.2);
-  id('board-scale').onclick = () => zoom(center(), 1);
+  function setHand(value: boolean) {
+    hand = value;
+    id('board-select').setAttribute('aria-pressed', String(!hand));
+    id('board-hand').setAttribute('aria-pressed', String(hand));
+    viewport.classList.toggle('can-pan', space || hand);
+    layout();
+  }
+  id('board-select').onclick = () => setHand(false);
+  id('board-hand').onclick = () => setHand(true);
+  viewport.addEventListener('pointermove', e => { lastPointer = screenPoint(e.clientX, e.clientY); });
+  id('board-zoom-in').onclick = () => zoom(lastPointer ?? center(), (active?.viewport.scale ?? 1) * 1.2);
+  id('board-zoom-out').onclick = () => zoom(lastPointer ?? center(), (active?.viewport.scale ?? 1) / 1.2);
+  id('board-scale').onclick = () => zoom(lastPointer ?? center(), 1);
   id('board-center').onclick = () => { if (active) { active.viewport = home(); layout(); void save(); } };
   viewport.addEventListener('wheel', e => {
     if (!active || busy) return;
@@ -329,48 +367,96 @@ export function initBoard(api: BoardAPI, follow: (command: Command) => Promise<v
   window.addEventListener('keydown', e => {
     if (e.code !== 'Space' || !active || document.querySelector('dialog[open]') ||
         (e.target instanceof Element && e.target.closest('input,textarea,button,select,[contenteditable]'))) return;
-    space = true; viewport.classList.add('can-pan'); e.preventDefault();
+    space = true; viewport.classList.add('can-pan'); layout(); e.preventDefault();
   });
-  const releaseSpace = () => { space = false; viewport.classList.remove('can-pan'); };
+  const releaseSpace = () => { if (space) { space = false; viewport.classList.toggle('can-pan', hand); layout(); } };
   window.addEventListener('keyup', e => { if (e.code === 'Space') releaseSpace(); });
   window.addEventListener('blur', releaseSpace);
-  viewport.onpointerdown = event => {
+  viewport.addEventListener('pointerdown', event => {
     if (busy || !active || (event.button !== 1 && (event.button !== 0 ||
-        (!space && (event.target as Element).closest('.board-card,.board-edge'))))) return;
+        (!space && !hand && (event.target as Element).closest('.board-card,.board-edge'))))) return;
     viewport.focus({ preventScroll: true });
     const view = active.viewport, start = { x: view.x, y: view.y };
-    drag(event, (dx,dy) => { view.x = start.x + dx; view.y = start.y + dy; layout(); }, (e,cancelled) => {
-      if (!cancelled) pastePoint = worldPoint(view, margin(), screenPoint(e.clientX,e.clientY));
+    drag(event, (dx,dy) => { view.x = start.x + dx; view.y = start.y + dy; layout(); }, () => {
       if (view.x !== start.x || view.y !== start.y) void save();
     });
-  };
+  }, {capture: true});
 
-  function addCard(kind: Card['kind'], markdown: string, options: { source?: Source; imageAsset?: string; citations?: string[]; point?: Point } = {}) {
+  // Choose a visible part of the canvas, including when the companion floats over its right side.
+  function availableArea() {
+    const area = viewport.getBoundingClientRect();
+    const overlay = document.querySelector('#chat-panel:not([hidden]):not(.full)')?.getBoundingClientRect();
+    if (!overlay || overlay.left >= area.right || overlay.right <= area.left ||
+        overlay.top >= area.bottom || overlay.bottom <= area.top) return area;
+    const candidates = [
+      new DOMRect(area.left, area.top, Math.max(0, overlay.left - area.left), area.height),
+      new DOMRect(overlay.right, area.top, Math.max(0, area.right - overlay.right), area.height),
+      new DOMRect(area.left, area.top, area.width, Math.max(0, overlay.top - area.top)),
+      new DOMRect(area.left, overlay.bottom, area.width, Math.max(0, area.bottom - overlay.bottom))
+    ];
+    return candidates.sort((a,b) => b.width * b.height - a.width * a.height)[0];
+  }
+  function rightOfPaper(board: Board, height: number, paperY?: number) {
+    const area = availableArea();
+    const scale = board.viewport.scale;
+    const visible = worldPoint(board.viewport, margin(), screenPoint(area.left + 20, area.top + 26));
+    const x = paperY === undefined ? Math.max(frame.offsetWidth + 28, visible.x) : frame.offsetWidth + 28;
+    let y = paperY ?? visible.y;
+    const column = board.cards.filter(c => c.x < x + 320 + 12 && c.x + c.w + 12 > x).sort((a,b) => a.y - b.y);
+    for (const card of column) {
+      if (y + height + 14 <= card.y) break;
+      if (y < card.y + card.h + 14) y = card.y + card.h + 14;
+    }
+    // Fill the next visible column before panning away from the user's current paragraph.
+    if (paperY === undefined && y > visible.y && (y - visible.y + height) * scale > area.height - 48) {
+      const far = area.width / scale + visible.x;
+      const nextX = Math.max(x + 344, ...column.map(c => c.x + c.w + 24));
+      if (nextX + 320 < far && !board.cards.some(c => c.x < nextX + 320 && c.x + c.w > nextX && c.y < visible.y + height && c.y + c.h > visible.y))
+        return {x: nextX, y: visible.y};
+    }
+    return {x, y};
+  }
+  function addCard(kind: Card['kind'], markdown: string, options: { source?: Source; citations?: string[]; point?: Point; paperY?: number } = {}) {
     if (!active || busy) throw Error('请先打开当前节的白板。');
     const board = active;
-    let point = options.point;
-    if (!point) {
-      const x = frame.offsetWidth + 28;
-      const bottom = board.cards.filter(card => card.x < x + 320 && card.x + card.w > x)
-        .reduce((last, card) => Math.max(last, card.y + card.h + 20), 24);
-      point = { x, y: bottom };
-    }
+    const point = options.point ?? {x:0, y:0};
     const now = Date.now();
     const card: Card = { id: 'c-' + crypto.randomUUID(), kind, ...point, w: 320, h: 200, title: label[kind],
       markdown, createdAt: now, updatedAt: now };
     if (options.source) card.source = options.source;
-    if (options.imageAsset) card.imageAsset = options.imageAsset;
     if (options.citations) card.citations = options.citations;
+    const body = renderCard(card), article = body.parentElement!;
+    if (markdown) {
+      article.style.height = 'auto';
+      body.style.flex = 'none';
+      const maxHeight = Math.max(200, Math.min(720, (availableArea().height - 32) / board.viewport.scale));
+      card.h = Math.max(84, Math.min(article.offsetHeight + 2, maxHeight));
+      body.style.removeProperty('flex');
+    }
+    if (!options.point) Object.assign(card, rightOfPaper(board, card.h, options.paperY));
+    position(article, card);
     board.cards.push(card);
-    const body = renderCard(card);
     reveal(board,card); void save();
     return body;
   }
   function reveal(board:Board, card:Card) {
-    // Keep new cards visible even when an excerpt is placed outside the current viewport.
-    const v = board.viewport, left = margin() + v.x + card.x * v.scale, top = v.y + card.y * v.scale;
-    const fit = (start: number, length: number, limit: number) => Math.max(8, Math.min(start, limit - Math.min(length, limit) - 8)) - start;
-    v.x += fit(left, card.w * v.scale, viewport.clientWidth); v.y += fit(top, card.h * v.scale, viewport.clientHeight);
+    const area = availableArea(), corner = screenPoint(area.left,area.top);
+    const docked = document.querySelector('#chat-panel.full:not([hidden])');
+    if (docked && card.kind === 'ai' && card.x >= frame.offsetWidth) {
+      const view = board.viewport, span = card.x + card.w;
+      const scale = Math.min(view.scale, Math.max(.35, (area.width - margin() - 14) / span));
+      if (scale < view.scale) {
+        const anchor = {x:margin() + view.x, y:0};
+        board.viewport = zoomAt(view, margin(), anchor, scale);
+        board.viewport.x = 0;
+      }
+    }
+    const v = board.viewport;
+    const left = margin() + v.x + card.x * v.scale - corner.x, top = v.y + card.y * v.scale - corner.y;
+    const fit = (start: number, length: number, limit: number) =>
+      Math.max(12, Math.min(start, limit - Math.min(length, limit) - 12)) - start;
+    v.x += fit(left, card.w * v.scale, area.width);
+    v.y += fit(top, card.h * v.scale, area.height);
     layout();
   }
   function note(point?: Point) {
@@ -381,19 +467,12 @@ export function initBoard(api: BoardAPI, follow: (command: Command) => Promise<v
   viewport.ondblclick = event => {
     if (active && !(event.target as Element).closest('.board-card,.board-edge')) note(worldPoint(active.viewport, margin(), screenPoint(event.clientX, event.clientY)));
   };
-  viewport.addEventListener('paste', async event => {
-    if (!active || busy || (event.target as Element).closest('input,textarea,[contenteditable]')) return;
-    const data = event.clipboardData;
-    if (!data) return;
-    const image = [...data.items].find(item => item.type.startsWith('image/'))?.getAsFile();
-    const text = data.getData('text/plain');
-    if (!image && !text) return;
-    event.preventDefault();
+  async function paste(text: string, image?: Blob) {
+    if (!active || busy || (!text && !image)) return;
     const board = active;
-    const point = pastePoint ?? worldPoint(board.viewport, margin(), center());
-    pastePoint = { x: point.x + 20, y: point.y + 20 };
+    const point = rightOfPaper(board, 200);
     try {
-      if (!image) { addCard('note',text,{point}); return; }
+      if (!image) { addCard('note',text); return; }
       await persistence.pasteImage(board,point,async () => {
         if (image.size > 16 * 1024 * 1024) throw Error('请选择 16 MiB 以内的图片。');
         let png: Blob = image;
@@ -410,6 +489,17 @@ export function initBoard(api: BoardAPI, follow: (command: Command) => Promise<v
         if (active === board) { renderCard(card); reveal(board,card); }
       });
     } catch (e) { notice('粘贴到 ' + board.unitId + ' 失败。' + message(e)); }
+  }
+  window.addEventListener('paste', event => {
+    if (!active || busy || document.querySelector('dialog[open]') ||
+        (event.target as Element)?.closest?.('textarea,input,select,[contenteditable]:not([contenteditable=false])')) return;
+    const data = event.clipboardData;
+    if (!data) return;
+    const image = [...data.items].find(item => item.type.startsWith('image/'))?.getAsFile();
+    const text = data.getData('text/plain');
+    if (!image && !text) return;
+    event.preventDefault();
+    void paste(text, image ?? undefined);
   });
 
   async function backup(importing: boolean) {
@@ -429,12 +519,27 @@ export function initBoard(api: BoardAPI, follow: (command: Command) => Promise<v
   id('board-export').onclick = () => void backup(false);
   id('board-import').onclick = () => void backup(true);
   availability();
-  return { bind, leave, gesture, flush:()=>persistence.flush(),
-    async excerpt(source: Source, markdown = source.quote) {
+  return { bind, leave, gesture, paste,
+    setPaperHeight(height: number) {
+      if (Number.isFinite(height) && height > 0 && frame.offsetHeight !== height) frame.style.height = height + 'px';
+      layout();
+    },
+    async revealPaper(unitId: string, y: number) {
+      const current = target;
+      await loading;
+      if (target !== current || active?.unitId !== unitId || !Number.isFinite(y)) return;
+      active.viewport.x = 0;
+      active.viewport.y = Math.min(0, viewport.clientHeight * .24 - paperTop - y * active.viewport.scale);
+      layout(); void save();
+    },
+    flush:()=>persistence.flush(),
+    async excerpt(source: Source, markdown = source.quote, placement: ExcerptPlacement = {}) {
       const selected = target;
       await loading;
       if (target !== selected || source.unitId !== active?.unitId) throw Error('阅读位置已切换，请重新选择原文。');
-      addCard('excerpt', markdown, { source });
+      const drop = placement.clientPoint;
+      const point = drop ? worldPoint(active.viewport, margin(), screenPoint(drop.x, drop.y)) : undefined;
+      addCard('excerpt', markdown, {source, point, paperY: placement.paperY});
     },
     addAI: (markdown: string, citations: string[]) => { addCard('ai', markdown, {citations}); }
   };

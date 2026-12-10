@@ -1,9 +1,18 @@
 const address = new URL(location.href).searchParams.get('entry');
 const reader = document.querySelector<HTMLIFrameElement>('#book')!;
-type Command = {unitId?:string; blockId?:string; conceptId?:string};
+type Command = {unitId?:string; blockId?:string; conceptId?:string; quote?:string};
 type BookWindow = Window & { __DATA__?:{units?:Record<string,{title?:string}>; concepts?:Record<string,unknown>} };
 let refresh = () => {};
 let detach = () => {};
+let paperView: {top:number; bottom:number; hand:boolean} | null = null;
+let syncView = () => {};
+const shellHighlights = new WeakSet<Element>();
+
+function revealInBoard(target: Element) {
+  const doc = target.ownerDocument;
+  notify({type:'reader-reveal',unitId:doc.documentElement.dataset.readerUnit,
+    y:target.getBoundingClientRect().top + (doc.defaultView?.scrollY ?? 0)});
+}
 const notify = (payload: object) => window.parent.postMessage({...payload, entryPath:address},'*'); // file: host has an opaque origin.
 
 function asElement(node: Node) {
@@ -71,11 +80,15 @@ function bindGestures(doc: Document, win: Window, signal: AbortSignal) {
     (target as Element | null)?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"])');
   const position = (e: MouseEvent) => ({x:e.clientX / win.innerWidth, y:e.clientY / win.innerHeight});
   doc.addEventListener('wheel', e => {
-    if (!e.ctrlKey) return;
+    const zoom = e.ctrlKey || e.metaKey;
+    const local = (e.target as Element)?.closest?.('textarea,select,.sidebar,.reader-popup-body,.reader-search-results,.drawer-panel,[role=dialog],video:fullscreen');
+    if (!zoom && local && local.scrollHeight > local.clientHeight) return;
     e.preventDefault();
     e.stopPropagation();
-    const factor = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? win.innerHeight : 1;
-    notify({type:'board-gesture', gesture:{kind:'zoom', ...position(e), dx:0, dy:e.deltaY * factor}});
+    const page = paperView ? paperView.bottom - paperView.top : win.innerHeight;
+    const factor = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? page : 1;
+    notify({type:'board-gesture', gesture:{kind:zoom ? 'zoom' : 'pan', ...position(e),
+      dx:zoom ? 0 : -e.deltaX * factor, dy:(zoom ? e.deltaY : -e.deltaY) * factor}});
   }, options);
   let space = false;
   let drag: {id:number; x:number; y:number} | null = null;
@@ -88,25 +101,28 @@ function bindGestures(doc: Document, win: Window, signal: AbortSignal) {
   doc.addEventListener('keyup', e => { if (e.code === 'Space') space = false; }, options);
   win.addEventListener('blur', () => { space = false; drag = null; }, {signal});
   doc.addEventListener('pointerdown', e => {
-    if (e.button !== 1 && !(space && e.button === 0)) return;
+    if (e.button !== 1 && !((space || paperView?.hand) && e.button === 0)) return;
     e.preventDefault();
     e.stopPropagation();
     drag = {id:e.pointerId, x:e.screenX, y:e.screenY};
     doc.documentElement.setPointerCapture(e.pointerId);
   }, options);
-  doc.addEventListener('pointermove', e => {
+  function move(e: PointerEvent) {
     if (!drag || drag.id !== e.pointerId) return;
     e.preventDefault();
     e.stopPropagation();
-    // The frame moves during a pan, so its local event coordinates would feed back into the next delta.
+    // Local coordinates move with the transformed paper. Both documents share screen coordinates.
     const dx = e.screenX - drag.x, dy = e.screenY - drag.y;
     drag.x = e.screenX;
     drag.y = e.screenY;
-    notify({type:'board-gesture', gesture:{kind:'pan', ...position(e), dx, dy}});
-  }, options);
+    if (dx || dy) notify({type:'board-gesture', gesture:{kind:'pan', ...position(e), dx, dy}});
+  }
+  doc.addEventListener('pointermove', move, options);
   for (const event of ['pointerup','pointercancel','lostpointercapture'] as const) {
     doc.addEventListener(event, e => {
-      if (drag?.id === e.pointerId) drag = null;
+      if (drag?.id !== e.pointerId) return;
+      if (e.type === 'pointerup') move(e);
+      drag = null;
     }, options);
   }
 }
@@ -117,6 +133,75 @@ function observeBook() {
   const doc = reader.contentDocument;
   if (!win || !doc) return;
   const signal = new AbortController();
+  const shellStyle = doc.createElement('style');
+  shellStyle.textContent = `
+    html,body {height:auto!important; min-height:0!important; overflow:clip!important; scrollbar-width:none}
+    body {display:flow-root}
+    .book-page #content {min-height:0}
+    html:not([data-fixed-layout]) .book-page #content {padding:30px 42px 52px}
+    .book-page .bookbar {position:relative; --bookbar-height:46px; padding:0 20px; gap:12px}
+    .book-page .bookbar .brand-link {font-size:15px; letter-spacing:0}
+    .book-page .bookbar .book-brand {gap:8px}
+    .book-page #reader-toc-toggle {width:29px; height:29px; display:grid; place-items:center; padding:0; border:0;
+      border-radius:6px; background:transparent; color:inherit}
+    .book-page #reader-toc-toggle:is(:hover,[aria-expanded=true]) {background:#e9f0ea}
+    .book-page .bookbar .reader-breadcrumb {font-size:12px; padding-left:12px}
+    .book-page .reader-breadcrumb > span[aria-hidden=true] {display:none}
+    .book-page:not(:has(.reader-media-column)) #reader-compare-toggle {display:none}
+    html:not([data-fixed-layout]) .book-page .unit-head {padding-bottom:16px!important; margin-bottom:24px!important}
+    html:not([data-fixed-layout]) .book-page .reader-topic {margin-bottom:32px}
+    html:not([data-fixed-layout]) .book-page .content .reader-topic-title {margin-bottom:16px}
+    .book-page .sidebar {top:46px}
+    .book-page .reader-search-panel {max-height:calc(var(--paper-height,600px) - 75px)}
+    .book-page .sidebar {max-height:var(--paper-height,600px)}
+    .book-page .reader-search-layer,.book-page .drawer {top:var(--paper-top,0px);height:var(--paper-height,600px);bottom:auto}
+    .book-page .reader-popup {bottom:auto!important;top:calc(var(--paper-top,0px) + 14px)!important;max-height:calc(var(--paper-height,600px) - 28px)}
+    .book-page #reader-return {bottom:auto;top:calc(var(--paper-top,0px) + var(--paper-height,600px) - 58px)}
+    .book-page .reader-progress {display:none}
+    html[data-board-hand], html[data-board-hand] * {cursor:grab!important;user-select:none!important}
+    .book-page [data-reader-block].reader-source-highlight:has(.reader-source-highlight) {background:transparent;box-shadow:none}
+  `;
+  doc.head.append(shellStyle);
+  let lastHeight = 0, measureFrame = 0;
+  function measure() {
+    measureFrame = 0;
+    const height = Math.max(1, Math.ceil(doc!.body.getBoundingClientRect().bottom + win!.scrollY));
+    if (height !== lastHeight) {
+      lastHeight = height;
+      notify({type:'paper-height', height});
+    }
+  }
+  function queueMeasure() {
+    if (!measureFrame) measureFrame = window.requestAnimationFrame(measure);
+  }
+  const size = new ResizeObserver(queueMeasure);
+  size.observe(doc.body);
+  const flow = new MutationObserver(records => {
+    queueMeasure();
+    // The offline reader highlights targets after search, reference and return actions.
+    // Its internal scroll range is now zero, so move the same target in the outer canvas.
+    for (const change of records) {
+      if (change.attributeName !== 'class') continue;
+      const node = change.target as Element;
+      if (shellHighlights.has(node) || !node.classList.contains('reader-source-highlight')) continue;
+      const box = node.getBoundingClientRect();
+      if (paperView && box.height && (box.top < paperView.top || box.top >= paperView.bottom)) revealInBoard(node);
+    }
+  });
+  flow.observe(doc.body, {subtree:true, childList:true, characterData:true, attributes:true,
+    attributeFilter:['open','class','style','hidden','src']});
+  for (const event of ['load','toggle','loadedmetadata','transitionend'])
+    doc.addEventListener(event,queueMeasure,{capture:true,signal:signal.signal});
+  doc.fonts?.addEventListener('loadingdone',queueMeasure,{signal:signal.signal});
+  syncView = () => {
+    if (!paperView) return;
+    const top = Math.max(0, paperView.top);
+    const bottom = Math.min(win.innerHeight, paperView.bottom);
+    doc.documentElement.toggleAttribute('data-board-hand',paperView.hand);
+    doc.documentElement.style.setProperty('--paper-top', top + 'px');
+    doc.documentElement.style.setProperty('--paper-height', Math.max(0,bottom-top) + 'px');
+    schedule();
+  };
   const visible = new Set<HTMLElement>();
   let timer = 0;
   let last = '';
@@ -124,14 +209,15 @@ function observeBook() {
   function send() {
     const unitId = doc!.documentElement.dataset.readerUnit;
     if (!unitId) return;
-    const middle = win!.innerHeight / 2;
+    const top = Math.max(0, paperView?.top ?? 0), bottom = Math.min(win!.innerHeight, paperView?.bottom ?? win!.innerHeight);
+    const middle = (top + bottom) / 2;
     const candidates = [...visible].map(node=>({node,box:node.getBoundingClientRect()}))
-      .filter(({node,box})=>node.isConnected && box.height > 0 && box.top < win!.innerHeight && box.bottom > 0)
+      .filter(({node,box})=>node.isConnected && box.height > 0 && box.top < bottom && box.bottom > top)
       .sort((a,b)=>distance(a.box,middle) - distance(b.box,middle)).slice(0,2);
     const blocks = candidates.map(({node})=>{
       // A single Markdown block can span several screens. Read the paragraph near the viewport center.
       const near = [...node.querySelectorAll<HTMLElement>('p, li, pre')].map(p=>({p,box:p.getBoundingClientRect()}))
-        .filter(({box})=>box.height > 0 && box.top < win!.innerHeight && box.bottom > 0)
+        .filter(({box})=>box.height > 0 && box.top < bottom && box.bottom > top)
         .sort((a,b)=>distance(a.box,middle) - distance(b.box,middle))[0]?.p;
       return {id:node.dataset.readerBlock || '',text:(near || node).innerText.trim().slice(0,candidates.length === 1 ? 1500 : 750)};
     });
@@ -143,19 +229,21 @@ function observeBook() {
       x:Math.max(0, Math.min(1, (rect.left + rect.width / 2) / win!.innerWidth)),
       y:Math.max(0, Math.min(1, rect.bottom / win!.innerHeight))
     } : null;
+    const anchor = range ? asElement(range.startContainer) : null;
+    const anchorBox = anchor?.closest('p,li,pre,.katex-display,[data-reader-block]')?.getBoundingClientRect();
+    const paperY = anchorBox ? anchorBox.top + win!.scrollY : undefined;
     const activeVideo = lastVideo?.isConnected ? lastVideo : [...doc!.querySelectorAll('video')].find(v=>{
-      const box = v.getBoundingClientRect(); return box.height > 0 && box.bottom > 0 && box.top < win!.innerHeight;
+      const box = v.getBoundingClientRect(); return box.height > 0 && box.bottom > top && box.top < bottom;
     });
     const concept = win!.location.hash.startsWith('#concept=') && doc!.querySelector('#drawer[aria-hidden="false"]')
       ? win!.location.hash.slice(9) : '';
     const context = {unitId,title:win!.__DATA__?.units?.[unitId]?.title || doc!.querySelector('#reader-current-unit')?.textContent || unitId,
-      blocks,selection,selectionIsFormula,selectionBlockId,selectionRect,concept,videoTime:activeVideo ? Math.floor(activeVideo.currentTime) : null};
+      blocks,selection,selectionIsFormula,selectionBlockId,selectionRect,paperY,concept,videoTime:activeVideo ? Math.floor(activeVideo.currentTime) : null};
     const serialized = JSON.stringify(context);
     if (serialized !== last) { last = serialized; notify({type:'reader-context',context}); }
   }
   function schedule() {
-    clearTimeout(timer);
-    timer = window.setTimeout(send,300);
+    if (!timer) timer = window.requestAnimationFrame(() => { timer = 0; send(); });
   }
   const intersection = new IntersectionObserver(records=>{
     for (const item of records) {
@@ -197,8 +285,11 @@ function observeBook() {
   };
   for (const event of ['play','pause','seeked','timeupdate']) doc.addEventListener(event,videoEvent,{capture:true,signal:signal.signal});
   refresh = schedule;
-  detach = () => {signal.abort(); redraw.disconnect(); intersection.disconnect(); clearTimeout(timer);};
-  watchBlocks();
+  detach = () => {
+    signal.abort(); redraw.disconnect(); intersection.disconnect(); size.disconnect(); flow.disconnect();
+    shellStyle.remove(); window.cancelAnimationFrame(timer); window.cancelAnimationFrame(measureFrame);
+  };
+  syncView(); queueMeasure(); watchBlocks();
 }
 function distance(box:DOMRect, y:number) {
   return Math.max(0,box.top - y,y - box.bottom);
@@ -226,14 +317,33 @@ async function control(command:Command) {
       await until(doc,()=>doc.documentElement.dataset.readerUnit === command.unitId && !doc.querySelector('#drawer[aria-hidden="false"]'));
     }
   }
-  if (command.blockId) {
-    const target = [...doc.querySelectorAll<HTMLElement>('#content [data-reader-block]')].find(n=>n.dataset.readerBlock === command.blockId);
+  if (command.blockId || command.quote) {
+    const target = command.blockId
+      ? [...doc.querySelectorAll<HTMLElement>('#content [data-reader-block]')].find(n=>n.dataset.readerBlock === command.blockId)
+      : doc.getElementById('content');
     if (!target) throw Error('本单元没有对应正文块');
-    for (let p:HTMLElement | null=target; p; p=p.parentElement) if (p.tagName === 'DETAILS') (p as HTMLDetailsElement).open = true;
-    if (!target.getClientRects().length) throw Error('该正文块当前未显示');
-    target.scrollIntoView({block:'center'});
-    target.classList.add('reader-source-highlight');
-    setTimeout(()=>target.classList.remove('reader-source-highlight'),1700);
+    const firstLine = command.quote?.trim().split(/\n/)[0];
+    let passage = target;
+    if (firstLine) {
+      const parts = [...target.querySelectorAll<HTMLElement>('p,li,pre,.katex-display,h1,h2,h3,h4,h5,h6')];
+      const exact = parts.find(part => {
+        const range = doc.createRange();
+        range.selectNodeContents(part);
+        return readRange(range).text.includes(firstLine);
+      });
+      if (!exact && !command.blockId) throw Error('本节没有找到摘录的原文。');
+      passage = exact ?? target;
+    }
+    for (let ancestor:HTMLElement | null=passage; ancestor; ancestor=ancestor.parentElement) {
+      if (ancestor.tagName === 'DETAILS') (ancestor as HTMLDetailsElement).open = true;
+    }
+    if (!passage.getClientRects().length) throw Error('该正文块当前未显示');
+    revealInBoard(passage);
+    for (const el of new Set(command.blockId ? [target,passage] : [passage])) {
+      shellHighlights.add(el);
+      el.classList.add('reader-source-highlight');
+      setTimeout(() => { shellHighlights.delete(el); el.classList.remove('reader-source-highlight'); },1700);
+    }
   }
   if (command.conceptId) {
     if (!win.__DATA__?.concepts || !Object.hasOwn(win.__DATA__.concepts,command.conceptId)) throw Error('本章节没有该概念');
@@ -246,6 +356,13 @@ async function control(command:Command) {
 window.addEventListener('message', async event=>{
   const data = event.data;
   if (event.source !== window.parent) return;
+  if (data?.type === 'paper-viewport') {
+    if (Number.isFinite(data.top) && Number.isFinite(data.bottom)) {
+      paperView = {top:data.top, bottom:data.bottom, hand:data.hand === true};
+      syncView();
+    }
+    return;
+  }
   if (data?.type === 'reader-copy-unit') {
     notify({type:'reader-unit-text', text:reader.contentDocument ? unitText(reader.contentDocument) : ''});
     return;

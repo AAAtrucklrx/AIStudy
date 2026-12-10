@@ -1,18 +1,19 @@
 type BookLocation = { bookId: string; version: string; entry: string; origin: string };
 type Source = { entry: string; unitId: string; blockId: string; quote: string };
-type Context = { unitId: string; selection: string; selectionBlockId: string; selectionIsFormula?: boolean; selectionRect?: {x: number; y: number} };
+type Context = { unitId: string; selection: string; selectionBlockId: string; selectionIsFormula?: boolean; paperY?: number; selectionRect?: {x: number; y: number} };
 export interface SelectionAPI {
   copyText(text: string): Promise<void>;
   submitFeedback(value: {book_id:string; version:string; entry:string; unit_id:string; block_id:string; selected_text:string; note:string}): Promise<number>;
 }
 
-export function initSelection(api: SelectionAPI, excerpt: (source: Source, markdown: string) => Promise<unknown> | void) {
+export function initSelection(api: SelectionAPI, excerpt: (source: Source, markdown: string, placement: {paperY?:number}) => Promise<unknown> | void) {
   const el = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
   const tools = el('selection-tools'), frame = el<HTMLIFrameElement>('reader-host');
   const dialog = el<HTMLDialogElement>('feedback-dialog'), form = el<HTMLFormElement>('feedback-form');
   const note = el<HTMLTextAreaElement>('feedback-note');
   let reader: BookLocation | null = null, source: Source | null = null;
   let report: {reader:BookLocation; source: Source} | null = null;
+  let paperY: number | undefined;
   let awaitingCopy = false, selectedFormula = false;
   function status(message: string) {
     const node = el('board-status');
@@ -31,7 +32,7 @@ export function initSelection(api: SelectionAPI, excerpt: (source: Source, markd
   };
   el('excerpt-selection').onclick = async () => {
     if (!source) return;
-    try { await excerpt({...source}, selectedFormula ? '$$\n' + source.quote + '\n$$' : source.quote); }
+    try { await excerpt({...source}, selectedFormula ? '$$\n' + source.quote + '\n$$' : source.quote, {paperY}); }
     catch (error) { status(String(error)); }
   };
   el('report-selection').onclick = () => {
@@ -62,6 +63,7 @@ export function initSelection(api: SelectionAPI, excerpt: (source: Source, markd
       if (dialog.open) dialog.close();
     },
     update(context: Context) {
+      paperY = context.paperY;
       selectedFormula = context.selectionIsFormula === true;
       source = reader && context.selection ? { entry: reader.entry, unitId: context.unitId, blockId: context.selectionBlockId, quote: context.selection } : null;
       tools.hidden = !source || !context.selectionRect;

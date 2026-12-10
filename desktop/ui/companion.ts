@@ -67,12 +67,14 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
   let running: { node: HTMLElement; answer: string } | null = null;
   let control: { id: string; command: Command; waiting: boolean; done(): void; fail(e: Error): void } | null = null;
 
-  const board = initBoard(api, follow);
+  const board = initBoard(api, follow, view => {
+    if (reader) frame.contentWindow?.postMessage({type:'paper-viewport', ...view}, reader.origin);
+  });
   void api.onPrepareClose(async () => {
     document.body.inert = true;
     await board.flush();
   }, () => { document.body.inert = false; }).catch(error => announce(chatStatus,messageOf(error)));
-  const selection = initSelection(api, (source, markdown) => board.excerpt(source, markdown));
+  const selection = initSelection(api, board.excerpt);
   const slides = initSlides(api, () => setMode('full'), prompt => {
     question.value = prompt;
     void submit();
@@ -130,6 +132,10 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
       syncSessions();
       updateChip();
       if (control?.waiting) postControl();
+    }
+    if (event.data.type === 'paper-height') board.setPaperHeight(event.data.height);
+    if (event.data.type === 'reader-reveal') {
+      void board.bind(reader.bookId, event.data.unitId).then(() => board.revealPaper(event.data.unitId, event.data.y));
     }
     if (event.data.type === 'board-gesture') board.gesture(event.data.gesture);
     if (event.data.type === 'reader-unit-text') selection.copied(event.data.text);

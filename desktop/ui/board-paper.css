@@ -1,0 +1,127 @@
+#reader-panel {
+  --board-ink: #25473e;
+  --board-muted: #52675d;
+  --board-line: #d5ded5;
+  background: #f8faf6;
+}
+#reader-toolbar {
+  background: #fbfcf8;
+  min-height: 54px;
+  padding-inline: 24px;
+  border-color: var(--board-line);
+}
+#reader-toolbar button, #reader-chapter { font-size: 13px; }
+#reader-toolbar button:not(#back-shelf), #reader-chapter {
+  padding: 5px 11px;
+  min-height: 31px;
+  border-color: var(--board-line);
+  border-radius: 7px;
+  background: #fff;
+}
+#reader-toolbar #back-shelf { padding-left: 0; color: var(--board-muted); }
+#reader-title { padding-left: 14px; border-left: 1px solid var(--board-line); font-size: 16px; }
+#board-panel { background: #edf1eb; }
+#board-tools {
+  min-height: 46px;
+  gap: 8px;
+  padding: 6px clamp(12px, 2vw, 28px);
+  background: #f8faf6;
+  color: var(--board-muted);
+  border-color: var(--board-line);
+}
+#board-tools button, #board-tools summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 29px;
+  padding: 3px 9px;
+  white-space: nowrap;
+  line-height: 1.4;
+  font-size: 12px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+}
+#board-tools button:hover, #board-tools summary:hover { color: var(--board-ink); background: #e5ece4; }
+.board-mode-tools, .board-scale-tools {
+  display: inline-flex;
+  align-items: center;
+  border-right: 1px solid var(--board-line);
+  padding-right: 8px;
+}
+#board-tools .board-mode-tools button[aria-pressed=true] {
+  color: #fff;
+  background: #355b4f;
+  font-weight: 600;
+}
+.board-mode-tools svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+#board-tools #board-scale { min-width: 43px; padding-inline: 4px; }
+#board-tools #board-zoom-in, #board-tools #board-zoom-out { min-width: 28px; padding-inline: 5px; font-size: 17px; }
+#board-backup { margin-left: auto; }
+#board-backup summary { list-style: none; }
+#board-backup summary::after {
+  content: '';
+  width: 5px; height: 5px;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+#board-backup[open] > div { z-index: 1; background: #fcfdf9; }
+#board-viewport { background-image: radial-gradient(circle, #bcc8bb .85px, transparent 1px); }
+#board-world #reader-host {
+  width: 748px;
+  min-width: 0;
+  height: 320px;
+  border-radius: 5px;
+  box-shadow: 0 0 0 1px #596e5e29, 0 5px 20px #384a3c12;
+}
+.board-card {
+  border: 1px solid #b9c9be;
+  border-radius: 10px;
+  background: #fdfefb;
+  color: var(--board-ink);
+  box-shadow: 0 4px 12px #314d3920;
+}
+.board-card > header {
+  gap: 4px;
+  padding: 4px 7px 4px 13px;
+  min-height: 34px;
+  background: #e8efe7;
+  border-bottom: 1px solid #dce6da;
+}
+.board-card > header button {
+  border: 0;
+  background: transparent;
+  border-radius: 4px;
+  padding: 3px 5px;
+  color: var(--board-muted);
+  font-size: 12px;
+}
+.board-card > header button:hover { color: var(--board-ink); background: #d8e5d9; }
+.board-card[data-kind=excerpt] > header { background: #edf2e0; }
+.board-card[data-kind=image] > header { background: #e5eff0; }
+.board-card-content { padding: 10px 14px; }
+.board-card[data-kind=image] .board-card-content { display: grid; place-items: center; }
+.board-card-content > img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.board-edge { stroke: #638a77; stroke-width: 3; }
+#board-viewport.dragging, #board-viewport.dragging * { cursor: grabbing; }
+
+.board-card-content .markdown-body { display: flow-root; }
+.board-card-content .markdown-body > :first-child { margin-top: 0; }
+.board-card-content .markdown-body > :last-child { margin-bottom: 0; }
+.board-card-content { scrollbar-width: thin; scrollbar-color: #aebfb3 transparent; }
+.board-card-content .markdown-body .markdown-code pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.board-card .board-resize { width: 14px; height: 14px; background: none; }
+.board-card .board-resize::after {
+  content: ''; position: absolute; right: 3px; bottom: 3px; width: 6px; height: 6px;
+  border: solid #9eafa3; border-width: 0 1.5px 1.5px 0; border-bottom-right-radius: 3px;
+}

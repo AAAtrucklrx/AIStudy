@@ -7,6 +7,7 @@
   <title>AIStudy · 我的书架</title>
   <link rel="stylesheet" href="../../node_modules/katex/dist/katex.min.css">
   <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./board-paper.css">
   <link rel="stylesheet" href="./selection.css">
   <link rel="stylesheet" href="./markdown.css">
   <script defer src="./marked.min.js"></script>
@@ -43,12 +44,16 @@
     <div id="reading-space">
       <section id="board-panel" aria-label="阅读白板">
         <div id="board-tools" role="group" aria-label="白板工具">
+          <div class="board-mode-tools" role="group" aria-label="画布模式">
+            <button id="board-select" type="button" aria-pressed="true" title="选择正文或卡片"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 2 11 9-6 1-3 6z"/></svg>选择</button>
+            <button id="board-hand" type="button" aria-pressed="false" title="按住左键拖动画布，也可使用空格加拖动"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 10V5a1.2 1.2 0 0 1 2.4 0v4-5.5a1.2 1.2 0 0 1 2.4 0V9 4.5a1.2 1.2 0 0 1 2.4 0v4.8V6a1.2 1.2 0 0 1 2.4 0v5.5c0 4.4-2.1 6.3-5.5 6.3-2 0-3.3-.8-4.5-2.4l-3-4.3A1.3 1.3 0 0 1 4.6 9.5L6 11z"/></svg>抓手漫游</button>
+          </div>
           <div class="board-scale-tools">
             <button id="board-zoom-out" type="button" aria-label="缩小白板">−</button>
             <button id="board-scale" type="button" aria-label="恢复百分之百缩放">100%</button>
             <button id="board-zoom-in" type="button" aria-label="放大白板">＋</button>
           </div>
-          <button id="board-center" type="button">复位居中</button>
+          <button id="board-center" type="button">复位</button>
           <button id="board-note" type="button">＋ 笔记</button>
           <details id="board-backup"><summary>备份</summary><div>
             <button id="board-export" type="button">导出整书白板</button>

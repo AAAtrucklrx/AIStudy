@@ -14,6 +14,7 @@ function readerPage(t) {
   const win = dom.window;
   const messages = [];
   win.postMessage = message => messages.push(message);
+  win.ResizeObserver = class { observe() {} disconnect() {} };
   win.IntersectionObserver = class { observe() {} disconnect() {} };
   win.eval(script);
   const frame = win.document.querySelector('iframe');
@@ -71,15 +72,16 @@ test('selection and whole-unit copy preserve mixed LaTeX, paragraphs and long te
   assert.equal(formula.selectionIsFormula,true);
 });
 
-test('Ctrl-wheel forwards a zoom gesture, ordinary scrolling stays inside the textbook', t => {
+test('Ctrl-wheel zooms the board and ordinary scrolling moves the paper and cards together', t => {
   const {frame, doc, messages} = readerPage(t);
   function scroll(ctrlKey) {
     const e = new frame.contentWindow.WheelEvent('wheel',{deltaY:-50,ctrlKey,clientX:20,clientY:20,bubbles:true,cancelable:true});
     doc.querySelector('p').dispatchEvent(e);
     return e;
   }
-  assert.equal(scroll(false).defaultPrevented,false);
-  assert.equal(messages.length,0);
+  assert.equal(scroll(false).defaultPrevented,true);
+  assert.equal(messages.at(-1).gesture.kind,'pan');
+  assert.equal(messages.at(-1).gesture.dy,50);
   assert.equal(scroll(true).defaultPrevented,true);
   assert.equal(messages.at(-1).gesture.kind,'zoom');
   assert.equal(messages.at(-1).gesture.dy,-50);
