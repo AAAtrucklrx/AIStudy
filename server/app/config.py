@@ -14,6 +14,8 @@ class Settings:
     nginx_accel_prefix: str
     max_book_upload_bytes: int
     max_release_upload_bytes: int
+    max_preview_bytes: int = 2 * 1024 ** 3
+    max_preview_files: int = 50_000
 
     @property
     def db_path(self) -> Path:
@@ -49,4 +51,6 @@ def load_settings() -> Settings:
         nginx_accel_prefix=nginx_accel_prefix,
         max_book_upload_bytes=max_book_mb * 1024 * 1024,
         max_release_upload_bytes=max_release_mb * 1024 * 1024,
+        max_preview_bytes=int(os.environ.get("STARRY_MAX_PREVIEW_MB", "2048")) * 1024 * 1024,
+        max_preview_files=int(os.environ.get("STARRY_MAX_PREVIEW_FILES", "50000")),
     )

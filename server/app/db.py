@@ -36,6 +36,15 @@ CREATE TABLE IF NOT EXISTS chapters (
     FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
 );
 
+-- A chapter may also occur inside the full-book archive of this edition.
+-- Remember its withdrawal after removing its standalone row.
+CREATE TABLE IF NOT EXISTS deleted_preview_entries (
+    book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    version TEXT NOT NULL,
+    chapter_id TEXT NOT NULL,
+    PRIMARY KEY (book_id, version, chapter_id)
+);
+
 CREATE TABLE IF NOT EXISTS feedback (
     id INTEGER PRIMARY KEY,
     book_id TEXT NOT NULL,
@@ -77,6 +86,15 @@ class Store:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.executescript(SCHEMA)
+            conn.execute("BEGIN IMMEDIATE")
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(books)")}
+            for name, definition in (
+                ("description", "TEXT NOT NULL DEFAULT ''"),
+                ("subject", "TEXT NOT NULL DEFAULT ''"),
+                ("cover_color", "TEXT NOT NULL DEFAULT '#274e3d'"),
+            ):
+                if name not in columns:
+                    conn.execute(f"ALTER TABLE books ADD COLUMN {name} {definition}")
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -136,69 +154,86 @@ class Store:
         archive_sha256: str | None = None,
         archive_size: int | None = None,
         published: bool | None = None,
+        preserve_publication: bool = False,
+        chapter: dict[str, Any] | None = None,
+        description: str | None = None,
+        subject: str | None = None,
+        cover_color: str | None = None,
     ) -> dict[str, Any]:
-        now = utc_now()
         with self._connect() as conn:
-            existing = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
-            if existing is None:
-                conn.execute(
-                    """
-                    INSERT INTO books (
-                        id, title, version, archive_relpath, archive_sha256,
-                        archive_size, published, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        book_id,
-                        title,
-                        version,
-                        archive_relpath,
-                        archive_sha256,
-                        archive_size or 0,
-                        1 if (published is None or published) else 0,
-                        now,
-                        now,
-                    ),
+            conn.execute(
+                """
+                INSERT INTO books (
+                    id, title, version, description, subject, cover_color, archive_relpath,
+                    archive_sha256, archive_size, published, created_at, updated_at
+                ) VALUES (
+                    :id, :title, :version, COALESCE(:description, ''), COALESCE(:subject, ''),
+                    COALESCE(:color, '#274e3d'), :path, :sha, COALESCE(:size, 0),
+                    COALESCE(:published, 1), :now, :now
                 )
-            else:
-                next_rel = existing["archive_relpath"] if archive_relpath is None else archive_relpath
-                next_sha = existing["archive_sha256"] if archive_sha256 is None else archive_sha256
-                next_size = existing["archive_size"] if archive_size is None else archive_size
-                next_pub = existing["published"] if published is None else (1 if published else 0)
-                conn.execute(
-                    """
-                    UPDATE books
-                    SET title = ?, version = ?, archive_relpath = ?, archive_sha256 = ?,
-                        archive_size = ?, published = ?, updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (title, version, next_rel, next_sha, next_size, next_pub, now, book_id),
-                )
-        book = self.get_book(book_id)
-        assert book is not None
-        return book
+                ON CONFLICT(id) DO UPDATE SET
+                    title = excluded.title, version = excluded.version,
+                    description = COALESCE(:description, books.description),
+                    subject = COALESCE(:subject, books.subject),
+                    cover_color = COALESCE(:color, books.cover_color),
+                    archive_relpath = COALESCE(:path, books.archive_relpath),
+                    archive_sha256 = COALESCE(:sha, books.archive_sha256),
+                    archive_size = COALESCE(:size, books.archive_size),
+                    published = COALESCE(:updated_publication, books.published),
+                    updated_at = excluded.updated_at
+                """,
+                {
+                    "id": book_id, "title": title, "version": version,
+                    "description": description, "subject": subject, "color": cover_color,
+                    "path": archive_relpath, "sha": archive_sha256, "size": archive_size,
+                    "published": published,
+                    "updated_publication": None if preserve_publication else published,
+                    "now": utc_now(),
+                },
+            )
+            if chapter is not None:
+                self._write_chapter(conn, book_id=book_id, **chapter)
+            book = self._get_book(conn, book_id)
+            assert book is not None
+            return book
 
-    def set_book_published(self, book_id: str, published: bool) -> dict[str, Any] | None:
-        now = utc_now()
+    def update_book(
+        self,
+        book_id: str,
+        *,
+        title: str | None = None,
+        description: str | None = None,
+        subject: str | None = None,
+        cover_color: str | None = None,
+        published: bool | None = None,
+    ) -> dict[str, Any] | None:
         with self._connect() as conn:
             cur = conn.execute(
-                "UPDATE books SET published = ?, updated_at = ? WHERE id = ?",
-                (1 if published else 0, now, book_id),
+                """
+                UPDATE books SET title = COALESCE(?, title),
+                    description = COALESCE(?, description), subject = COALESCE(?, subject),
+                    cover_color = COALESCE(?, cover_color), published = COALESCE(?, published),
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (title, description, subject, cover_color, published, utc_now(), book_id),
             )
-            if cur.rowcount == 0:
-                return None
-        return self.get_book(book_id)
+            return self._get_book(conn, book_id) if cur.rowcount else None
+
+    def set_book_published(self, book_id: str, published: bool) -> dict[str, Any] | None:
+        return self.update_book(book_id, published=published)
 
     def delete_book(self, book_id: str) -> dict[str, Any] | None:
-        book = self.get_book(book_id)
-        if book is None:
-            return None
         with self._connect() as conn:
-            conn.execute("DELETE FROM books WHERE id = ?", (book_id,))
-        return book
+            conn.execute("BEGIN IMMEDIATE")
+            book = self._get_book(conn, book_id)
+            if book is not None:
+                conn.execute("DELETE FROM books WHERE id = ?", (book_id,))
+            return book
 
-    def upsert_chapter(
-        self,
+    @staticmethod
+    def _write_chapter(
+        conn: sqlite3.Connection,
         *,
         book_id: str,
         chapter_id: str,
@@ -208,75 +243,95 @@ class Store:
         size_bytes: int,
         sort_order: int = 0,
         published: bool = True,
-    ) -> dict[str, Any]:
+    ) -> None:
         now = utc_now()
+        conn.execute(
+            """
+            INSERT INTO chapters (
+                book_id, chapter_id, title, relpath, sha256,
+                size_bytes, sort_order, published, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(book_id, chapter_id) DO UPDATE SET
+                title = excluded.title,
+                relpath = excluded.relpath,
+                sha256 = excluded.sha256,
+                size_bytes = excluded.size_bytes,
+                sort_order = excluded.sort_order,
+                published = excluded.published,
+                updated_at = excluded.updated_at
+            """,
+            (
+                book_id,
+                chapter_id,
+                title,
+                relpath,
+                sha256,
+                size_bytes,
+                sort_order,
+                1 if published else 0,
+                now,
+            ),
+        )
+        conn.execute(
+            "DELETE FROM deleted_preview_entries WHERE book_id = ? AND version = ? AND chapter_id = ?",
+            (book_id, Path(relpath).parent.name, chapter_id),
+        )
+
+    def set_chapter_published(
+        self, book_id: str, chapter_id: str, published: bool,
+    ) -> dict[str, Any] | None:
         with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO chapters (
-                    book_id, chapter_id, title, relpath, sha256,
-                    size_bytes, sort_order, published, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(book_id, chapter_id) DO UPDATE SET
-                    title = excluded.title,
-                    relpath = excluded.relpath,
-                    sha256 = excluded.sha256,
-                    size_bytes = excluded.size_bytes,
-                    sort_order = excluded.sort_order,
-                    published = excluded.published,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    book_id,
-                    chapter_id,
-                    title,
-                    relpath,
-                    sha256,
-                    size_bytes,
-                    sort_order,
-                    1 if published else 0,
-                    now,
-                ),
-            )
-            conn.execute("UPDATE books SET updated_at = ? WHERE id = ?", (now, book_id))
             row = conn.execute(
-                "SELECT * FROM chapters WHERE book_id = ? AND chapter_id = ?",
-                (book_id, chapter_id),
+                """UPDATE chapters SET published = ?, updated_at = ?
+                   WHERE book_id = ? AND chapter_id = ? RETURNING *""",
+                (published, utc_now(), book_id, chapter_id),
             ).fetchone()
-        return dict(row)
+            return {**dict(row), "published": bool(row["published"])} if row else None
 
     def delete_chapter(self, book_id: str, chapter_id: str) -> dict[str, Any] | None:
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT * FROM chapters WHERE book_id = ? AND chapter_id = ?",
+                "DELETE FROM chapters WHERE book_id = ? AND chapter_id = ? RETURNING *",
                 (book_id, chapter_id),
             ).fetchone()
             if row is None:
                 return None
             conn.execute(
-                "DELETE FROM chapters WHERE book_id = ? AND chapter_id = ?",
-                (book_id, chapter_id),
+                "INSERT OR IGNORE INTO deleted_preview_entries (book_id, version, chapter_id) VALUES (?, ?, ?)",
+                (book_id, Path(row["relpath"]).parent.name, chapter_id),
             )
-        return dict(row)
+            return dict(row)
 
     def get_book(self, book_id: str) -> dict[str, Any] | None:
         with self._connect() as conn:
-            row = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
-            if row is None:
-                return None
-            chapters = conn.execute(
-                "SELECT * FROM chapters WHERE book_id = ? ORDER BY sort_order ASC, chapter_id ASC",
-                (book_id,),
-            ).fetchall()
+            conn.execute("BEGIN")
+            return self._get_book(conn, book_id)
+
+    @staticmethod
+    def _get_book(conn: sqlite3.Connection, book_id: str) -> dict[str, Any] | None:
+        row = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
+        if row is None:
+            return None
+        chapters = conn.execute(
+            "SELECT * FROM chapters WHERE book_id = ? ORDER BY sort_order ASC, chapter_id ASC",
+            (book_id,),
+        ).fetchall()
         data = dict(row)
         data["published"] = bool(data["published"])
         data["chapters"] = [
             {**dict(ch), "published": bool(ch["published"])} for ch in chapters
         ]
+        data["deleted_preview_entries"] = [
+            item["chapter_id"] for item in conn.execute(
+                "SELECT chapter_id FROM deleted_preview_entries WHERE book_id = ? AND version = ?",
+                (book_id, row["version"]),
+            )
+        ]
         return data
 
     def list_books(self, *, only_published: bool = False) -> list[dict[str, Any]]:
         with self._connect() as conn:
+            conn.execute("BEGIN")
             if only_published:
                 rows = conn.execute(
                     "SELECT * FROM books WHERE published = 1 ORDER BY updated_at DESC, id ASC"
@@ -330,6 +385,9 @@ class Store:
                 "id": book["id"],
                 "title": book["title"],
                 "version": book["version"],
+                "description": book["description"],
+                "subject": book["subject"],
+                "cover_color": book["cover_color"],
                 "chapters": chapters_out,
             }
             if has_archive:

@@ -6,7 +6,7 @@ import { webURL } from './catalog.js';
 export const presets = {
   deepseek: { baseURL: 'https://api.deepseek.com', model: 'deepseek-chat', visionModel: '' },
   dashscope: { baseURL: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus', visionModel: 'qwen-vl-max' },
-  siliconflow: { baseURL: 'https://api.siliconflow.cn/v1', model: 'Qwen/Qwen3.5-4B', visionModel: '' },
+  siliconflow: { baseURL: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3', visionModel: '' },
 };
 type Provider = keyof typeof presets | 'custom';
 interface ModelSettings { provider: Provider; baseURL: string; model: string; visionModel: string }

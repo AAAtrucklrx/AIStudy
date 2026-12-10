@@ -2,11 +2,16 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
+import mimetypes
+from html import escape
 from math import ceil
 from pathlib import Path
+from string import Template
 from threading import Lock
 from time import monotonic
 from typing import Annotated, Literal
+from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -17,6 +22,9 @@ from .db import Store
 from .storage import (
     StorageError,
     ensure_within,
+    preview_entries,
+    remove_book_previews,
+    remove_chapter_previews,
     remove_stored_file,
     save_upload_stream,
     validate_ident,
@@ -29,6 +37,18 @@ TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 
 class PublishToggle(BaseModel):
     published: bool
+
+
+CoverColor = Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")]
+BookTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class BookPatch(BaseModel):
+    title: BookTitle | None = None
+    description: str | None = None
+    subject: str | None = None
+    cover_color: CoverColor | None = None
+    published: bool | None = None
 
 
 ReportStatus = Literal["open", "resolved"]
@@ -123,6 +143,85 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"},
         )
 
+    def current_book(book_id: str, version: str | None = None) -> dict:
+        book = store.get_book(book_id)
+        if not book or not book["published"] or (version is not None and book["version"] != version):
+            raise HTTPException(404, "教材未上架。")
+        return book
+
+    def reader_entries(book: dict, requested: str | None = None) -> dict[str, tuple[str, Path]]:
+        """Independent chapter uploads take precedence over the matching archive entry."""
+        prefix = f"packages/{book['id']}/{book['version']}/"
+        entries = {}
+        reserved = set(book["deleted_preview_entries"])
+        for ch in book["chapters"]:
+            key = ch["chapter_id"]
+            if ch["relpath"] != f"{prefix}{key}.zip":
+                continue
+            reserved.add(key)
+            if ch["published"] and (requested is None or requested == key):
+                paths = preview_entries(cfg, ch["relpath"], ch["sha256"])
+                if key in paths:
+                    entries[key] = (ch["title"], paths[key])
+        if book["archive_relpath"] == prefix + "all.zip" and requested not in reserved:
+            for key, path in preview_entries(cfg, book["archive_relpath"], book["archive_sha256"]).items():
+                if key not in reserved and (requested is None or key == requested):
+                    entries[key] = ("整书" if key == "all" else key, path)
+        return entries
+
+    @app.get("/read/{book_id}", response_class=HTMLResponse)
+    def online_reader(book_id: str, chapter: str | None = None) -> HTMLResponse:
+        book = current_book(book_id)
+        try:
+            entries = reader_entries(book)
+        except StorageError as exc:
+            raise HTTPException(404, "预览文件不可用。") from exc
+        selected = chapter if chapter is not None else ("all" if "all" in entries else next(iter(entries), None))
+        if selected not in entries:
+            raise HTTPException(404, "章节未上架。")
+        options = "".join(
+            f'<option value="{escape(key)}"{" selected" if key == selected else ""}>{escape(label)}</option>'
+            for key, (label, _path) in entries.items()
+        )
+        html = Template((TEMPLATES_DIR / "read.html").read_text(encoding="utf-8")).substitute(
+            title=escape(book["title"]), options=options,
+            src=f"/preview/{quote(book_id)}/{quote(book['version'])}/{quote(selected)}/index.html",
+        )
+        return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+    @app.get("/preview/{book_id}/{version}/{entry}/{asset_path:path}")
+    def preview_asset(book_id: str, version: str, entry: str, asset_path: str) -> Response:
+        book = current_book(book_id, version)
+        try:
+            entries = reader_entries(book, entry)
+            if entry not in entries or any(part in {"", ".", ".."} for part in asset_path.split("/")):
+                raise HTTPException(404, "预览资源不存在。")
+            root = entries[entry][1]
+            path = ensure_within(root, root / asset_path)
+        except (StorageError, ValueError, OSError) as exc:
+            raise HTTPException(404, "预览资源不存在。") from exc
+        if not path.is_file():
+            raise HTTPException(404, "预览资源不存在。")
+        # Apply the sandbox to direct navigations too, including HTML and SVG.
+        headers = {
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": (
+                "sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-inline'; "
+                "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+                "font-src 'self' data:; media-src 'self' blob:; frame-src 'self' blob:; "
+                "connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
+            ),
+            "Access-Control-Allow-Origin": "*",  # fonts used by the opaque sandbox origin
+            "Referrer-Policy": "no-referrer",
+        }
+        media = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        if cfg.nginx_accel_prefix:
+            relative = path.relative_to(cfg.data_dir.resolve()).as_posix()
+            headers["X-Accel-Redirect"] = f"{cfg.nginx_accel_prefix}/{quote(relative)}"
+            return Response(media_type=media, headers=headers)
+        return FileResponse(path, media_type=media, headers=headers)
+
     @app.get("/packages/{book_id}/{version}/{filename}")
     def download_package(book_id: str, version: str, filename: str) -> Response:
         try:
@@ -160,6 +259,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def read_feedback(request: Request) -> Feedback:
         nonlocal feedback_window_end
         address = request.client.host if request.client else "unknown"
+        if address in {"127.0.0.1", "::1"} and request.headers.get("x-real-ip"):
+            try:
+                address = str(ipaddress.ip_address(request.headers["x-real-ip"].strip()))
+            except ValueError:
+                pass
         with feedback_lock:
             now = monotonic()
             if now >= feedback_window_end:
@@ -213,6 +317,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         chapter_id: Annotated[str, Form()] = "",
         chapter_title: Annotated[str, Form()] = "",
         sort_order: Annotated[int, Form()] = 0,
+        description: Annotated[str | None, Form()] = None,
+        subject: Annotated[str | None, Form()] = None,
+        cover_color: Annotated[CoverColor | None, Form()] = None,
         published: Annotated[bool, Form()] = True,
     ) -> dict[str, object]:
         try:
@@ -222,6 +329,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if not clean_title:
                 raise StorageError("教材标题不能为空。")
             ch_id = validate_ident(chapter_id, "章节标识") if chapter_id.strip() else ""
+            if ch_id.lower() == "all":
+                raise StorageError("all 是整书入口，请使用其他章节标识。")
             ch_title = chapter_title.strip() or ch_id
         except StorageError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -239,19 +348,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except StorageError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        metadata = {"description": description, "subject": subject, "cover_color": cover_color}
         if ch_id:
-            store.upsert_book(book_id=b_id, title=clean_title, version=ver, published=published)
-            chapter = store.upsert_chapter(
-                book_id=b_id,
-                chapter_id=ch_id,
-                title=ch_title,
-                relpath=stored.relpath,
-                sha256=stored.sha256,
-                size_bytes=stored.size_bytes,
-                sort_order=sort_order,
-                published=published,
+            book = store.upsert_book(
+                book_id=b_id, title=clean_title, version=ver, published=published,
+                preserve_publication=True, **metadata,
+                chapter={
+                    "chapter_id": ch_id, "title": ch_title, "relpath": stored.relpath,
+                    "sha256": stored.sha256, "size_bytes": stored.size_bytes,
+                    "sort_order": sort_order, "published": published,
+                },
             )
-            return {"book": store.get_book(b_id), "chapter": chapter}
+            chapter = next(ch for ch in book["chapters"] if ch["chapter_id"] == ch_id)
+            return {"book": book, "chapter": chapter}
 
         book = store.upsert_book(
             book_id=b_id,
@@ -260,13 +369,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             archive_relpath=stored.relpath,
             archive_sha256=stored.sha256,
             archive_size=stored.size_bytes,
+            **metadata,
             published=published,
         )
         return {"book": book}
 
     @app.patch("/api/admin/books/{book_id}", dependencies=[Depends(require_admin)])
-    def admin_toggle_book(book_id: str, payload: PublishToggle) -> dict[str, object]:
-        book = store.set_book_published(book_id, payload.published)
+    def admin_edit_book(book_id: str, payload: BookPatch) -> dict[str, object]:
+        book = store.update_book(book_id, **payload.model_dump(exclude_none=True))
         if book is None:
             raise HTTPException(status_code=404, detail="找不到指定教材。")
         return {"book": book}
@@ -276,10 +386,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         removed = store.delete_book(book_id)
         if removed is None:
             raise HTTPException(status_code=404, detail="找不到指定教材。")
+        remove_book_previews(cfg, book_id)
         remove_stored_file(cfg, removed.get("archive_relpath"))
         for ch in removed.get("chapters", []):
             remove_stored_file(cfg, ch.get("relpath"))
         return {"deleted": book_id}
+
+    @app.patch("/api/admin/books/{book_id}/chapters/{chapter_id}", dependencies=[Depends(require_admin)])
+    def admin_toggle_chapter(book_id: str, chapter_id: str, payload: PublishToggle) -> dict[str, object]:
+        chapter = store.set_chapter_published(book_id, chapter_id, payload.published)
+        if chapter is None:
+            raise HTTPException(404, "找不到指定章节。")
+        return {"chapter": chapter}
 
     @app.delete(
         "/api/admin/books/{book_id}/chapters/{chapter_id}",
@@ -290,6 +408,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if removed is None:
             raise HTTPException(status_code=404, detail="找不到指定章节。")
         remove_stored_file(cfg, removed.get("relpath"))
+        remove_chapter_previews(cfg, book_id, chapter_id, Path(removed["relpath"]).parent.name)
         return {"deleted": f"{book_id}/{chapter_id}"}
 
     @app.post("/api/admin/releases/upload", dependencies=[Depends(require_admin)])

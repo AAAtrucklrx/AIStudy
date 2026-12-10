@@ -24,7 +24,9 @@ test('new settings start with DeepSeek and switch to each named preset', async t
   assert.equal(ali.model, 'qwen-plus');
   assert.equal(ali.visionModel, 'qwen-vl-max');
   await saveSettings(dir, { provider: 'siliconflow', baseURL: 'https://ignored.invalid' });
-  assert.equal((await publicSettings(dir)).baseURL, 'https://api.siliconflow.cn/v1');
+  const silicon = await publicSettings(dir);
+  assert.equal(silicon.baseURL, 'https://api.siliconflow.cn/v1');
+  assert.equal(silicon.model, 'deepseek-ai/DeepSeek-V3');
   await assert.rejects(saveSettings(dir, { provider: 'constructor' }), /供应商/);
   assert.equal((await publicSettings(dir)).provider, 'siliconflow');
 });
