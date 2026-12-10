@@ -31,7 +31,7 @@ async function serve(req: IncomingMessage, res: ServerResponse, home: string, we
   let path: string;
   try { path = decodeURIComponent(raw); } catch { return res.writeHead(404).end(); }
   let file: string;
-  if (path === '/reader.html' || path === '/reader.js') {
+  if (path === '/reader.html' || path === '/reader.js' || path === '/reader-actions.js') {
     file = join(web, path.slice(1));
   } else {
     if (!path.startsWith('/library/')) return res.writeHead(404).end();

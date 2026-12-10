@@ -138,6 +138,15 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
       void board.bind(reader.bookId, event.data.unitId).then(() => board.revealPaper(event.data.unitId, event.data.y));
     }
     if (event.data.type === 'board-gesture') board.gesture(event.data.gesture);
+    if (event.data.type === 'reader-drag-ended') selection.endReaderDrag(event.data);
+    if (event.data.type === 'reader-block-copied') selection.blockCopied(event.data.ok === true);
+    if (event.data.type === 'reader-block-action') selection.blockAction(event.data);
+    if (event.data.type === 'reader-paste' && context && event.data.unitId === context.unitId) {
+      const {text,image} = event.data;
+      if (typeof text === 'string' && (!image || (image instanceof Blob && image.type.startsWith('image/')))) {
+        void board.paste(text,image || undefined);
+      }
+    }
     if (event.data.type === 'reader-unit-text') selection.copied(event.data.text);
     if (event.data.type === 'reader-controlled' && control && event.data.requestId === control.id) {
       if (event.data.ok) control.done();

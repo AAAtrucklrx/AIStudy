@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 
+const actions = await readFile(new URL('../dist/ui/reader-actions.js', import.meta.url), 'utf8');
 const script = await readFile(new URL('../dist/ui/reader.js', import.meta.url), 'utf8');
 const entry = '/library/demo/v1/CH01/index.html';
 function readerPage(t) {
@@ -16,7 +17,7 @@ function readerPage(t) {
   win.postMessage = message => messages.push(message);
   win.ResizeObserver = class { observe() {} disconnect() {} };
   win.IntersectionObserver = class { observe() {} disconnect() {} };
-  win.eval(script);
+  win.eval(actions + "\n" + script);
   const frame = win.document.querySelector('iframe');
   const doc = frame.contentDocument;
   doc.open();
@@ -36,8 +37,7 @@ test('selection and whole-unit copy preserve mixed LaTeX, paragraphs and long te
   range.selectNodeContents(paragraph);
   const selection = doc.getSelection();
   selection.addRange(range);
-  doc.dispatchEvent(new frame.contentWindow.Event('selectionchange'));
-  await new Promise(resolve => setTimeout(resolve,380));
+  doc.dispatchEvent(new frame.contentWindow.MouseEvent('mouseup',{bubbles:true}));
   const context = messages.findLast(m => m.type === 'reader-context');
   assert.equal(context?.entryPath,entry);
   assert.equal(context.context.selection,'前文$x^2$后文'+'长'.repeat(1300));
@@ -65,11 +65,11 @@ test('selection and whole-unit copy preserve mixed LaTeX, paragraphs and long te
   partial.selectNode(paragraph.querySelector('.katex'));
   selection.removeAllRanges();
   selection.addRange(partial);
-  doc.dispatchEvent(new frame.contentWindow.Event('selectionchange'));
-  await new Promise(resolve => setTimeout(resolve,380));
+  doc.dispatchEvent(new frame.contentWindow.KeyboardEvent('keyup',{key:'ArrowRight',bubbles:true}));
   const formula = messages.findLast(m => m.type === 'reader-context').context;
   assert.equal(formula.selection,'x^2');
   assert.equal(formula.selectionIsFormula,true);
+  assert.equal(formula.selectionPlainText,'x²');
 });
 
 test('Ctrl-wheel zooms the board and ordinary scrolling moves the paper and cards together', t => {

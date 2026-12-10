@@ -23,11 +23,27 @@ function formulaSource(element: Element | null) {
   return element?.querySelector('annotation[encoding="application/x-tex"]')?.textContent;
 }
 
+function formulaText(math: Element) {
+  // MathML carries the reading order, including exponents and fractions.
+  function linear(node: Element): string {
+    const parts = [...node.children].filter(child => child.localName !== 'annotation').map(linear);
+    if (!parts.length) return node.textContent || '';
+    if (node.localName === 'mfrac') return '(' + parts[0] + ')/(' + parts[1] + ')';
+    if (node.localName === 'msup') return parts[0] + '^(' + parts[1] + ')';
+    if (node.localName === 'msub') return parts[0] + '_(' + parts[1] + ')';
+    if (node.localName === 'msubsup') return parts[0] + '_(' + parts[1] + ')^(' + parts[2] + ')';
+    if (node.localName === 'msqrt') return '√(' + parts.join('') + ')';
+    return parts.join('');
+  }
+  const notation = math.querySelector('semantics > :not(annotation)');
+  return notation ? linear(notation) : math.querySelector('.katex-html')?.textContent?.trim() || formulaSource(math) || '';
+}
+
 function readRange(original: Range) {
   if (original.collapsed) return {text:'', isFormula:false};
   const enclosing = asElement(original.commonAncestorContainer)?.closest('.katex');
   const latex = formulaSource(enclosing ?? null);
-  if (latex) return {text:latex, isFormula:true};
+  if (latex) return {text:latex, plainText:formulaText(enclosing!), isFormula:true};
   const range = original.cloneRange();
   // Selections often start in KaTeX's visual span, after its separate MathML annotation.
   const firstMath = asElement(range.startContainer)?.closest('.katex');
@@ -41,8 +57,9 @@ function readRange(original: Range) {
     if (!source) continue;
     const delimiter = math.closest('.katex-display') ? '$$' : '$';
     const marked = delimiter + source + delimiter;
+    const plainText = formulaText(math);
     math.replaceWith(marked);
-    if (mathNodes.length === 1 && content.textContent?.trim() === marked) return {text:source, isFormula:true};
+    if (mathNodes.length === 1 && content.textContent?.trim() === marked) return {text:source, plainText, isFormula:true};
   }
   for (const el of content.querySelectorAll('script,style,button,[aria-hidden="true"]')) el.remove();
   for (const br of content.querySelectorAll('br')) br.replaceWith('\n');
@@ -222,15 +239,17 @@ function observeBook() {
       return {id:node.dataset.readerBlock || '',text:(near || node).innerText.trim().slice(0,candidates.length === 1 ? 1500 : 750)};
     });
     const range = bodySelection(doc!);
-    const {text:selection, isFormula:selectionIsFormula} = range ? readRange(range) : {text:'',isFormula:false};
-    const selectionBlockId = range ? asElement(range.startContainer)?.closest<HTMLElement>('[data-reader-block]')?.dataset.readerBlock || '' : '';
-    const rect = range?.getBoundingClientRect();
-    const selectionRect = rect && rect.height && rect.bottom >= 0 && rect.top <= win!.innerHeight ? {
-      x:Math.max(0, Math.min(1, (rect.left + rect.width / 2) / win!.innerWidth)),
-      y:Math.max(0, Math.min(1, rect.bottom / win!.innerHeight))
-    } : null;
+    const passage = range ? readRange(range) : null;
+    const selection = passage?.text || '', selectionIsFormula = !!passage?.isFormula;
     const anchor = range ? asElement(range.startContainer) : null;
-    const anchorBox = anchor?.closest('p,li,pre,.katex-display,[data-reader-block]')?.getBoundingClientRect();
+    const selectionBlockId = anchor?.closest<HTMLElement>('[data-reader-block]')?.dataset.readerBlock || '';
+    const rect = range?.getBoundingClientRect();
+    const selectionRect = rect?.height ? {
+      x:(rect.left + rect.width / 2) / win!.innerWidth, y:rect.bottom / win!.innerHeight,
+      left:rect.left / win!.innerWidth, right:(rect.left + rect.width) / win!.innerWidth, top:rect.top / win!.innerHeight,
+      lines:neighboringLines(range!,rect,doc!,win!)
+    } : null;
+    const anchorBox = anchor?.closest(passageSelector)?.getBoundingClientRect();
     const paperY = anchorBox ? anchorBox.top + win!.scrollY : undefined;
     const activeVideo = lastVideo?.isConnected ? lastVideo : [...doc!.querySelectorAll('video')].find(v=>{
       const box = v.getBoundingClientRect(); return box.height > 0 && box.bottom > top && box.top < bottom;
@@ -238,7 +257,7 @@ function observeBook() {
     const concept = win!.location.hash.startsWith('#concept=') && doc!.querySelector('#drawer[aria-hidden="false"]')
       ? win!.location.hash.slice(9) : '';
     const context = {unitId,title:win!.__DATA__?.units?.[unitId]?.title || doc!.querySelector('#reader-current-unit')?.textContent || unitId,
-      blocks,selection,selectionIsFormula,selectionBlockId,selectionRect,paperY,concept,videoTime:activeVideo ? Math.floor(activeVideo.currentTime) : null};
+      blocks,selection,selectionIsFormula,selectionBlockId,selectionRect,paperY,selectionPlainText:passage?.plainText,concept,videoTime:activeVideo ? Math.floor(activeVideo.currentTime) : null};
     const serialized = JSON.stringify(context);
     if (serialized !== last) { last = serialized; notify({type:'reader-context',context}); }
   }
@@ -266,13 +285,15 @@ function observeBook() {
   doc.addEventListener('copy', e => {
     const range = bodySelection(doc);
     if (!range || !e.clipboardData) return;
+    if (!asElement(range.commonAncestorContainer)?.closest('.katex') && !range.cloneContents().querySelector('.katex')) return;
     const {text} = readRange(range);
     if (text) {
       e.clipboardData.setData('text/plain', text);
       e.preventDefault();
     }
   }, {signal:signal.signal});
-  doc.addEventListener('selectionchange',schedule,{signal:signal.signal});
+  bindReaderActions(doc,signal.signal,notify,readRange,() => bodySelection(doc));
+  for (const name of ['mouseup','keyup','selectionchange']) doc.addEventListener(name,send,{signal:signal.signal});
   win.addEventListener('scroll',schedule,{signal:signal.signal,passive:true});
   win.addEventListener('resize',schedule,{signal:signal.signal});
   win.addEventListener('hashchange',schedule,{signal:signal.signal});
