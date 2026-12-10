@@ -1,5 +1,5 @@
 import { renderMarkdown } from './markdown.js';
-import { citationCommand, type Command } from './companion.js';
+import { citationCommand, type Command } from './citation.js';
 
 export interface Source { entry: string; unitId: string; blockId: string; quote: string }
 interface Point { x: number; y: number }

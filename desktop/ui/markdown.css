@@ -1,0 +1,19 @@
+.markdown-body { white-space: normal; line-height: 1.6; overflow-wrap: anywhere; }
+.markdown-body > :first-child { margin-top: 0; }
+.markdown-body > :last-child { margin-bottom: 0; }
+.markdown-body :is(h1,h2,h3,h4,h5,h6) { margin: 1.1em 0 .4em; line-height: 1.35; }
+.markdown-body h1 { font-size: 1.4em; }
+.markdown-body h2 { font-size: 1.25em; }
+.markdown-body :is(h3,h4,h5,h6) { font-size: 1.08em; }
+.markdown-body :is(p,ul,ol,blockquote,table,.markdown-code) { margin: .65em 0; }
+.markdown-body :is(ul,ol) { padding-inline-start: 1.55em; }
+.markdown-body li + li { margin-top: .2em; }
+.markdown-body blockquote { border-inline-start: 3px solid #95afa2; padding-inline-start: .85em; color: #42594e; }
+.markdown-body table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; }
+.markdown-body :is(th,td) { padding: .3em .6em; border: 1px solid #c9d2c9; text-align: start; }
+.markdown-body th { background: #edf1e9; }
+.markdown-body :not(pre) > code { background: #e9ede7; border-radius: 3px; padding: .08em .28em; }
+.markdown-code { border: 1px solid #ccd4ca; border-radius: 6px; overflow: hidden; background: #f5f7f2; }
+.markdown-code-header { display: flex; justify-content: space-between; align-items: center; padding: 3px 7px; background: #eaf0e6; font-size: .85em; }
+.markdown-code-header button { padding: .22em .55em; font-size: inherit; }
+.markdown-body .markdown-code pre { margin: 0; padding: .7em; overflow-x: auto; white-space: pre; overflow-wrap: normal; }

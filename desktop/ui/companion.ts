@@ -1,3 +1,8 @@
+import { citationCommand, type Command } from './citation.js';
+export { citationCommand, type Command } from './citation.js';
+import { renderMarkdown } from './markdown.js';
+import { initSessions, type SessionsAPI } from './sessions.js';
+import { initChatLayout } from './chat-layout.js';
 import { initBoard, type BoardAPI } from './board.js';
 import { initSelection, type SelectionAPI } from './selection.js';
 import { initSlides, type SlidesAPI, type SlideRef } from './slides.js';
@@ -7,11 +12,11 @@ type ModelFields = { baseURL: string; model: string; visionModel: string };
 type Settings = ModelFields & { hasKey: boolean; provider: Provider; presets: Record<Exclude<Provider, 'custom'>, ModelFields> };
 type ModelForm = Partial<ModelFields> & { provider: Provider; apiKey?: string };
 type ReaderContext = { unitId: string; title: string; blocks: { id: string; text: string }[]; selection: string; selectionBlockId: string; concept: string; videoTime: number | null };
-export type Command = { entry?: string; unitId?: string; blockId?: string; conceptId?: string; slidePage?: number; uploadId?: string };
+
 type History = { role: 'user' | 'assistant'; content: string };
 type Reader = { bookId: string; version: string; entry: string; entryPath: string; origin: string; goToEntry(key: string): void };
 type CatalogBook = { id: string; title: string; version: string; archive?: unknown; chapters: { id: string; title: string }[] };
-export interface CompanionAPI extends SlidesAPI, BoardAPI, SelectionAPI {
+export interface CompanionAPI extends SlidesAPI, BoardAPI, SelectionAPI, SessionsAPI {
   settings(): Promise<Settings>;
   saveSettings(value: ModelForm): Promise<unknown>;
   testConnection(value: ModelForm): Promise<{ ok: boolean; message: string; latencyMs?: number }>;
@@ -44,76 +49,6 @@ function readContext(raw: Partial<ReaderContext>): ReaderContext {
     videoTime: typeof raw.videoTime === 'number' && Number.isFinite(raw.videoTime) ? raw.videoTime : null
   };
 }
-export function citationCommand(href: string): Command {
-  const url = new URL(href);
-  if (url.protocol !== 'aifs:') throw new Error('教材引用地址无效。');
-  const id = decodeURIComponent(url.pathname.slice(1));
-  if (!id) throw new Error('引用中缺少定位目标。');
-  const entry = url.searchParams.get('entry') || undefined;
-  if (url.hostname === 'unit') return { unitId: id, blockId: url.searchParams.get('block') || undefined, entry };
-  if (url.hostname === 'concept') return { conceptId: id, entry };
-  if (url.hostname === 'slide' && /^\d+$/.test(id) && Number(id) > 0) return { slidePage: Number(id), uploadId: url.searchParams.get('upload') || undefined };
-  throw new Error('无法识别这条引用。');
-}
-
-function answerBody(node: HTMLElement, answer: string, confirmed: boolean, follow: (command: Command) => Promise<void>, fail: (s: string) => void) {
-  function inline(answer: string): (Node | string)[] {
-    const parts: (Node | string)[] = [];
-    const tokens = /\[([^\]\n]{1,160})\]\((aifs:\/\/[^\s)]+)\)|\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([^\n]+?)\\\)|(?<![\\$])\$([^$\n]+?)\$(?!\$)|\*\*([^\n]+?)\*\*/g;
-    let cursor = 0;
-    for (const match of answer.matchAll(tokens)) {
-      parts.push(answer.slice(cursor, match.index));
-      if (match[1]) {
-        const link = document.createElement('button');
-        link.type = 'button';
-        link.disabled = !confirmed;
-        link.className = 'citation';
-        link.dataset.citation = match[2];
-        link.textContent = match[1];
-        link.onclick = async () => {
-          try { await follow(citationCommand(match[2])); } catch (e) { fail(messageOf(e)); }
-        };
-        parts.push(link);
-      } else if (match[7]) {
-        const strong = document.createElement('strong');
-        strong.append(...inline(match[7]));
-        parts.push(strong);
-      } else if (window.katex) {
-        const span = document.createElement('span');
-        window.katex.render(match[3] ?? match[4] ?? match[5] ?? match[6], span, { throwOnError: false, displayMode: Boolean(match[3] ?? match[4]), trust: false });
-        parts.push(span);
-      } else {
-        parts.push(match[0]);
-      }
-      cursor = match.index! + match[0].length;
-    }
-    parts.push(answer.slice(cursor));
-    return parts;
-  }
-  const parts: (Node | string)[] = [];
-  const tables = /^(\|[^\n]+\|)[ \t]*\r?\n(\|[ \t:|-]+\|)[ \t]*\r?\n((?:\|[^\n]+\|[ \t]*(?:\r?\n|$))+)/gm;
-  let at = 0;
-  for (const table of answer.matchAll(tables)) {
-    const cells = (line: string) => line.trim().slice(1, -1).split(/(?<!\\)\|/).map(cell => cell.trim().replace(/\\\|/g, '|'));
-    const headings = cells(table[1]);
-    const separators = cells(table[2]);
-    const rows = table[3].trim().split(/\r?\n/).map(cells);
-    if (separators.length !== headings.length || !separators.every(cell => /^:?-{3,}:?$/.test(cell)) ||
-        !rows.every(row => row.length === headings.length)) continue;
-    parts.push(...inline(answer.slice(at, table.index)));
-    for (const row of rows) {
-      for (const [col, cell] of row.entries()) {
-        const label = document.createElement('strong');
-        label.append(...inline(headings[col]), '　');
-        parts.push(label, ...inline(cell), '\n');
-      }
-      parts.push('\n');
-    }
-    at = table.index! + table[0].length;
-  }
-  node.replaceChildren(...parts, ...inline(answer.slice(at)));
-}
-
 export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<void>, checkBookUpdates: (known?: string[]) => Promise<void>) {
   const frame = el<HTMLIFrameElement>('reader-host'), panel = el('chat-panel'), divider = el('panel-divider');
   const pet = el<HTMLButtonElement>('pet'), dock = el('pet-dock'), ask = el<HTMLButtonElement>('ask-selection');
@@ -126,7 +61,8 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
   let reader: Reader | null = null, context: ReaderContext | null = null, includeContext = true;
   let pinnedSelection: ReaderContext | null = null;
   let mode: 'pet' | 'mini' | 'full' = 'pet';
-  let history: History[] = [];
+  let sessionUnit = '';
+  let toolNavigated = false;
   let running: { node: HTMLElement; answer: string } | null = null;
   let control: { id: string; command: Command; waiting: boolean; done(): void; fail(e: Error): void } | null = null;
 
@@ -137,14 +73,15 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
     void submit();
   }, text => announce(chatStatus, text));
 
+  const layout = initChatLayout(panel, divider);
   function setMode(next: typeof mode) {
     mode = next;
     slides.mode(next === 'full');
     panel.hidden = next === 'pet';
-    panel.classList.toggle('full', next === 'full');
+    layout.setDocked(next === 'full');
     divider.hidden = next !== 'full';
     dock.hidden = next !== 'pet';
-    expand.textContent = next === 'full' ? '缩小' : '展开';
+    expand.textContent = next === 'full' ? '悬浮窗' : '停靠右侧';
     if (next !== 'pet') question.focus();
   }
   function updateChip() {
@@ -185,6 +122,7 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
       context = readContext(event.data.context);
       void board.bind(reader.bookId, context.unitId);
       selection.update(event.data.context);
+      syncSessions();
       updateChip();
       if (control?.waiting) postControl();
     }
@@ -196,6 +134,7 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
     }
   });
   api.onControl(async ({ requestId, command }) => {
+    if (running && !command.slidePage) toolNavigated = true;
     try { await follow(command); api.controlResult(requestId, true); }
     catch (e) { api.controlResult(requestId, false, messageOf(e)); }
   });
@@ -235,20 +174,6 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
     drag = null;
   };
   pet.onpointercancel = () => { drag = null; };
-  function setWidth(pixel: number) {
-    const width = Math.max(265, Math.min(innerWidth - 290, pixel));
-    panel.style.setProperty('--chat-width', width + 'px');
-    divider.setAttribute('aria-valuenow', String(Math.round(width)));
-  }
-  divider.onpointerdown = event => { divider.setPointerCapture(event.pointerId); event.preventDefault(); };
-  divider.onpointermove = event => { if (divider.hasPointerCapture(event.pointerId)) setWidth(innerWidth - event.clientX); };
-  divider.onkeydown = event => {
-    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-      setWidth(panel.offsetWidth + (event.key === 'ArrowLeft' ? 24 : -24));
-      event.preventDefault();
-    }
-  };
-
   const chatInfo = (s: string) => announce(chatStatus, s);
   function bubble(role: History['role'], content: string) {
     const item = document.createElement('div');
@@ -257,10 +182,49 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
     feed.append(item);
     return item;
   }
+  function showAnswer(node: HTMLElement, text: string, confirmed: boolean) {
+    renderMarkdown(node, text, confirmed ? href => {
+      try { void follow(citationCommand(href)).catch(e => chatInfo(messageOf(e))); }
+      catch (e) { chatInfo(messageOf(e)); }
+    } : undefined);
+    if (!confirmed) return;
+    const actions = document.createElement('div');
+    actions.className = 'reply-actions';
+    const copy = document.createElement('button'), pin = document.createElement('button');
+    copy.type = pin.type = 'button'; copy.textContent = '复制内容'; pin.textContent = '贴到白板';
+    copy.onclick = async () => {
+      try { await api.copyText(text); chatInfo('已复制回答。'); } catch (e) { chatInfo(messageOf(e)); }
+    };
+    pin.onclick = () => {
+      try { board.addAI(text); chatInfo('回答已贴到本节白板。'); }
+      catch (e) { chatInfo(messageOf(e)); }
+    };
+    actions.append(copy,pin); node.append(actions);
+  }
+  const sessions = initSessions(api, messages => {
+    feed.replaceChildren(); chatInfo(''); guide.hidden = true;
+    for (const {role,content} of messages) {
+      const node = bubble(role, content);
+      if (role === 'assistant') showAnswer(node, content, true);
+    }
+    feed.scrollTop = feed.scrollHeight;
+  }, chatInfo);
+  function syncSessions() {
+    if (!reader || !context || sessionUnit === context.unitId || (running && toolNavigated)) return;
+    if (running) stopTurn();
+    if (sessionUnit) question.value = '';
+    sessionUnit = context.unitId;
+    pinnedSelection = null; chatInfo('');
+    const unit = sessionUnit;
+    send.disabled = true;
+    void sessions.bind(reader.bookId, unit).catch(e => chatInfo(messageOf(e))).finally(() => {
+      if (sessionUnit === unit && !running) send.disabled = false;
+    });
+  }
   function paint(confirmed = false) {
     if (!running) return;
     const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 100;
-    answerBody(running.node, running.answer, confirmed, follow, chatInfo);
+    showAnswer(running.node, running.answer, confirmed);
     if (nearBottom) feed.scrollTop = feed.scrollHeight;
   }
   const toolMessages: Record<string, string> = {
@@ -279,6 +243,7 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
   function busy(value: boolean) {
     send.disabled = value;
     slides.setBusy(value);
+    sessions.setBusy(value);
     stop.hidden = !value;
     pet.dataset.mood = value ? 'thinking' : 'idle';
     panel.dataset.busy = String(value);
@@ -286,6 +251,12 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
   async function submit() {
     const asked = question.value.trim(), active = reader;
     if (!asked || !active || send.disabled) return;
+    if (!context || !sessions.ready()) {
+      if (context) { sessionUnit = ''; syncSessions(); }
+      chatInfo('正在读取本节对话，请稍后再发送。');
+      return;
+    }
+    toolNavigated = false;
     busy(true);
     chatInfo('');
     const turn = { node: document.createElement('div'), answer: '' };
@@ -299,7 +270,8 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
         return;
       }
       guide.hidden = true;
-      const messages = [...history, { role: 'user' as const, content: asked }];
+      const user = { role: 'user' as const, content: asked };
+      const messages = [...sessions.messages(), user];
       bubble('user', asked);
       turn.node = bubble('assistant', '');
       question.value = '';
@@ -313,8 +285,13 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
       if (!answer.trim()) throw new Error('模型未返回回答。');
       turn.answer = answer;
       paint(true);
-      history = [...messages, { role: 'assistant', content: answer }];
-      chatInfo('');
+      cancelAnimationFrame(paintFrame); paintFrame = 0;
+      try {
+        await sessions.append([user, { role: 'assistant', content: answer }]);
+        if (running === turn) chatInfo('');
+      } catch (error) {
+        if (running === turn) chatInfo('回答已生成，会话未能保存。' + messageOf(error));
+      }
     } catch (e) {
       if (running === turn) {
         paint();
@@ -323,7 +300,7 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
         chatInfo(messageOf(e));
       }
     } finally {
-      if (running === turn) { running = null; busy(false); }
+      if (running === turn) { running = null; busy(false); syncSessions(); }
     }
   }
   el<HTMLFormElement>('chat-form').onsubmit = event => { event.preventDefault(); void submit(); };
@@ -331,13 +308,16 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
     if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void submit(); }
   };
   stop.onclick = () => { void api.cancel().catch(e => chatInfo(messageOf(e))); };
-  function resetChat() {
+  function stopTurn() {
     if (running) void api.cancel().catch(e => chatInfo(messageOf(e)));
     running = null;
     busy(false);
+    cancelAnimationFrame(paintFrame); paintFrame = 0;
+  }
+  function resetChat() {
+    stopTurn();
     feed.replaceChildren();
     question.value = '';
-    history = [];
     guide.hidden = true;
     includeContext = true; pinnedSelection = null;
     chatInfo('');
@@ -456,10 +436,14 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
   return {
     bindReader(next: Reader) {
       if (reader?.bookId !== next.bookId || reader.version !== next.version) resetChat();
+      if (!(running && toolNavigated && reader?.bookId === next.bookId)) {
+        sessionUnit = ''; question.value = ''; stopTurn(); sessions.leave(); send.disabled = true;
+      }
       void board.leave(); selection.bind(next);
       reader = next; context = null; pinnedSelection = null; updateChip(); void slides.load(next.bookId);
     },
     leaveReader() {
+      sessions.leave(); sessionUnit = '';
       void board.leave(); selection.bind(null);
       void slides.load(''); reader = null; context = null; control?.fail(new Error('阅读器已关闭。')); resetChat(); updateChip();
     }

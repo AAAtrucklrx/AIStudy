@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="../../node_modules/katex/dist/katex.min.css">
   <link rel="stylesheet" href="./style.css">
   <link rel="stylesheet" href="./selection.css">
+  <link rel="stylesheet" href="./markdown.css">
   <script defer src="./marked.min.js"></script>
   <script defer src="../../node_modules/katex/dist/katex.min.js"></script>
 </head>
@@ -77,6 +78,11 @@
       <div id="panel-divider" role="separator" tabindex="0" aria-label="调整问答侧栏宽度" aria-orientation="vertical" hidden></div>
       <aside id="chat-panel" aria-label="伴学对话" hidden>
         <header class="chat-header"><h2>伴学问答</h2><div><button id="expand-chat" class="text-button">展开</button><button id="chat-settings" class="text-button">设置</button><button id="close-chat" class="text-button" aria-label="收起对话">×</button></div></header>
+        <div class="session-toolbar" role="group" aria-label="本节对话">
+          <select id="session-select" aria-label="本节历史会话"></select>
+          <button id="new-session" type="button">＋ 新对话</button>
+          <button id="rename-session" type="button">改名</button><button id="delete-session" type="button">删除</button>
+        </div>
         <div id="messages" aria-label="对话记录"></div>
         <p id="chat-status" class="status-line" role="status" hidden></p>
         <button id="key-guide" hidden>打开模型设置</button>

@@ -25,6 +25,8 @@ if (process.isMainFrame) {
     checkRelease: () => invoke('update:check'),
     openRelease: platform => invoke('update:open', platform),
     copyText: text => invoke('clipboard:write-text', text),
+    loadSessions: (book, unit) => invoke('sessions:load', book, unit),
+    saveSessions: (book, unit, state) => invoke('sessions:save', book, unit, state),
     loadBoard: (book, unit) => invoke('board:load', book, unit),
     saveBoard: board => invoke('board:save', board),
     saveBoardImage: (book, bytes) => invoke('board:save-image', book, bytes),

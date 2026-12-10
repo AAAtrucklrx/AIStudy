@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { importSlides, listSlides, pagePreview } from './slides.js';
 import { checkRelease, listBookUpdates, updateInstalledBook, validatedReleaseURL } from './update.js';
+import { loadSessions, saveSessions } from './sessions.js';
 import { loadBoard, saveBoard, saveBoardImage, readBoardImage, exportBoards, importBoards } from './board.js';
 import { submitFeedback } from './feedback.js';
 import { companionIPC } from './companion-ipc.js';
@@ -79,6 +80,8 @@ async function open() {
     if (typeof text !== 'string') throw new Error('复制内容需要文本。');
     clipboard.writeText(text);
   });
+  handle('sessions:load', (book, unit) => loadSessions(userData, book, unit));
+  handle('sessions:save', (book, unit, state) => saveSessions(userData, book, unit, state));
   handle('board:load', (book, unit) => loadBoard(userData, book, unit));
   handle('board:save', board => saveBoard(userData, board));
   handle('board:save-image', (book, input) => {
