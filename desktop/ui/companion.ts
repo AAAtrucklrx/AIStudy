@@ -37,6 +37,15 @@ declare global {
 }
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const messageOf = (e: unknown) => e instanceof Error ? e.message : String(e);
+function chatIcon(name: string) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg'), use = document.createElementNS(ns, 'use');
+  svg.setAttribute('class', 'chat-icon');
+  svg.setAttribute('aria-hidden', 'true');
+  use.setAttribute('href', '#icon-' + name);
+  svg.append(use);
+  return svg;
+}
 function announce(node: HTMLElement, text: string) {
   node.textContent = text;
   node.hidden = !text;
@@ -64,7 +73,8 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
   let mode: 'pet' | 'mini' | 'full' = 'pet';
   let sessionUnit = '';
   let toolNavigated = false;
-  let running: { node: HTMLElement; answer: string } | null = null;
+  let statusTimer = 0;
+  let running: { node: HTMLElement; answer: string; tools: string[] } | null = null;
   let control: { id: string; command: Command; waiting: boolean; done(): void; fail(e: Error): void } | null = null;
 
   const board = initBoard(api, follow, view => {
@@ -73,12 +83,12 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
   void api.onPrepareClose(async () => {
     document.body.inert = true;
     await board.flush();
-  }, () => { document.body.inert = false; }).catch(error => announce(chatStatus,messageOf(error)));
+  }, () => { document.body.inert = false; }).catch(error => chatInfo(messageOf(error)));
   const selection = initSelection(api, board.excerpt);
   const slides = initSlides(api, () => setMode('full'), prompt => {
     question.value = prompt;
     void submit();
-  }, text => announce(chatStatus, text));
+  }, chatInfo);
 
   const layout = initChatLayout(panel, divider);
   function setMode(next: typeof mode) {
@@ -88,14 +98,16 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
     layout.setDocked(next === 'full');
     divider.hidden = next !== 'full';
     dock.hidden = next !== 'pet';
-    expand.textContent = next === 'full' ? '悬浮窗' : '停靠右侧';
+    expand.querySelector('span')!.textContent = next === 'full' ? '自由悬浮' : '停靠右侧';
+    expand.querySelector('use')!.setAttribute('href', next === 'full' ? '#icon-float' : '#icon-dock');
     if (next !== 'pet') question.focus();
   }
   function updateChip() {
     const attached = pinnedSelection || context;
     const title = attached?.title || attached?.unitId || '';
-    chip.textContent = includeContext && title ? title + ' ×' : '＋ 附上阅读位置';
-    chip.title = includeContext && title ? '移除当前阅读上下文' : '附上当前阅读上下文';
+    const label = pinnedSelection?.selection ? '已选文字 · ' + title : title;
+    chip.textContent = includeContext && label ? label + ' ×' : '＋ 附上阅读位置';
+    chip.title = includeContext && label ? '移除' + label : '附上' + (label || '当前阅读上下文');
     chip.setAttribute('aria-pressed', String(Boolean(includeContext && title)));
     ask.hidden = !(pinnedSelection || context)?.selection;
   }
@@ -158,7 +170,7 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
     try { await follow(command); api.controlResult(requestId, true); }
     catch (e) { api.controlResult(requestId, false, messageOf(e)); }
   });
-  chip.onclick = () => { includeContext = !includeContext; pinnedSelection = null; updateChip(); };
+  chip.onclick = () => { includeContext = !includeContext; updateChip(); };
   pet.onclick = () => setMode('mini');
   expand.onclick = () => setMode(mode === 'full' ? 'mini' : 'full');
   el('close-chat').onclick = () => { setMode('pet'); pet.focus(); };
@@ -194,16 +206,30 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
     drag = null;
   };
   pet.onpointercancel = () => { drag = null; };
-  const chatInfo = (s: string) => announce(chatStatus, s);
+  function chatInfo(text: string, tone: 'info' | 'success' | 'error' = 'error') {
+    clearTimeout(statusTimer);
+    chatStatus.dataset.tone = tone;
+    announce(chatStatus, text);
+    if (text && tone === 'success') statusTimer = window.setTimeout(() => announce(chatStatus, ''), 2800);
+  }
   function bubble(role: History['role'], content: string) {
     const item = document.createElement('div');
     item.className = 'bubble ' + role;
-    item.textContent = content;
+    if (role === 'user') item.textContent = content;
+    else {
+      const byline = document.createElement('div'), body = document.createElement('div');
+      byline.className = 'answer-byline';
+      byline.append(chatIcon('book'), '伴学助手');
+      body.className = 'answer-body';
+      item.append(byline, body);
+    }
     feed.append(item);
     return item;
   }
   function showAnswer(node: HTMLElement, text: string, confirmed: boolean, citations: string[] = []) {
-    renderMarkdown(node, text, confirmed ? href => {
+    const body = node.querySelector<HTMLElement>('.answer-body');
+    if (!body) return;
+    renderMarkdown(body, text, confirmed ? href => {
       try { void follow(citationCommand(href)).catch(e => chatInfo(messageOf(e))); }
       catch (e) { chatInfo(messageOf(e)); }
     } : undefined, citations);
@@ -211,21 +237,26 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
     const actions = document.createElement('div');
     actions.className = 'reply-actions';
     const copy = document.createElement('button'), pin = document.createElement('button');
-    copy.type = pin.type = 'button'; copy.textContent = '复制内容'; pin.textContent = '贴到白板';
+    copy.type = pin.type = 'button';
+    copy.setAttribute('aria-label','复制内容'); copy.append(chatIcon('copy'), '复制');
+    pin.append(chatIcon('board'), '贴到白板');
     copy.onclick = async () => {
-      try { await api.copyText(text); chatInfo('已复制回答。'); } catch (e) { chatInfo(messageOf(e)); }
+      try { await api.copyText(text); chatInfo('已复制回答。', 'success'); } catch (e) { chatInfo(messageOf(e)); }
     };
     pin.onclick = () => {
-      try { board.addAI(text, citations); chatInfo('回答已贴到本节白板。'); }
+      try { board.addAI(text, citations); chatInfo('回答已贴到本节白板。', 'success'); }
       catch (e) { chatInfo(messageOf(e)); }
     };
-    actions.append(copy,pin); node.append(actions);
+    actions.append(copy,pin); body.append(actions);
   }
   const sessions = initSessions(api, messages => {
     feed.replaceChildren(); chatInfo(''); guide.hidden = true;
-    for (const {role,content,citations} of messages) {
+    for (const {role,content,citations,tools} of messages) {
       const node = bubble(role, content);
-      if (role === 'assistant') showAnswer(node, content, true, citations);
+      if (role === 'assistant') {
+        if (Array.isArray(tools)) showTools(node, tools.filter(name => typeof name === 'string'));
+        showAnswer(node, content, true, citations);
+      }
     }
     feed.scrollTop = feed.scrollHeight;
   }, chatInfo);
@@ -247,15 +278,38 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
     showAnswer(running.node, running.answer, confirmed, citations);
     if (nearBottom) feed.scrollTop = feed.scrollHeight;
   }
-  const toolMessages: Record<string, string> = {
-    get_reader_context: '正在查看阅读位置…', search_book_content: '正在检索教材…', read_book_unit: '正在查阅教材原文…',
-    control_reader_ui: '正在定位教材…', list_uploaded_slides: '正在查看课件列表…', inspect_slide_page: '正在查阅课件页…', jump_to_slide: '正在定位课件…'
+  const toolNames: Record<string, string> = {
+    get_reader_context: '查看阅读位置', search_book_content: '检索教材', read_book_unit: '查阅教材原文',
+    control_reader_ui: '定位教材', list_uploaded_slides: '查看课件列表', inspect_slide_page: '查阅课件页', jump_to_slide: '定位课件'
   };
-  api.onTool(name => { if (running) chatInfo(toolMessages[name] || '正在查阅资料…'); });
+  function showTools(node: HTMLElement, names: string[]) {
+    if (!names.length) return;
+    let trace = node.querySelector<HTMLDetailsElement>('.tool-trace');
+    if (!trace) {
+      trace = document.createElement('details');
+      trace.className = 'tool-trace';
+      trace.append(document.createElement('summary'), document.createElement('ol'));
+      node.querySelector('.answer-byline')?.after(trace);
+    }
+    const label = (name: string) => Object.hasOwn(toolNames, name) ? toolNames[name] : '查阅资料';
+    const summary = names.length === 1 ? label(names[0]) : names.length + ' 次工具调用';
+    trace.querySelector('summary')!.replaceChildren(chatIcon('book'), summary);
+    trace.querySelector('ol')!.replaceChildren(...names.map(name => {
+      const row = document.createElement('li'), id = document.createElement('code');
+      id.textContent = name; row.append(label(name), id);
+      return row;
+    }));
+  }
+  api.onTool(name => {
+    if (!running || typeof name !== 'string') return;
+    running.tools.push(name);
+    showTools(running.node, running.tools);
+    chatInfo('');
+  });
   let paintFrame = 0;
   api.onText(text => {
     if (!running || typeof text !== 'string') return;
-    if (!running.answer && text) chatInfo('正在回答…');
+    if (!running.answer && text) chatInfo('正在回答…', 'info');
     running.answer += text;
     pet.dataset.mood = 'speaking';
     if (!paintFrame) paintFrame = requestAnimationFrame(() => { paintFrame = 0; paint(); });
@@ -264,7 +318,7 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
     send.disabled = value;
     slides.setBusy(value);
     sessions.setBusy(value);
-    stop.hidden = !value;
+    stop.hidden = !value; send.hidden = value;
     pet.dataset.mood = value ? 'thinking' : 'idle';
     panel.dataset.busy = String(value);
   }
@@ -273,20 +327,20 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
     if (!asked || !active || send.disabled) return;
     if (!context || !sessions.ready()) {
       if (context) { sessionUnit = ''; syncSessions(); }
-      chatInfo('正在读取本节对话，请稍后再发送。');
+      chatInfo('正在读取本节对话，请稍后再发送。', 'info');
       return;
     }
     toolNavigated = false;
     busy(true);
     chatInfo('');
-    const turn = { node: document.createElement('div'), answer: '' };
+    const turn = { node: document.createElement('div'), answer: '', tools: [] as string[] };
     running = turn;
     try {
       const settings = await api.settings();
       if (running !== turn || reader?.bookId !== active.bookId) return;
       if (!settings.hasKey) {
         guide.hidden = false;
-        chatInfo('填写 API Key 后即可向伴学助手提问。');
+        chatInfo('填写 API Key 后即可向伴学助手提问。', 'info');
         return;
       }
       guide.hidden = true;
@@ -295,19 +349,19 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
       bubble('user', asked);
       turn.node = bubble('assistant', '');
       question.value = '';
-      chatInfo('正在思考…');
+      chatInfo('正在思考…', 'info');
       const attached = includeContext ? (pinnedSelection || context) : null;
       pinnedSelection = null;
       updateChip();
       const {content:answer,citations} = await api.chat({withCitations:true, bookId: active.bookId, version: active.version, entry: active.entry,
-        history: messages, context: attached, slide: slides.state() });
+        history: messages.map(({role, content}) => ({role, content})), context: attached, slide: slides.state() });
       if (running !== turn) return;
       if (!answer.trim()) throw new Error('模型未返回回答。');
       turn.answer = answer;
       paint(true,citations);
       cancelAnimationFrame(paintFrame); paintFrame = 0;
       try {
-        await sessions.append([user, { role: 'assistant', content: answer, citations }]);
+        await sessions.append([user, { role: 'assistant', content: answer, citations, ...(turn.tools.length ? { tools: turn.tools } : {}) }]);
         if (running === turn) chatInfo('');
       } catch (error) {
         if (running === turn) chatInfo('回答已生成，会话未能保存。' + messageOf(error));
@@ -325,8 +379,18 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
   }
   el<HTMLFormElement>('chat-form').onsubmit = event => { event.preventDefault(); void submit(); };
   question.onkeydown = event => {
-    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void submit(); }
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+      event.preventDefault();
+      if (!event.repeat) void submit();
+    }
   };
+  for (const prompt of el('chat-prompts').querySelectorAll('button')) {
+    prompt.onclick = () => {
+      question.value = prompt.textContent || '';
+      question.focus();
+      void submit();
+    };
+  }
   stop.onclick = () => { void api.cancel().catch(e => chatInfo(messageOf(e))); };
   function stopTurn() {
     if (running) void api.cancel().catch(e => chatInfo(messageOf(e)));

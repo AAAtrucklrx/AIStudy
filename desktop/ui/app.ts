@@ -124,7 +124,8 @@ function bookCard(book: Book) {
   controls.className = 'book-controls';
   const versions = document.createElement('select');
   versions.setAttribute('aria-label', book.title + ' 教材版本');
-  populate(versions, book.versions.map(v => [v.id, '版本 ' + v.id]));
+  // Local imports use a content hash as the version. Keep its full identity in the value and tooltip.
+  populate(versions, book.versions.map(v => [v.id, '版本 ' + (/^[a-f0-9]{20}$/.test(v.id) ? v.id.slice(0, 10) : v.id)]));
   versions.value = book.versions.some(v => v.id === book.latest) ? book.latest : (book.versions[0]?.id || '');
   const chapters = document.createElement('select');
   chapters.setAttribute('aria-label', book.title + ' 阅读章节');
@@ -134,6 +135,7 @@ function bookCard(book: Book) {
   open.textContent = '开始阅读 →';
   const entries = () => book.versions.find(v => v.id === versions.value)?.entries || [];
   const showVersion = () => {
+    versions.title = versions.value;
     const items = entries();
     populate(chapters, items.map(entry => [entry.key, chapterLabel(entry)]));
     open.disabled = cover.disabled = !items.length;

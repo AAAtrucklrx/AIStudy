@@ -28,7 +28,7 @@ const storageKey = 'aifs:chat-layout:v1';
 
 export function initChatLayout(panel: HTMLElement, divider: HTMLElement) {
   const header = panel.querySelector<HTMLElement>('.chat-header')!;
-  let preferred: Box | undefined, preferredDock = 382;
+  let preferred: Box | undefined, preferredDock = 440;
   let docked = false;
   try {
     const data = JSON.parse(localStorage.getItem(storageKey) || 'null');
@@ -42,8 +42,8 @@ export function initChatLayout(panel: HTMLElement, divider: HTMLElement) {
   }
   const view = () => ({ width: window.innerWidth, height: window.innerHeight });
   function box() {
-    const bounds = view(), width = Math.min(440, bounds.width - 24), height = Math.min(540, bounds.height - 36);
-    return fitBox(preferred ?? { width, height, left: bounds.width - width - 20, top: bounds.height - height - 18 }, bounds);
+    const bounds = view(), width = Math.min(490, bounds.width - 24), height = Math.min(565, bounds.height - 36);
+    return fitBox(preferred ?? { width, height, left: bounds.width - width - 26, top: bounds.height - height - 22 }, bounds);
   }
   function paint() {
     const rect = box();

@@ -153,6 +153,7 @@ export async function exerciseChat(app,page) {
     assert.equal(await card.locator('pre code').textContent(),code);
 
     assert.equal(await session.locator('option:checked').textContent(),question);
+    await page.locator('#session-more').click();
     await page.locator('#rename-session').click();
     const dialog = page.locator('dialog[open]');
     await dialog.getByLabel('对话名称').fill(renamed);

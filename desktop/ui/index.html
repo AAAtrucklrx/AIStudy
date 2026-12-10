@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="./board-paper.css">
   <link rel="stylesheet" href="./selection.css">
   <link rel="stylesheet" href="./markdown.css">
+  <link rel="stylesheet" href="./chat.css">
   <script defer src="./marked.min.js"></script>
   <script defer src="../../node_modules/katex/dist/katex.min.js"></script>
 </head>
@@ -82,21 +83,54 @@
       </section>
       <div id="panel-divider" role="separator" tabindex="0" aria-label="调整问答侧栏宽度" aria-orientation="vertical" hidden></div>
       <aside id="chat-panel" aria-label="伴学对话" hidden>
-        <header class="chat-header"><h2>伴学问答</h2><div><button id="expand-chat" class="text-button">展开</button><button id="chat-settings" class="text-button">设置</button><button id="close-chat" class="text-button" aria-label="收起对话">×</button></div></header>
-        <div class="session-toolbar" role="group" aria-label="本节对话">
-          <select id="session-select" aria-label="本节历史会话"></select>
-          <button id="new-session" type="button">＋ 新对话</button>
-          <button id="rename-session" type="button">改名</button><button id="delete-session" type="button">删除</button>
-        </div>
+        <svg class="chat-symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+          <symbol id="icon-book" viewBox="0 0 24 24"><path d="M3 5c3.5-1 6-.5 9 1.5C15 4.5 17.5 4 21 5v14c-3.5-1-6-.5-9 1-3-1.5-5.5-2-9-1ZM12 6.5V20"/></symbol>
+          <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+          <symbol id="icon-more" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.65"/><circle cx="12" cy="12" r="1.65"/><circle cx="19" cy="12" r="1.65"/></g></symbol>
+          <symbol id="icon-dock" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M14 5v14"/></symbol>
+          <symbol id="icon-float" viewBox="0 0 24 24"><path d="M6 15H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h13a1 1 0 0 1 1 1v2"/><rect x="8" y="9" width="13" height="11" rx="2"/></symbol>
+          <symbol id="icon-settings" viewBox="0 0 24 24"><path d="M4 7h6m4 0h6M4 17h11m4 0h1"/><circle cx="12" cy="7" r="2.4"/><circle cx="17" cy="17" r="2.4"/></symbol>
+          <symbol id="icon-collapse" viewBox="0 0 24 24"><path d="M6 10l6 6 6-6"/></symbol>
+          <symbol id="icon-send" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+          <symbol id="icon-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/></symbol>
+          <symbol id="icon-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/></symbol>
+          <symbol id="icon-board" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M12 8v8m-4-4h8"/></symbol>
+        </svg>
+        <header class="chat-header">
+          <h2 title="伴学问答"><svg class="chat-icon" aria-hidden="true"><use href="#icon-book"/></svg><span>伴学</span></h2>
+          <div class="session-switch">
+            <select id="session-select" aria-label="本节历史会话"></select>
+          </div>
+          <button id="new-session" class="chat-icon-button" type="button" title="新对话" aria-label="新对话"><svg class="chat-icon" aria-hidden="true"><use href="#icon-plus"/></svg></button>
+          <button id="session-more" class="chat-icon-button" type="button" title="更多会话操作" aria-label="更多会话操作" popovertarget="session-menu"><svg class="chat-icon" aria-hidden="true"><use href="#icon-more"/></svg></button>
+          <div id="session-menu" popover>
+            <button id="rename-session" type="button">重命名会话</button><button id="delete-session" type="button">删除会话</button>
+          </div>
+          <button id="expand-chat" type="button"><svg class="chat-icon" aria-hidden="true"><use href="#icon-dock"/></svg><span>停靠右侧</span></button>
+          <button id="chat-settings" class="chat-icon-button" type="button" title="伴学设置" aria-label="伴学设置"><svg class="chat-icon" aria-hidden="true"><use href="#icon-settings"/></svg></button>
+          <button id="close-chat" class="chat-icon-button" type="button" title="收起对话" aria-label="收起对话"><svg class="chat-icon" aria-hidden="true"><use href="#icon-collapse"/></svg></button>
+        </header>
         <div id="messages" aria-label="对话记录"></div>
+        <div id="chat-welcome">
+          <svg class="chat-icon" aria-hidden="true"><use href="#icon-book"/></svg>
+          <h3>从这节教材开始</h3>
+          <div id="chat-prompts">
+            <button type="button">用通俗例子讲这段</button><button type="button">拆解关键推导</button><button type="button">出 2 道自测题</button>
+          </div>
+        </div>
         <p id="chat-status" class="status-line" role="status" hidden></p>
         <button id="key-guide" hidden>打开模型设置</button>
         <form id="chat-form">
-          <button type="button" id="context-chip" title="点击移除或重新附上当前阅读上下文">附上阅读位置</button>
-          <button id="slide-chip" type="button" hidden></button>
+          <div class="compose-context">
+            <button type="button" id="context-chip" title="附上当前阅读上下文">附上阅读位置</button>
+            <button id="slide-chip" type="button" hidden></button>
+          </div>
           <label class="visually-hidden" for="question">向伴学助手提问</label>
-          <textarea id="question" rows="2" placeholder="问问这段教材…" required></textarea>
-          <div class="compose-actions"><button id="stop-chat" type="button" hidden>停止生成</button><button id="send-chat" class="primary" type="submit">发送</button></div>
+          <textarea id="question" rows="1" placeholder="问问这段教材…" required></textarea>
+          <div class="compose-actions">
+            <button id="stop-chat" type="button" title="停止生成" aria-label="停止生成" hidden><svg class="chat-icon" aria-hidden="true"><use href="#icon-stop"/></svg></button>
+            <button id="send-chat" type="submit" title="发送" aria-label="发送"><svg class="chat-icon" aria-hidden="true"><use href="#icon-send"/></svg></button>
+          </div>
         </form>
       </aside>
     </div>

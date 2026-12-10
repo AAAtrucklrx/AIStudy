@@ -1,4 +1,4 @@
-export type SessionMessage = {role:'user'|'assistant'; content:string; citations?:string[]};
+export type SessionMessage = {role:'user'|'assistant'; content:string; citations?:string[]; tools?:string[]};
 type Session = {id:string; title:string; updatedAt:number; messages:SessionMessage[]};
 type State = {activeId:string; sessions:Session[]};
 type Binding = {book:string; unit:string; state?:State; writing?:boolean};
@@ -108,10 +108,13 @@ export class SessionHistory {
 export function initSessions(api:SessionsAPI, onSwitch:(messages:SessionMessage[])=>void, onError:(text:string)=>void) {
   const select = document.getElementById('session-select') as HTMLSelectElement;
   const create = document.getElementById('new-session') as HTMLButtonElement;
+  const more = document.getElementById('session-more') as HTMLButtonElement;
+  const menu = document.getElementById('session-menu')!;
   const rename = document.getElementById('rename-session') as HTMLButtonElement;
   const remove = document.getElementById('delete-session') as HTMLButtonElement;
   const dialog = document.createElement('dialog');
   const form = document.createElement('form');
+  dialog.className = 'session-dialog';
   const title = document.createElement('h3'), label = document.createElement('label');
   label.textContent = '对话名称';
   const input = document.createElement('input');
@@ -121,7 +124,7 @@ export function initSessions(api:SessionsAPI, onSwitch:(messages:SessionMessage[
   actions.className = 'dialog-actions';
   const confirm = document.createElement('button'), cancel = document.createElement('button');
   cancel.textContent = '取消'; cancel.type = 'button'; cancel.onclick = () => dialog.close();
-  confirm.type = 'submit';
+  confirm.type = 'submit'; confirm.className = 'primary';
   actions.append(cancel,confirm); form.append(title,label,actions); dialog.append(form); document.body.append(dialog);
   let busy = false;
   let action:'rename'|'delete' = 'rename';
@@ -136,7 +139,8 @@ export function initSessions(api:SessionsAPI, onSwitch:(messages:SessionMessage[
     const options = history.state?.sessions.map(row=>new Option(row.title,row.id)) ?? [];
     select.replaceChildren(...options);
     select.value = history.state?.activeId ?? '';
-    select.disabled = create.disabled = rename.disabled = remove.disabled = busy || !history.ready();
+    select.title = select.selectedOptions[0]?.textContent || '本节历史会话';
+    select.disabled = create.disabled = more.disabled = rename.disabled = remove.disabled = busy || !history.ready();
   }
   function report(run:Promise<void>) {
     void run.catch(error=>onError('无法保存会话：' + messageOf(error)));
@@ -144,6 +148,7 @@ export function initSessions(api:SessionsAPI, onSwitch:(messages:SessionMessage[
   function open(next:typeof action) {
     const current = history.state?.sessions.find(row=>row.id === history.state!.activeId);
     if (!current) return;
+    menu.hidePopover();
     action = next;
     const editing = next === 'rename';
     title.textContent = editing ? '重命名对话' : '删除「' + current.title + '」及其中的消息？';
