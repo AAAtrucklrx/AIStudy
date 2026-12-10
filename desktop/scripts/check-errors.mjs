@@ -67,6 +67,7 @@ try {
   assert.equal(requests,0);
   await page.locator('#key-guide').click();
   const form = page.locator('#settings-form');
+  await form.locator('select[name=provider]').selectOption('custom');
   await form.locator('[name=apiKey]').fill('error-fixture-only');
   await form.locator('[name=baseURL]').fill('http://127.0.0.1:'+port+'/v1');
   await form.locator('[name=model]').fill('reader-test');

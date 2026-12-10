@@ -78,19 +78,30 @@
   <dialog id="settings-dialog">
     <form id="settings-form">
       <header class="modal-heading"><h2>伴学设置</h2><button type="button" class="text-button" aria-label="关闭设置" data-dismiss>×</button></header>
-      <label>接口地址<input name="baseURL" type="url" placeholder="https://api.deepseek.com" required></label>
-      <label>API Key<input name="apiKey" type="password" autocomplete="off"></label>
-      <label>文本模型<input name="model" required></label>
-      <label>视觉模型（可选）<input name="visionModel"></label>
-      <label>书源清单地址（可选）<input name="catalogURL" type="url" placeholder="https://…/catalog.json"></label>
+      <fieldset id="model-fields" disabled>
+        <label>模型供应商
+          <select name="provider">
+            <option value="deepseek">DeepSeek（深度求索）</option>
+            <option value="dashscope">阿里云百炼</option>
+            <option value="siliconflow">硅基流动</option>
+            <option value="custom">自定义兼容接口</option>
+          </select>
+        </label>
+        <fieldset id="custom-model-fields" disabled hidden>
+          <label>接口地址<input name="baseURL" type="url" required></label>
+          <label>文本模型<input name="model" required></label>
+          <label>视觉模型（可选）<input name="visionModel"></label>
+        </fieldset>
+        <label>API Key<input name="apiKey" type="password" autocomplete="off" spellcheck="false"></label>
+      </fieldset>
       <p id="settings-status" class="status-line" role="status" hidden></p>
-      <footer><button class="primary" type="submit">保存设置</button></footer>
+      <footer><button id="test-connection" type="button" disabled>测试连接</button><button class="primary" type="submit" disabled>保存设置</button></footer>
     </form>
   </dialog>
   <dialog id="catalog-dialog">
     <header class="modal-heading"><h2>在线书源</h2><button class="text-button" aria-label="关闭书源" data-dismiss>×</button></header>
     <div id="catalog-items"></div><p id="catalog-status" class="status-line" role="status" hidden></p>
-    <footer><button id="catalog-settings">配置书源</button><button id="reload-catalog">刷新清单</button></footer>
+    <footer><button id="reload-catalog">刷新清单</button></footer>
   </dialog>
   <script type="module" src="./app.js"></script>
 </body>

@@ -21,6 +21,7 @@ if (process.isMainFrame) {
     importSlides: bookId => invoke('slides:import', bookId),
     onTool: callback => listen('companion:tool', callback),
     settings: () => invoke('companion:settings'),
+    testConnection: values => invoke('companion:test-connection', values),
     saveSettings: values => invoke('companion:save', values),
     catalog: () => invoke('shelf:catalog'),
     download: (bookId, entry) => invoke('shelf:download', bookId, entry),

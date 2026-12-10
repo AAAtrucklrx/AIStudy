@@ -86,6 +86,7 @@ try {
       await page.locator('#slide-number').press('Enter');
       await page.getByText('该页以图片为主', { exact:false }).first().waitFor();
       await page.locator('#chat-settings').click();
+      await page.locator('select[name=provider]').selectOption('custom');
       await page.locator('input[name="visionModel"]').fill(env.AIFS_VISION_MODEL);
       await page.locator('#settings-form button[type=submit]').click();
       await page.locator('#settings-dialog').waitFor({state:'hidden'});

@@ -1,6 +1,9 @@
 import { initSlides, type SlidesAPI, type SlideRef } from './slides.js';
 
-type Settings = { hasKey: boolean; baseURL: string; model: string; visionModel: string; catalogURL: string };
+type Provider = 'deepseek' | 'dashscope' | 'siliconflow' | 'custom';
+type ModelFields = { baseURL: string; model: string; visionModel: string };
+type Settings = ModelFields & { hasKey: boolean; provider: Provider; presets: Record<Exclude<Provider, 'custom'>, ModelFields> };
+type ModelForm = Partial<ModelFields> & { provider: Provider; apiKey?: string };
 type ReaderContext = { unitId: string; title: string; blocks: { id: string; text: string }[]; selection: string; selectionBlockId: string; concept: string; videoTime: number | null };
 export type Command = { entry?: string; unitId?: string; blockId?: string; conceptId?: string; slidePage?: number; uploadId?: string };
 type History = { role: 'user' | 'assistant'; content: string };
@@ -8,7 +11,8 @@ type Reader = { bookId: string; version: string; entry: string; origin: string; 
 type CatalogBook = { id: string; title: string; version: string; archive?: unknown; chapters: { id: string; title: string }[] };
 export interface CompanionAPI extends SlidesAPI {
   settings(): Promise<Settings>;
-  saveSettings(value: Omit<Settings, 'hasKey'> & { apiKey?: string }): Promise<unknown>;
+  saveSettings(value: ModelForm): Promise<unknown>;
+  testConnection(value: ModelForm): Promise<{ ok: boolean; message: string; latencyMs?: number }>;
   catalog(): Promise<{ books: CatalogBook[] }>;
   download(bookId: string, entry?: string): Promise<unknown>;
   chat(request: { bookId: string; version: string; entry: string; history: History[]; context: ReaderContext | null; slide?: SlideRef }): Promise<string>;
@@ -333,38 +337,76 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
   }
 
   const input = (key: string) => settingsForm.elements.namedItem(key) as HTMLInputElement;
+  const provider = settingsForm.elements.namedItem('provider') as HTMLSelectElement;
+  const modelFields = el<HTMLFieldSetElement>('model-fields'), customFields = el<HTMLFieldSetElement>('custom-model-fields');
+  const settingsStatus = el('settings-status'), testButton = el<HTMLButtonElement>('test-connection');
+  const saveButton = settingsForm.querySelector<HTMLButtonElement>('[type=submit]')!;
+  let saved: Settings | undefined, settingsRevision = 0;
+  const modelKeys = ['baseURL', 'model', 'visionModel'] as const;
+  function lockSettings(busy: boolean) {
+    modelFields.disabled = testButton.disabled = saveButton.disabled = busy;
+  }
+  function refreshProvider() {
+    const selected = provider.value as Provider;
+    customFields.hidden = customFields.disabled = selected !== 'custom';
+    if (!saved) return;
+    const fields = selected === 'custom' ? null : saved.presets[selected];
+    if (fields) for (const key of modelKeys) input(key).value = fields[key];
+    const sameAddress = input('baseURL').value.trim().replace(/\/$/, '') === saved.baseURL.replace(/\/$/, '');
+    input('apiKey').placeholder = saved.hasKey && sameAddress ? '已保存，留空沿用' : '输入此供应商的 API Key';
+  }
+  provider.onchange = () => { input('apiKey').value = ''; refreshProvider(); };
+  input('baseURL').oninput = refreshProvider;
+  settingsForm.oninput = () => announce(settingsStatus, '');
+  function formValues(): ModelForm {
+    const selected = provider.value as Provider;
+    const values: ModelForm = { provider: selected, apiKey: input('apiKey').value.trim() || undefined };
+    if (selected === 'custom') for (const key of modelKeys) values[key] = input(key).value.trim();
+    return values;
+  }
   async function showSettings() {
-    const status = el('settings-status');
-    announce(status, '');
-    const submitButton = settingsForm.querySelector<HTMLButtonElement>('[type=submit]')!;
-    submitButton.disabled = true;
+    const revision = ++settingsRevision;
+    saved = undefined;
     settingsForm.reset();
+    lockSettings(true);
+    refreshProvider();
+    announce(settingsStatus, '');
     settingsDialog.showModal();
     try {
       const settings = await api.settings();
-      for (const key of ['model', 'baseURL', 'visionModel', 'catalogURL'] as const) input(key).value = settings[key];
-      input('apiKey').placeholder = settings.hasKey ? '已保存，留空沿用' : '输入你的 API Key';
-      submitButton.disabled = false;
-    } catch (e) { announce(status, messageOf(e)); }
+      if (revision !== settingsRevision) return;
+      saved = settings;
+      provider.value = settings.provider;
+      for (const key of modelKeys) input(key).value = settings[key];
+      refreshProvider();
+      lockSettings(false);
+    } catch (e) { if (revision === settingsRevision) announce(settingsStatus, messageOf(e)); }
   }
-  for (const id of ['shelf-settings', 'chat-settings', 'catalog-settings', 'key-guide']) el(id).onclick = () => void showSettings();
+  for (const id of ['shelf-settings', 'chat-settings', 'key-guide']) el(id).onclick = () => void showSettings();
   document.querySelectorAll<HTMLElement>('[data-dismiss]').forEach(button => button.onclick = () => button.closest('dialog')?.close());
-  settingsDialog.addEventListener('close', () => { input('apiKey').value = ''; });
-  settingsForm.onsubmit = async event => {
-    event.preventDefault();
-    const submitButton = settingsForm.querySelector<HTMLButtonElement>('[type=submit]')!;
-    submitButton.disabled = true;
+  settingsDialog.addEventListener('close', () => { settingsRevision++; input('apiKey').value = ''; });
+  async function applySettings(probe: boolean) {
+    if (!saved || modelFields.disabled || !settingsForm.reportValidity()) return;
+    const values = formValues(), revision = settingsRevision;
+    lockSettings(true);
     try {
-      await api.saveSettings({ baseURL: input('baseURL').value.trim(), model: input('model').value.trim(),
-        apiKey: input('apiKey').value.trim() || undefined, visionModel: input('visionModel').value.trim(), catalogURL: input('catalogURL').value.trim() });
-      guide.hidden = true;
-      chatInfo('');
-      settingsDialog.close();
-      await slides.warning();
-      if (catalogDialog.open) void loadCatalog();
-    } catch (e) { announce(el('settings-status'), messageOf(e)); }
-    finally { submitButton.disabled = false; }
-  };
+      if (probe) {
+        announce(settingsStatus, '正在测试连接…');
+        const result = await api.testConnection(values);
+        if (revision === settingsRevision) announce(settingsStatus, result.message);
+      } else {
+        await api.saveSettings(values);
+        if (revision !== settingsRevision) return;
+        guide.hidden = true;
+        chatInfo('');
+        settingsDialog.close();
+        await slides.warning();
+      }
+    } catch (e) { if (revision === settingsRevision) announce(settingsStatus, messageOf(e)); }
+    finally { if (revision === settingsRevision) lockSettings(false); }
+  }
+  testButton.onclick = () => void applySettings(true);
+  settingsForm.onsubmit = event => { event.preventDefault(); void applySettings(false); };
   let downloadBusy = false;
   function downloadButton(book: CatalogBook, title: string, chapter?: string) {
     const button = document.createElement('button');
@@ -388,7 +430,6 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
     catalogList.replaceChildren();
     announce(catalogStatus, '正在读取清单…');
     try {
-      if (!(await api.settings()).catalogURL) { announce(catalogStatus, '请在设置中填写书源清单地址。'); return; }
       const { books } = await api.catalog();
       for (const book of books) {
         const row = document.createElement('section'), title = document.createElement('h3');
