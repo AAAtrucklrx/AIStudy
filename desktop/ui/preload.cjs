@@ -24,6 +24,14 @@ if (process.isMainFrame) {
     updateBook: id => invoke('shelf:update', id),
     checkRelease: () => invoke('update:check'),
     openRelease: platform => invoke('update:open', platform),
+    onPrepareClose: (prepare, resume) => {
+      listen('workspace:prepare-close', async requestId => {
+        let problem = null;
+        try { await prepare(); } catch (error) { problem = error.message || String(error); }
+        try { await invoke('workspace:finish-close',requestId,problem); } finally { resume(); }
+      });
+      return invoke('workspace:watch-close');
+    },
     copyText: text => invoke('clipboard:write-text', text),
     loadSessions: (book, unit) => invoke('sessions:load', book, unit),
     saveSessions: (book, unit, state) => invoke('sessions:save', book, unit, state),

@@ -15,3 +15,11 @@ test('回答将本次读取的短标记绑定到真实教材块，去除错章�
   assert.equal(citations.finish('[实际已读]('+url+')'),'[实际已读]('+url+')');
   assert.equal(citations.finish('引用【Bffff-999】。'),'引用（教材出处未核实）。');
 });
+
+test('literal examples remain unchanged and cannot suppress a required reading citation', () => {
+  const citations = bookCitations();
+  const ref = citations.add({entry:'CH01',unitId:'U1'});
+  const href = 'aifs://unit/U1?entry=CH01';
+  const literal = '    [示例]('+href+')\n\n~~~markdown\n'+ref+'\n~~~\n\n`'+ref+'`';
+  assert.equal(citations.finish(literal,ref), literal+'\n\n[所选原文]('+href+')');
+});

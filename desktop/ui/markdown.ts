@@ -24,13 +24,15 @@ function mathExtension(name: string, level: string, start: RegExp, formula: RegE
   };
 }
 
-export function markdownHTML(source: string, marked: MarkedLibrary, katex: MathRenderer): string {
+export function markdownHTML(source: string, marked: MarkedLibrary, katex: MathRenderer, citations?: readonly string[]): string {
+  const allowed = citations === undefined ? undefined : new Set(Array.isArray(citations) ? citations : []);
   const parser = new marked.Marked({
     gfm: true,
     renderer: {
       html: (raw: string) => escape(raw),
       image: (_url: string, _title: string, alt: string) => escape(alt),
       link(href: string, _title: string, label: string) {
+        if (allowed && !allowed.has(href)) return label;
         try { citationCommand(href); } catch { return label; }
         return '<button type="button" class="citation" data-citation="' + escape(href) + '">' + label + '</button>';
       },
@@ -49,9 +51,9 @@ export function markdownHTML(source: string, marked: MarkedLibrary, katex: MathR
   return parser.parse(source);
 }
 
-export function renderMarkdown(node: HTMLElement, markdown: string, followCitation?: (href: string) => void) {
+export function renderMarkdown(node: HTMLElement, markdown: string, followCitation?: (href: string) => void, citations?: readonly string[]) {
   node.classList.add('markdown-body');
-  node.innerHTML = markdownHTML(markdown, window.marked, window.katex);
+  node.innerHTML = markdownHTML(markdown, window.marked, window.katex, citations);
   for (const link of node.querySelectorAll<HTMLButtonElement>('button[data-citation]')) {
     link.disabled = !followCitation;
     link.onclick = () => followCitation?.(link.dataset.citation!);

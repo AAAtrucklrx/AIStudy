@@ -17,12 +17,13 @@ type History = { role: 'user' | 'assistant'; content: string };
 type Reader = { bookId: string; version: string; entry: string; entryPath: string; origin: string; goToEntry(key: string): void };
 type CatalogBook = { id: string; title: string; version: string; archive?: unknown; chapters: { id: string; title: string }[] };
 export interface CompanionAPI extends SlidesAPI, BoardAPI, SelectionAPI, SessionsAPI {
+  onPrepareClose(prepare:()=>Promise<void>, resume:()=>void):Promise<void>;
   settings(): Promise<Settings>;
   saveSettings(value: ModelForm): Promise<unknown>;
   testConnection(value: ModelForm): Promise<{ ok: boolean; message: string; latencyMs?: number }>;
   catalog(): Promise<{ books: CatalogBook[]; updates?: string[] }>;
   download(bookId: string, entry?: string): Promise<unknown>;
-  chat(request: { bookId: string; version: string; entry: string; history: History[]; context: ReaderContext | null; slide?: SlideRef }): Promise<string>;
+  chat(request: { bookId: string; version: string; entry: string; history: History[]; context: ReaderContext | null; slide?: SlideRef; withCitations: true }): Promise<{content:string; citations:string[]}>;
   cancel(): Promise<unknown>;
   onTool(cb: (tool: string) => void): void;
   onText(cb: (text: string) => void): void;
@@ -67,6 +68,10 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
   let control: { id: string; command: Command; waiting: boolean; done(): void; fail(e: Error): void } | null = null;
 
   const board = initBoard(api, follow);
+  void api.onPrepareClose(async () => {
+    document.body.inert = true;
+    await board.flush();
+  }, () => { document.body.inert = false; }).catch(error => announce(chatStatus,messageOf(error)));
   const selection = initSelection(api, (source, markdown) => board.excerpt(source, markdown));
   const slides = initSlides(api, () => setMode('full'), prompt => {
     question.value = prompt;
@@ -182,11 +187,11 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
     feed.append(item);
     return item;
   }
-  function showAnswer(node: HTMLElement, text: string, confirmed: boolean) {
+  function showAnswer(node: HTMLElement, text: string, confirmed: boolean, citations: string[] = []) {
     renderMarkdown(node, text, confirmed ? href => {
       try { void follow(citationCommand(href)).catch(e => chatInfo(messageOf(e))); }
       catch (e) { chatInfo(messageOf(e)); }
-    } : undefined);
+    } : undefined, citations);
     if (!confirmed) return;
     const actions = document.createElement('div');
     actions.className = 'reply-actions';
@@ -196,16 +201,16 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
       try { await api.copyText(text); chatInfo('已复制回答。'); } catch (e) { chatInfo(messageOf(e)); }
     };
     pin.onclick = () => {
-      try { board.addAI(text); chatInfo('回答已贴到本节白板。'); }
+      try { board.addAI(text, citations); chatInfo('回答已贴到本节白板。'); }
       catch (e) { chatInfo(messageOf(e)); }
     };
     actions.append(copy,pin); node.append(actions);
   }
   const sessions = initSessions(api, messages => {
     feed.replaceChildren(); chatInfo(''); guide.hidden = true;
-    for (const {role,content} of messages) {
+    for (const {role,content,citations} of messages) {
       const node = bubble(role, content);
-      if (role === 'assistant') showAnswer(node, content, true);
+      if (role === 'assistant') showAnswer(node, content, true, citations);
     }
     feed.scrollTop = feed.scrollHeight;
   }, chatInfo);
@@ -221,10 +226,10 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
       if (sessionUnit === unit && !running) send.disabled = false;
     });
   }
-  function paint(confirmed = false) {
+  function paint(confirmed = false, citations: string[] = []) {
     if (!running) return;
     const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 100;
-    showAnswer(running.node, running.answer, confirmed);
+    showAnswer(running.node, running.answer, confirmed, citations);
     if (nearBottom) feed.scrollTop = feed.scrollHeight;
   }
   const toolMessages: Record<string, string> = {
@@ -279,15 +284,15 @@ export function initCompanion(api: CompanionAPI, refreshShelf: () => Promise<voi
       const attached = includeContext ? (pinnedSelection || context) : null;
       pinnedSelection = null;
       updateChip();
-      const answer = await api.chat({ bookId: active.bookId, version: active.version, entry: active.entry,
+      const {content:answer,citations} = await api.chat({withCitations:true, bookId: active.bookId, version: active.version, entry: active.entry,
         history: messages, context: attached, slide: slides.state() });
       if (running !== turn) return;
       if (!answer.trim()) throw new Error('模型未返回回答。');
       turn.answer = answer;
-      paint(true);
+      paint(true,citations);
       cancelAnimationFrame(paintFrame); paintFrame = 0;
       try {
-        await sessions.append([user, { role: 'assistant', content: answer }]);
+        await sessions.append([user, { role: 'assistant', content: answer, citations }]);
         if (running === turn) chatInfo('');
       } catch (error) {
         if (running === turn) chatInfo('回答已生成，会话未能保存。' + messageOf(error));

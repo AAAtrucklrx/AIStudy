@@ -296,8 +296,16 @@ class Store:
                     else "SELECT * FROM chapters WHERE book_id = ? ORDER BY sort_order ASC, chapter_id ASC"
                 )
                 chapters = conn.execute(ch_sql, (book["id"],)).fetchall()
+                # Chapter uploads advance the book version independently. Keep the
+                # stored rows and files for previous editions, but only advertise
+                # packages whose stored identity matches this edition.
+                prefix = f"packages/{book['id']}/{book['version']}/"
+                if book["archive_relpath"] != prefix + "all.zip":
+                    book.update(archive_relpath=None, archive_sha256=None, archive_size=0)
                 book["chapters"] = [
-                    {**dict(ch), "published": bool(ch["published"])} for ch in chapters
+                    {**dict(ch), "published": bool(ch["published"])}
+                    for ch in chapters
+                    if ch["relpath"] == f"{prefix}{ch['chapter_id']}.zip"
                 ]
                 result.append(book)
         return result

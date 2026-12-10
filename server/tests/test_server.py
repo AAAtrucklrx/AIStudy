@@ -219,3 +219,46 @@ def test_release_upload_and_nginx_accel_redirect(tmp_path: Path) -> None:
         files={"file": ("app.apk", b"x", "application/octet-stream")},
     )
     assert bad_plat.status_code == 400
+
+
+def test_catalog_tracks_each_assets_edition_during_staggered_uploads(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    client = TestClient(create_app(settings))
+
+    def upload(version: str, chapter: str = "") -> None:
+        response = client.post(
+            "/api/admin/books/upload",
+            headers=auth_headers(),
+            data={"book_id": "linear-algebra-trial", "title": "线性代数", "version": version, "chapter_id": chapter},
+            files={"file": ("package.zip", make_book_zip([chapter] if chapter else ["CH01", "CH02"]), "application/zip")},
+        )
+        assert response.status_code == 200, response.text
+
+    def catalog() -> dict:
+        book, = client.get("/catalog.json").json()["books"]
+        return book
+
+    for chapter in ("", "CH01", "CH02"):
+        upload("v1", chapter)
+    old = catalog()
+    old_urls = [old["archive"]["url"], *[chapter["url"] for chapter in old["chapters"]]]
+    upload("v2", "CH01")
+    # Reopen an existing database containing both editions' package paths.
+    client = TestClient(create_app(settings))
+    partial = catalog()
+    assert partial["version"] == "v2" and "archive" not in partial
+    assert [chapter["id"] for chapter in partial["chapters"]] == ["CH01"]
+    assert partial["chapters"][0]["url"] == "packages/linear-algebra-trial/v2/CH01.zip"
+    admin_book, = client.get("/api/admin/overview", headers=auth_headers()).json()["books"]
+    assert not admin_book["archive_relpath"]
+    assert [chapter["chapter_id"] for chapter in admin_book["chapters"]] == ["CH01"]
+    assert all(client.get("/" + url).status_code == 200 for url in old_urls)
+
+    upload("v2", "CH02")
+    chapters = catalog()["chapters"]
+    assert [chapter["id"] for chapter in chapters] == ["CH01", "CH02"]
+    for chapter in chapters:
+        assert chapter["url"] == f"packages/linear-algebra-trial/v2/{chapter['id']}.zip"
+        assert hashlib.sha256(client.get("/" + chapter["url"]).content).hexdigest() == chapter["sha256"]
+    upload("v2")
+    assert catalog()["archive"]["url"] == "packages/linear-algebra-trial/v2/all.zip"

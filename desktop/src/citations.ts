@@ -3,6 +3,33 @@ import type { ReaderRef } from './content.js';
 
 export type SlideRef = {uploadId:string; slidePage:number};
 
+// Keep literal Markdown examples intact when expanding the model's citation handles.
+function mapProse(text: string, transform: (prose:string)=>string) {
+  const parts: string[] = [];
+  let prose = '', fence = '';
+  function flush() {
+    let cursor = 0;
+    for (const span of prose.matchAll(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g)) {
+      parts.push(transform(prose.slice(cursor,span.index)),span[0]);
+      cursor = span.index + span[0].length;
+    }
+    parts.push(transform(prose.slice(cursor)));
+    prose = '';
+  }
+  for (const line of text.split(/(?<=\n)/)) {
+    const body = line.replace(/^(?: {0,3}>[ \t]?)+/, '');
+    const marker = /^ *(?:[-*+] |\d+[.)] )?(`{3,}|~{3,})(.*)/.exec(body);
+    if (fence || marker || /^(?: {4}|\t)/.test(body)) {
+      if (prose) flush();
+      parts.push(line);
+      if (!fence && marker) fence = marker[1];
+      else if (fence && marker && marker[1].startsWith(fence) && !marker[2].trim()) fence = '';
+    } else prose += line;
+  }
+  if (prose) flush();
+  return parts.join('');
+}
+
 // Per-answer handles bind only to sources read in this conversation turn.
 export function bookCitations() {
   const prefix = 'B' + randomBytes(2).toString('hex') + '-';
@@ -28,20 +55,31 @@ export function bookCitations() {
     return handle;
   }
   function finish(text:string,selectionCitation?:string,related:string[]=[]) {
-    let answer = text.replace(/\[([^\]\n]{1,160})\]\((aifs:\/\/[^\s)]*)\)/gi, (match,label,href) =>
-      handles.has(href) ? match : label);
-    answer = answer.replace(/【B[0-9a-f]{4}-\d+】/gi, handle=>{
-      const target = targets.get(handle);
-      if (!target) return '（教材出处未核实）';
-      return '['+target.label+']('+target.href+')';
+    const rendered = new Set<string>();
+    let answer = mapProse(text, prose => {
+      const expanded = prose.replace(/\[([^\]\n]{1,160})\]\((aifs:\/\/[^\s)]*)\)/gi, (match,label,href) => {
+        if (!handles.has(href)) return label;
+        rendered.add(href);
+        return match;
+      });
+      return expanded.replace(/【B[0-9a-f]{4}-\d+】/gi, handle=>{
+        const target = targets.get(handle);
+        if (!target) return '（教材出处未核实）';
+        rendered.add(target.href);
+        return '['+target.label+']('+target.href+')';
+      });
     });
     for (const handle of [selectionCitation,...related]) {
       const target = handle && targets.get(handle);
-      if (target && !answer.includes(']('+target.href+')')) {
+      if (target && !rendered.has(target.href)) {
         answer += '\n\n['+(handle === selectionCitation ? '所选原文' : target.label)+']('+target.href+')';
+        rendered.add(target.href);
       }
     }
     return answer;
   }
-  return {add,finish,lookup:(handle:string)=>targets.get(handle)?.ref};
+  function finishAnswer(text:string, selectionCitation?:string, related:string[] = []) {
+    return {content:finish(text,selectionCitation,related), citations:[...handles.keys()]};
+  }
+  return {add,finish,finishAnswer,lookup:(handle:string)=>targets.get(handle)?.ref};
 }

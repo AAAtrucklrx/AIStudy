@@ -1,4 +1,4 @@
-export type SessionMessage = {role:'user'|'assistant'; content:string};
+export type SessionMessage = {role:'user'|'assistant'; content:string; citations?:string[]};
 type Session = {id:string; title:string; updatedAt:number; messages:SessionMessage[]};
 type State = {activeId:string; sessions:Session[]};
 type Binding = {book:string; unit:string; state?:State; writing?:boolean};

@@ -12,7 +12,7 @@ interface VisibleContext {
 export interface Question {
   bookId: string; version: string; entry: string;
   context?: VisibleContext | null;
-  history: Message[];
+  history: Message[]; withCitations?: boolean;
   slide?: { uploadId:string; page:number };
 }
 export interface ReaderCommand { entry?: string; unitId?: string; blockId?: string; conceptId?: string; slidePage?: number; uploadId?: string }
@@ -55,6 +55,7 @@ export async function answer(userData: string, q: Question, onText: (text:string
   });
   const content = await openContent(userData, q.bookId, q.version, q.entry);
   const citations = bookCitations();
+  const finish = q.withCitations ? citations.finishAnswer : citations.finish;
   const visibleContext = visible(q.context);
   function citeKnown(ref: Partial<ReaderRef>) {
     try { return citations.add(content.resolve(ref)); } catch { return undefined; }
@@ -121,7 +122,7 @@ export async function answer(userData: string, q: Question, onText: (text:string
       if (row.imageOnly) {
         const here = citations.add({uploadId:selected.uploadId,slidePage:selected.page});
         onText(imageHint);
-        return citations.finish(imageHint,undefined,[here]);
+        return finish(imageHint,undefined,[here]);
       }
     }
   }
@@ -179,5 +180,5 @@ export async function answer(userData: string, q: Question, onText: (text:string
     workspace:visual?workspace:undefined,messages,tools,onText,onTool,needsEvidence,signal});
   const here = selected && inspected.get(selected.uploadId+'/'+selected.page);
   const related = here ? [here,bookSource] : [];
-  return citations.finish(scanWarning && !response.includes(scanWarning) ? response+'\n\n'+scanWarning : response,selectionCitation,related);
+  return finish(scanWarning && !response.includes(scanWarning) ? response+'\n\n'+scanWarning : response,selectionCitation,related);
 }

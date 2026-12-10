@@ -45,3 +45,23 @@ test('an escaped dollar in a LaTeX formula stays inside the inline math token', 
   assert.match(html,/annotation encoding="application\/x-tex">\\text\{\\\$5\} \+ 2<\/annotation>/);
   assert.doesNotMatch(html,/katex-error/);
 });
+
+test('the same confirmed hrefs govern AI answer, history and board-card Markdown', async () => {
+  const {bookCitations} = await import('../dist/citations.js');
+  const citations = bookCitations(), handle = citations.add({entry:'CH01',unitId:'U1',blockId:'b1'});
+  const allowed = 'aifs://unit/U1?entry=CH01&block=b1', unconfirmed = 'aifs://unit/U2?entry=CH01';
+  const example = '[语法示例]('+unconfirmed+')';
+  const text = [handle,'','[已读][first] [未读][second]', '', '<'+unconfirmed+'>',
+    '', '[first]: '+allowed, '[second]: '+unconfirmed,'','```md',example,'```'].join('\n');
+  const answer = citations.finishAnswer(text);
+  assert.deepEqual(answer.citations,[allowed]);
+  assert.ok(answer.content.includes('```md\n'+example+'\n```'));
+  const {content,citations:stored} = JSON.parse(JSON.stringify(answer));
+  const html = markdownHTML(content,vendor.marked,katex,stored);
+  assert.equal((html.match(/data-citation=/g)||[]).length,2);
+  assert.doesNotMatch(html,/data-citation="aifs:\/\/unit\/U2/);
+  assert.match(html,/未读/);
+  assert.match(html,/<pre><code>\[语法示例\]/);
+  assert.doesNotMatch(markdownHTML(content,vendor.marked,katex,[]),/data-citation=/);
+  assert.match(render('[笔记链接][place]\n\n[place]: '+unconfirmed),/data-citation=/);
+});

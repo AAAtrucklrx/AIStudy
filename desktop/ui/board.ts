@@ -6,7 +6,7 @@ interface Point { x: number; y: number }
 interface Viewport extends Point { scale: number }
 interface Card extends Point {
   id: string; kind: 'note' | 'image' | 'excerpt' | 'ai'; w: number; h: number;
-  title: string; markdown: string; imageAsset?: string; source?: Source;
+  title: string; markdown: string; citations?: string[]; imageAsset?: string; source?: Source;
   createdAt: number; updatedAt: number;
 }
 interface Edge { id: string; from: string; to: string; label: string }
@@ -48,6 +48,61 @@ function curve(start: Point, end: Point) {
 }
 const label = { note: '笔记', excerpt: '正文摘录', ai: '伴学回答', image: '图片' };
 
+// Keep in-flight work attached to its source document while the reader navigates.
+export class BoardPersistence {
+  private dirty = new Map<string, {board:Board; error?:string}>();
+  private writes = Promise.resolve();
+  private pastes = new Map<Promise<void>, Board>();
+  constructor(private write:(board:Board)=>Promise<unknown>, private failed:(board:Board, reason:string)=>void) {}
+  private key(bookId:string, unitId:string) { return JSON.stringify([bookId,unitId]); }
+  draft(bookId:string,unitId:string) { return this.dirty.get(this.key(bookId,unitId))?.board; }
+
+  save(board:Board) {
+    const name = this.key(board.bookId, board.unitId), draft:{board:Board; error?:string} = {board};
+    this.dirty.set(name,draft);
+    this.writes = this.writes.then(async () => {
+      if (this.dirty.get(name) !== draft) return;
+      try {
+        await this.write(board);
+        if (this.dirty.get(name) === draft) this.dirty.delete(name);
+      } catch (e) {
+        draft.error = message(e);
+        this.failed(board,draft.error);
+      }
+    });
+    return this.writes;
+  }
+
+  async pasteImage(board:Board, point:Point, storeImage:()=>Promise<string>, added:(card:Card)=>void) {
+    const run = (async () => {
+      const imageAsset = await storeImage(), now = Date.now();
+      const card:Card = {id:'c-' + crypto.randomUUID(),kind:'image',title:label.image,markdown:'',imageAsset,
+        ...point,w:320,h:200,createdAt:now,updatedAt:now};
+      board.cards.push(card);
+      try { added(card); } finally { await this.save(board); }
+    })();
+    this.pastes.set(run,board);
+    try { await run; } finally { this.pastes.delete(run); }
+  }
+
+  async waitForUnit(bookId:string,unitId:string) {
+    const previous = [...this.pastes].filter(([,b])=>b.bookId === bookId && b.unitId === unitId);
+    await Promise.allSettled(previous.map(([promise])=>promise));
+    await this.writes;
+  }
+
+  async flush(bookId?:string) {
+    const pastes = [...this.pastes].filter(([,b])=>!bookId || b.bookId === bookId);
+    await Promise.all(pastes.map(([promise])=>promise));
+    await this.writes;
+    for (const {board} of [...this.dirty.values()]) {
+      if (!bookId || bookId === board.bookId) await this.save(board);
+    }
+    const remaining = [...this.dirty.values()].find(({board})=>!bookId || bookId === board.bookId);
+    if (remaining) throw Error('白板尚未保存。' + (remaining.error || '请重试。'));
+  }
+}
+
 export function initBoard(api: BoardAPI, follow: (command: Command) => Promise<void>) {
   const viewport = id('board-viewport'), world = id('board-world'), frame = id('reader-host');
   const cards = id('board-cards'), edges = document.getElementById('board-edges') as unknown as SVGSVGElement;
@@ -60,28 +115,14 @@ export function initBoard(api: BoardAPI, follow: (command: Command) => Promise<v
   const home = (): Viewport => ({ x: 0, y: 0, scale: 1 });
   const margin = () => (viewport.clientWidth - frame.offsetWidth) / 2;
   const center = () => ({ x: viewport.clientWidth / 2, y: viewport.clientHeight / 2 });
-  const dirty = new Map<string, { board: Board }>();
-  let writes = Promise.resolve();
-  const key = (bookId: string, unitId: string) => JSON.stringify([bookId, unitId]);
   function notice(text: string, action?: () => void) {
     status.textContent = text; status.hidden = !text;
     retry.hidden = !action; retry.onclick = action || null;
   }
-  function save(board = active) {
-    if (!board) return writes;
-    const name = key(board.bookId, board.unitId), draft = { board };
-    dirty.set(name, draft);
-    writes = writes.then(async () => {
-      if (dirty.get(name) !== draft) return;
-      try {
-        await api.saveBoard(board);
-        if (dirty.get(name) === draft) dirty.delete(name);
-      } catch (e) {
-        if (active === board) notice('白板保存失败。' + message(e), () => { notice(''); void save(board); });
-      }
-    });
-    return writes;
-  }
+  const persistence = new BoardPersistence(board=>api.saveBoard(board), (board,reason)=>{
+    if (board === active) notice('白板保存失败。' + reason, () => { notice(''); void persistence.save(board); });
+  });
+  const save = (board = active) => board ? persistence.save(board) : Promise.resolve();
   function screenPoint(x: number, y: number) {
     const box = viewport.getBoundingClientRect();
     return { x: x - box.left, y: y - box.top };
@@ -183,7 +224,7 @@ export function initBoard(api: BoardAPI, follow: (command: Command) => Promise<v
         const text = document.createElement('div');
         renderMarkdown(text, card.markdown, href => {
           try { void follow(citationCommand(href)).catch(e => notice(message(e))); } catch (e) { notice(message(e)); }
-        });
+        }, card.kind === 'ai' ? card.citations ?? [] : undefined);
         body.append(text);
       }
     }
@@ -242,11 +283,11 @@ export function initBoard(api: BoardAPI, follow: (command: Command) => Promise<v
     const token = ++version;
     target = { bookId, unitId }; active = undefined; pastePoint = undefined; render(); notice('');
     loading = (async () => {
-      await writes;
+      await persistence.waitForUnit(bookId,unitId);
       if (token !== version) return;
-      const name = key(bookId, unitId), draft = dirty.get(name);
+      const draft = persistence.draft(bookId,unitId);
       try {
-        const board = draft?.board ?? await api.loadBoard(bookId, unitId);
+        const board = draft ?? await api.loadBoard(bookId,unitId);
         if (token !== version) return;
         active = board; render();
         if (draft) notice('此节有尚未保存的改动。', () => { notice(''); void save(board); });
@@ -256,8 +297,8 @@ export function initBoard(api: BoardAPI, follow: (command: Command) => Promise<v
     })();
     return loading;
   }
-  async function leave() {
-    version++; active = target = undefined; render(); notice(''); await writes;
+  function leave() {
+    version++; active = target = undefined; render(); notice('');
   }
   function zoom(point: Point, scale: number) {
     if (!active || busy) return;
@@ -304,7 +345,7 @@ export function initBoard(api: BoardAPI, follow: (command: Command) => Promise<v
     });
   };
 
-  function addCard(kind: Card['kind'], markdown: string, options: { source?: Source; imageAsset?: string; point?: Point } = {}) {
+  function addCard(kind: Card['kind'], markdown: string, options: { source?: Source; imageAsset?: string; citations?: string[]; point?: Point } = {}) {
     if (!active || busy) throw Error('请先打开当前节的白板。');
     const board = active;
     let point = options.point;
@@ -319,13 +360,18 @@ export function initBoard(api: BoardAPI, follow: (command: Command) => Promise<v
       markdown, createdAt: now, updatedAt: now };
     if (options.source) card.source = options.source;
     if (options.imageAsset) card.imageAsset = options.imageAsset;
-    board.cards.push(card); const body = renderCard(card);
+    if (options.citations) card.citations = options.citations;
+    board.cards.push(card);
+    const body = renderCard(card);
+    reveal(board,card); void save();
+    return body;
+  }
+  function reveal(board:Board, card:Card) {
     // Keep new cards visible even when an excerpt is placed outside the current viewport.
     const v = board.viewport, left = margin() + v.x + card.x * v.scale, top = v.y + card.y * v.scale;
     const fit = (start: number, length: number, limit: number) => Math.max(8, Math.min(start, limit - Math.min(length, limit) - 8)) - start;
     v.x += fit(left, card.w * v.scale, viewport.clientWidth); v.y += fit(top, card.h * v.scale, viewport.clientHeight);
-    layout(); void save();
-    return body;
+    layout();
   }
   function note(point?: Point) {
     if (!active || busy) return;
@@ -348,19 +394,22 @@ export function initBoard(api: BoardAPI, follow: (command: Command) => Promise<v
     pastePoint = { x: point.x + 20, y: point.y + 20 };
     try {
       if (!image) { addCard('note',text,{point}); return; }
-      if (image.size > 16 * 1024 * 1024) throw Error('请选择 16 MiB 以内的图片。');
-      let png: Blob = image;
-      if (image.type !== 'image/png') {
-        const bitmap = await createImageBitmap(image);
-        try {
-          if (bitmap.width * bitmap.height > 24000000) throw Error('图片尺寸过大。');
-          const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-          canvas.getContext('2d')!.drawImage(bitmap, 0, 0); png = await canvas.convertToBlob({ type: 'image/png' });
-        } finally { bitmap.close(); }
-      }
-      const asset = await api.saveBoardImage(board.bookId, new Uint8Array(await png.arrayBuffer()));
-      if (active === board) addCard('image','',{point,imageAsset:asset});
-    } catch (e) { if (active === board) notice('粘贴失败。' + message(e)); }
+      await persistence.pasteImage(board,point,async () => {
+        if (image.size > 16 * 1024 * 1024) throw Error('请选择 16 MiB 以内的图片。');
+        let png: Blob = image;
+        if (image.type !== 'image/png') {
+          const bitmap = await createImageBitmap(image);
+          try {
+            if (bitmap.width * bitmap.height > 24000000) throw Error('图片尺寸过大。');
+            const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+            canvas.getContext('2d')!.drawImage(bitmap, 0, 0); png = await canvas.convertToBlob({ type: 'image/png' });
+          } finally { bitmap.close(); }
+        }
+        return api.saveBoardImage(board.bookId, new Uint8Array(await png.arrayBuffer()));
+      },card=>{
+        if (active === board) { renderCard(card); reveal(board,card); }
+      });
+    } catch (e) { notice('粘贴到 ' + board.unitId + ' 失败。' + message(e)); }
   });
 
   async function backup(importing: boolean) {
@@ -370,9 +419,7 @@ export function initBoard(api: BoardAPI, follow: (command: Command) => Promise<v
     busy = true; availability();
     id<HTMLDetailsElement>('board-backup').open = false;
     try {
-      await writes;
-      for (const draft of [...dirty.values()]) if (draft.board.bookId === selected.bookId) await save(draft.board);
-      if ([...dirty.values()].some(item => item.board.bookId === selected.bookId)) throw Error('仍有未保存的白板，请重试保存后再操作。');
+      await persistence.flush(selected.bookId);
       if (importing) {
         if (await api.importBoards(selected.bookId) && target?.bookId === selected.bookId) await bind(target.bookId,target.unitId,true);
       } else if (await api.exportBoards(selected.bookId)) notice('白板备份已导出。');
@@ -382,13 +429,13 @@ export function initBoard(api: BoardAPI, follow: (command: Command) => Promise<v
   id('board-export').onclick = () => void backup(false);
   id('board-import').onclick = () => void backup(true);
   availability();
-  return { bind, leave, gesture,
+  return { bind, leave, gesture, flush:()=>persistence.flush(),
     async excerpt(source: Source, markdown = source.quote) {
       const selected = target;
       await loading;
       if (target !== selected || source.unitId !== active?.unitId) throw Error('阅读位置已切换，请重新选择原文。');
       addCard('excerpt', markdown, { source });
     },
-    addAI: (markdown: string) => { addCard('ai', markdown); }
+    addAI: (markdown: string, citations: string[]) => { addCard('ai', markdown, {citations}); }
   };
 }
