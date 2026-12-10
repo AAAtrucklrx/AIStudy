@@ -7,6 +7,7 @@ const feedbackFilter = byId('feedback-filter');
 const platforms = Object.fromEntries(Array.from(byId('release-form').elements.platform.options, option => [option.value, option.textContent]));
 let token = sessionStorage.getItem('starry_admin_token') || '';
 let feedbackRequest = 0;
+let booksById = new Map();
 let editingId = '';
 
 function node(tag, text, className) {
@@ -76,7 +77,7 @@ function renderBooks(books) {
     const label = node('div');
     const summary = [book.subject, book.version, book.archive_relpath && '含整书', book.chapters.length + ' 章'].filter(Boolean).join(' · ');
     label.append(node('h3', book.title), node('p', summary, 'meta'));
-    head.append(glyph, label);
+    head.append(glyph, label, badge(book.published ? '已上架' : '已下架', book.published));
     article.append(head);
     if (book.description) article.append(node('p', book.description, 'desc'));
     const actions = node('div', null, 'actions');
@@ -85,8 +86,8 @@ function renderBooks(books) {
       const link = node('a', '打开在线阅读 ↗');
       link.href = '/read/' + encodeURIComponent(book.id);
       actions.append(link);
-    } else {
-      actions.append(badge(book.published ? '无已上架内容' : '已下架', false));
+    } else if (book.published) {
+      actions.append(node('span', '无已上架内容', 'meta'));
     }
     const edit = action('编辑书目', () => {
       const form = byId('edit-form');
@@ -134,9 +135,13 @@ async function refreshFeedback() {
     if (!feedback.length) list.append(node('p', '暂无符合条件的反馈。', 'empty'));
     for (const report of feedback) {
       const article = node('article', null, 'feedback');
-      article.append(node('strong', [report.book_id, report.version, report.entry].filter(Boolean).join(' · ')), node('p', report.note));
+      const book = booksById.get(report.book_id);
+      const chapter = book?.version === report.version ? book.chapters.find(ch => ch.chapter_id === report.entry) : null;
+      const source = [book?.title || report.book_id, chapter?.title || report.entry].filter(Boolean).join(' · ');
+      article.append(node('strong', source), node('p', report.note));
       const details = node('details');
       const context = [
+        '教材 / 版本 / 入口　' + [report.book_id, report.version, report.entry || '—'].join(' / '),
         '单元 / 正文块　' + [report.unit_id, report.block_id].map(s => s || '—').join(' / '),
         '选中原文　' + (report.selected_text || '—'), '客户端　' + (report.client_version || '—'),
         '提交时间　' + report.created_at, report.resolved_at && '处理时间　' + report.resolved_at
@@ -169,6 +174,7 @@ async function refresh() {
   const requestedToken = token;
   const {books, releases} = await api('overview');
   if (requestedToken !== token) return;
+  booksById = new Map(books.map(book => [book.id, book]));
   renderBooks(books);
   renderReleases(releases);
   showWorkspace(true);
@@ -195,6 +201,7 @@ async function connect() {
 login.onsubmit = e => { e.preventDefault(); connect(); };
 byId('clear-btn').onclick = () => {
   ++feedbackRequest;
+  booksById.clear();
   token = tokenInput.value = '';
   sessionStorage.removeItem('starry_admin_token');
   ['books-list', 'releases-tbody', 'feedback-list'].forEach(id => byId(id).replaceChildren());

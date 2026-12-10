@@ -50,7 +50,7 @@ python3 server/scripts/publish.py release desktop/release/AIStudy-Reader-0.1.1-x
 
 ## 上传教材
 
-以下示例会识别 `outputs/` 的章节目录，生成整书和单章 ZIP。每个阅读入口应同时有 `index.html` 和 `data/data.js`。先预览书名、章节和上传项，再上传为草稿：
+以下示例会识别 `outputs/` 的章节目录，生成整书和单章 ZIP。每个阅读入口应同时有 `index.html` 和 `data/data.js`。先预览书名、章节和上传项，再上传为草稿。整书草稿会让同 ID 的现有书目下架；若该书已在线、需保持可读，请在本地服务验收草稿，再把确认可公开的交付推到生产。
 
 ```bash
 book_args=(publish-all outputs --book-id linear-algebra-trial --version v1

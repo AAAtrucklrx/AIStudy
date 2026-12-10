@@ -7,8 +7,8 @@
   <meta name="description" content="在 Starry 在线书库免安装阅读交互教材，或下载 AIStudy 桌面端，用无限白板记录思路，与 AI 一起研读课件。">
   <title>Starry · AIStudy | 交互教材与在线书库</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/portal.css?v=1">
-  <script defer src="/static/portal.js?v=1"></script>
+  <link rel="stylesheet" href="/static/portal.css?v=2">
+  <script defer src="/static/portal.js?v=2"></script>
 </head>
 <body>
   <a class="skip-link" href="#content">跳到正文</a>
@@ -19,7 +19,9 @@
         <span>Starry <small>· AIStudy</small></span>
       </a>
       <nav aria-label="主导航">
-        <a href="#features">产品亮点</a><a href="#library">在线书库</a><a href="#downloads">客户端下载</a>
+        <a href="#features" aria-label="产品亮点"><span class="nav-long">产品</span>亮点</a>
+        <a href="#library" aria-label="在线书库"><span class="nav-long">在线</span>书库</a>
+        <a href="#downloads" aria-label="客户端下载"><span class="nav-long">客户端</span>下载</a>
       </nav>
     </div>
   </header>
@@ -28,7 +30,7 @@
       <div class="wrap hero-inner">
         <div class="hero-copy">
           <h1>让教材成为<br>一本活讲义<span class="full-stop">。</span></h1>
-          <p>在无限白板上展开书页，边读边记，与 AI 对照课件提问。公式、图解与交互动画，都在讲义里。</p>
+          <p>在无限白板上铺开讲义，写下推导。<br>对照课件向 AI 提问，动手探索公式与动画。</p>
           <div class="hero-actions">
             <a href="#downloads" class="button primary" id="download-cta"><span class="download-icon" aria-hidden="true">↓</span><span>下载桌面端</span></a>
             <a href="#library" class="button outline">直接在线看书 <span aria-hidden="true">→</span></a>
@@ -83,7 +85,7 @@
       <div class="wrap split-section">
         <div class="section-intro">
           <h2 id="library-heading">在线书库</h2>
-          <p>翻开一本教材，直接在浏览器里开始阅读。</p>
+          <p>选一本教材，直接在浏览器里阅读。</p>
         </div>
         <div id="book-list" class="book-list" aria-live="polite"><p class="state">正在载入书目…</p></div>
       </div>
