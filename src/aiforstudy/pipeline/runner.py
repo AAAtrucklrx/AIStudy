@@ -319,9 +319,9 @@ class Runner:
             "capabilities": (config("capabilities.json")
                              if node.stage in ("media", "interaction", "build") else {}),
             "repair_policy": (config("execution.json")
-                              if node.stage in ("prepare", "lesson", "media", "interaction", "build") else {})}
+                              if node.stage != "parse" else {})}
         snapshot["runtime"] = self._stage_runtime_identity(node.stage)
-        if node.stage in ('lesson', 'media', 'interaction', 'build'):
+        if node.stage in ('lesson', 'media', 'interaction', 'chapter_summary', 'build'):
             snapshot['configuration']['review_enabled'] = self._review_enabled
         from .runtime_dependencies import INTERACTION_CAPABILITY_CONSUMERS
         if node.stage in INTERACTION_CAPABILITY_CONSUMERS:
@@ -330,8 +330,8 @@ class Runner:
                 workspace=self.services.workspace, context=self.services.context, services=self.services)
             snapshot["interaction_runtime"] = interaction_runtime_inputs(capability_ctx)
         if node.stage in ("lesson", "media", "interaction"):
-            from ..blocks.content.content_policy import PROFILE_PATH
-            snapshot["learner_profile_resource"] = self._tree_digest(PROFILE_PATH)
+            from ..blocks.content.content_policy import teaching_profiles_path
+            snapshot["learner_profile_resource"] = self._tree_digest(teaching_profiles_path(self.services.workspace.root))
         if node.stage in ('lesson', 'build'):
             units = []
             for author in self.graph.nodes:
@@ -525,6 +525,9 @@ class Runner:
                 if dep not in nodes:
                     continue
                 state = self._states.get(dep)
+                if (node.stage == 'chapter_summary' and self._review_enabled and state
+                        and state.finished_ok() and state.quality_state is not QualityState.ACCEPTED):
+                    return f"上游 {dep} 尚未通过正文审核"
                 if not _satisfies(nodes[dep], state, consumer=node):
                     why = (state.error or {}).get("reason") if state and state.error else "未完成"
                     return f"上游 {dep} 不满足（{why}）"
@@ -562,7 +565,8 @@ class Runner:
                     why = dependency_unsatisfied(node)
                     if why:
                         # 依赖没满足 → **不拿旧输出接着跑**（§9）
-                        self._mark(nid, node, ExecutionState.BLOCKED, error={"reason": why})
+                        self._mark(nid, node, ExecutionState.BLOCKED, error={"reason": why},
+                                   quality_state=QualityState.NOT_CHECKED)
                         self._blocked_reason[nid] = why
                         self.store.emit(KIND_STAGE_BLOCKED, stage=node.stage, node_id=nid,
                                         scope_key=node.scope_key, message=why)
@@ -579,7 +583,9 @@ class Runner:
                     # 用户 2026-10-20 定：上次审核因传输失败没做完（REVIEW_INCOMPLETE）→ 续跑时补审，不复用。
                     review_incomplete = previous is not None and any(
                         isinstance(f, dict) and f.get('code') == 'REVIEW_INCOMPLETE' for f in (previous.findings or []))
-                    if (self.resume and previous is not None and not upstream_reran
+                    retry_summary = (node.stage == 'chapter_summary' and previous is not None
+                                     and previous.quality_state is QualityState.REJECTED)
+                    if (self.resume and previous is not None and not upstream_reran and not retry_summary
                             and declared_ok and not review_incomplete
                             and self.store.reusable(previous, inputs_digest=digest)):
                         if node.stage == 'lesson':
@@ -604,7 +610,7 @@ class Runner:
                         break
                     policy = self.services.control.policy
                     parallelism = policy.parallelism
-                    text_stages = {'lesson'}
+                    text_stages = {'lesson', 'chapter_summary'}
                     if (node.stage in text_stages and policy.content_parallelism
                             and sum(n.stage in text_stages for _, n in running.values())
                                     >= policy.content_parallelism):
@@ -879,7 +885,7 @@ class Runner:
             # Frozen generation/receipt checks do not decide substantive quality.
             # Missing actual text, media or page review remains unresolved.
             not_accepted = [nid for nid in not_accepted
-                if nodes[nid].stage in ('lesson', 'media', 'build')
+                if nodes[nid].stage in ('lesson', 'media', 'chapter_summary', 'build')
                 or self._states[nid].quality_state in (QualityState.NEEDS_REVIEW, QualityState.REJECTED)]
 
         delivery = self._build_summary()
@@ -887,7 +893,10 @@ class Runner:
             state.finished_ok() and any(o.get('kind') == 'render.html' for o in state.outputs)
             for state in self._states.values() if state.stage == 'build')
         partial = preview_available and bool(delivery.get('partial') or failed or blocked or incomplete)
-        body_ok = (review and not cancelled and not self._budget_stop_reason
+        summaries_ok = all(nid in self._states and self._states[nid].finished_ok()
+                           and self._states[nid].quality_state is QualityState.ACCEPTED
+                           for nid, node in nodes.items() if node.stage == 'chapter_summary')
+        body_ok = (review and not cancelled and not self._budget_stop_reason and summaries_ok
                    and self._body_acceptance(delivery))
         if self._budget_stop_reason:
             status, exit_code = "budget_stopped", EXIT_BUDGET
@@ -953,7 +962,7 @@ class Runner:
             failure_stage=failure_stage, recovery_hint=hint,
             review_enabled=self._review_enabled,
             review_status=(('needs_review' if not_accepted or failed or blocked or incomplete else
-                            'passed' if any(n.stage in ('lesson', 'media', 'build')
+                            'passed' if any(n.stage in ('lesson', 'media', 'chapter_summary', 'build')
                                 and nid in self._states for nid,n in nodes.items()) else 'not_run')
                            if review else 'not_run'),
             elapsed_seconds=self.services.wall_clock() - started,

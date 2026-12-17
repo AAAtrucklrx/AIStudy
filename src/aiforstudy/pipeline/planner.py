@@ -217,6 +217,9 @@ def plan(request: RunRequest, registry: BookRegistry, *, context: BookContext | 
          preparation_completed: bool = False) -> ScopePlan:
     """**只读**计划。不建目录、不写文件、不调用模型。"""
     request.validate()
+    if request.teaching_profile:
+        from ..blocks.content.content_policy import load_learner_profile, teaching_profiles_path
+        load_learner_profile(request.teaching_profile, path=teaching_profiles_path(registry.workspace))
     if request.selectors.kind is SelectorKind.CHAPTERS:
         for token in request.selectors.values:
             _chapter_token(token)
@@ -273,6 +276,14 @@ def plan(request: RunRequest, registry: BookRegistry, *, context: BookContext | 
     notes.append('写入目标中的 {new_run} 是执行时分配的运行标识模板，计划不创建目录：'
                  + '、'.join(map(str, targets)))
 
+    complete_chapters = []
+    if resolved and not (request.selectors.kind is SelectorKind.UNITS and len(resolved) == 1):
+        selected = set(resolved)
+        for chapter in catalog.chapter_order:
+            members = tuple(unit.key for unit in catalog.units_of_chapter(chapter))
+            if members and selected.issuperset(members):
+                complete_chapters.append((chapter, members))
+
     return ScopePlan(
         request_digest=request.digest(),
         book_id=ctx.book_id,
@@ -282,6 +293,7 @@ def plan(request: RunRequest, registry: BookRegistry, *, context: BookContext | 
         resolved_scope=resolved,
         requires_preparation=bool(preparation),
         chapter_order=(catalog.chapter_order if catalog else ()),
+        chapter_units=tuple(complete_chapters),
         preparation=preparation,
         read_dependencies=(str(ctx.parse), str(ctx.lessons)),
         write_targets=tuple(map(str, targets)),

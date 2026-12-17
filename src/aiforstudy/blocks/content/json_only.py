@@ -1,5 +1,6 @@
 """Normalize the JSON exchanged by authors, stages and the reader."""
 from copy import deepcopy
+import re
 
 from .content_contracts import LessonContentV4
 from ...errors import ContractError
@@ -7,6 +8,60 @@ from ...errors import ContractError
 _TEACHING_GROUPS = ('prerequisite_recaps', 'annotations', 'explainables', 'examples', 'concepts',
                     'teaching_evidence', 'math_models', 'learning_checks', 'exercise_regions',
                     'notation', 'corrections')
+_EXAMPLE_LABEL_RE = re.compile(r'^\s*例\s*(\d+(?:[.．\-－—]\d+)*)(?!\d)')
+
+
+def _norm_example_label(label):
+    if not isinstance(label, str):
+        return ''
+    match = _EXAMPLE_LABEL_RE.match(label)
+    if not match:
+        return ''
+    number = match.group(1).replace('．', '.').replace('－', '-').replace('—', '-')
+    return '例' + number
+
+
+def _backfill_source_examples(examples, source_examples):
+    if not isinstance(examples, list) or not isinstance(source_examples, list) or not source_examples:
+        return
+    valid_sources = [row for row in source_examples if isinstance(row, dict) and row.get('id')]
+    if not valid_sources:
+        return
+    by_id = {row['id']: row for row in valid_sources}
+    label_buckets = {}
+    for row in valid_sources:
+        key = _norm_example_label(row.get('label'))
+        if key:
+            label_buckets.setdefault(key, []).append(row)
+    by_label = {key: rows[0] for key, rows in label_buckets.items() if len(rows) == 1}
+    claimed = set()
+    matched = []
+    for row in examples:
+        if not isinstance(row, dict):
+            continue
+        ident = row.get('id')
+        if isinstance(ident, str) and ident in by_id and ident not in claimed:
+            claimed.add(ident)
+            matched.append((row, by_id[ident]))
+    matched_ids = {id(row) for row, _ in matched}
+    for row in examples:
+        if not isinstance(row, dict) or id(row) in matched_ids:
+            continue
+        key = _norm_example_label(row.get('label'))
+        src = by_label.get(key) if key else None
+        if src is not None and src['id'] not in claimed:
+            claimed.add(src['id'])
+            matched.append((row, src))
+    for row, src in matched:
+        row['kind'] = 'source'
+        if src.get('statement'):
+            row['statement'] = src['statement']
+        if src.get('book_solution'):
+            row['book_solution'] = src['book_solution']
+        if 'source_line' in src and src['source_line'] is not None:
+            row['source_line'] = src['source_line']
+        if not row.get('label') and src.get('label'):
+            row['label'] = src['label']
 
 
 def _mapping(value):
@@ -88,6 +143,8 @@ def normalize_content(value, source=None):
                         step.setdefault('markdown', '')
                         step.setdefault('basis', '')
                         step.setdefault('basis_refs', [])
+    if source is not None:
+        _backfill_source_examples(data.get('examples'), context.get('source_examples'))
     return data
 
 

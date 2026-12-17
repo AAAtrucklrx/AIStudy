@@ -196,6 +196,7 @@ def cmd_plan(args) -> int:
         selectors=selectors,
         goal=Goal(args.goal),
         profile=Profile(args.profile),
+        teaching_profile=args.teaching_profile,
         prepare_policy=PreparePolicy(args.prepare),
         parallelism=_resolve_parallel(args, workspace),
         delivery_formats=tuple(DeliveryFormat(f) for f in args.delivery),
@@ -334,6 +335,7 @@ def cmd_run(args) -> int:
         selectors=_selectors_from_args(args),
         goal=Goal(args.goal),
         profile=Profile(args.profile),
+        teaching_profile=args.teaching_profile,
         prepare_policy=PreparePolicy(args.prepare),
         parallelism=_resolve_parallel(args, workspace),
         delivery_formats=tuple(DeliveryFormat(f) for f in (args.delivery
@@ -610,6 +612,7 @@ def build_parser() -> argparse.ArgumentParser:
     group.add_argument("--all", action="store_true", help="整本")
     p.add_argument("--goal", choices=[g.value for g in Goal], default=Goal.DELIVER.value)
     p.add_argument("--profile", choices=[pr.value for pr in Profile], default=Profile.RELEASE.value)
+    p.add_argument("--teaching-profile", help="学科教学档案 ID，省略时使用配置默认值")
     p.add_argument("--prepare", choices=[pp.value for pp in PreparePolicy],
                    default=PreparePolicy.ENSURE.value)
     p.add_argument("--parallel", type=int, default=None, help="并行度（1–32）；不写则按 profile 配置")
@@ -641,6 +644,7 @@ def build_parser() -> argparse.ArgumentParser:
     group.add_argument("--all", action="store_true", help="整本")
     p.add_argument("--goal", choices=[g.value for g in Goal], default=Goal.DELIVER.value)
     p.add_argument("--profile", choices=[pr.value for pr in Profile], default=Profile.RELEASE.value)
+    p.add_argument("--teaching-profile", help="学科教学档案 ID，省略时使用配置默认值")
     p.add_argument("--prepare", choices=[pp.value for pp in PreparePolicy],
                    default=PreparePolicy.ENSURE.value)
     p.add_argument("--parallel", type=int, default=None, help="并行度；不写则按 profile 配置")

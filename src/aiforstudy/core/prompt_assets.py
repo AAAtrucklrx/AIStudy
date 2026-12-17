@@ -14,7 +14,7 @@ class PromptAsset:
 
 
 PROMPT_ASSET_NAMES = (
-    'content/common.md', 'content/author.md', 'content/repair.md',
+    'content/common.md', 'content/author.md', 'content/repair.md', 'content/chapter_summary.md',
     'media/code-common.md', 'media/code-static.md', 'media/code-animation.md',
     'media/review-common.md', 'media/review-static.md', 'media/review-animation.md',
     'media/review-balanced.md',

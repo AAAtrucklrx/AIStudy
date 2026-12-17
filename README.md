@@ -5,10 +5,10 @@
 ## 工作流
 
 ```text
-PDF → parse → prepare → lesson → media / interaction → build
+PDF → parse → prepare → lesson → media / interaction / chapter_summary → build
 ```
 
-先解析教材，再确定目录、分节原文和习题区。正文按目录顺序写审，已通过的概念供后续章节引用。每节正文完成后，媒体制作和交互验证可并行进行，最后拼装并验收离线阅读器。图版本 10.0 的运行支持续跑，旧版本需新建运行。
+先解析教材，再确定目录、分节原文和习题区。正文按目录顺序写审，已通过的概念供后续章节引用。每节正文完成后，媒体制作和交互验证可并行进行，完整章节的正文通过后，汇总四栏实战小结与符号表，最后拼装并验收离线阅读器。单节调试不生成章小结。小结被拒时仍可预览各节，`resume` 会在剩余预算内定点返修一稿并重新核对。图版本 11.0 的运行支持续跑，旧版本需新建运行。
 
 如需整理未纳入正文的独立资料，可在 `config/execution.json` 中启用 `format_source_materials`。
 
@@ -41,6 +41,8 @@ python3.12 -m venv .venv-linux
 ./aifs preview --run RUN_ID --units UNIT_ID --json
 ```
 
+> `plan` 和 `run` 可用 `--teaching-profile continuous-math` 选择教学档案。省略时沿用工作区默认值 `unspecified`。
+>
 > 运行模式：`release` 走真实模型；`replay` 只复用本地有效缓存；`smoke` 仅用本地替身跑流程。  
 > `config/review_mode.json` 默认启用正文和成品审核。将 `review` 设为 `false` 可关闭实质审核，阶段仍会校验 JSON 通信格式。执行与预算策略见 `config/execution.json`。
 

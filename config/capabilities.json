@@ -239,6 +239,12 @@
     }
   },
   "sandboxes": {
+    "chromium": {
+      "required_for": [
+        "browser-acceptance"
+      ],
+      "note": "使用媒体取证与渲染验收的 Playwright 和 Chromium，在 chromiumSandbox: true 下实际启动并关闭浏览器。"
+    },
     "worker": {
       "required_for": [
         "render"
@@ -266,7 +272,8 @@
   "browser_acceptance": {
     "requires": [
       "bin:node",
-      "bin:npm"
+      "bin:npm",
+      "sandbox:chromium"
     ],
     "jsdom_home": ".devtools/",
     "note": "方案 §12/§15 A24：单 HTML 复制到空目录、断网打开、外部资源请求=0；缺浏览器/Node 属 blocked，不算通过",

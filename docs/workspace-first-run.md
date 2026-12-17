@@ -14,7 +14,9 @@
 | **配音（可选）** | 默认在 `config/narration.json` 中已关闭；需要时见 [配音配置](narration-providers.md) | `AIFORSTUDY_TTS_*`、`AIFORSTUDY_TTS_LOCK_FILE` |
 | **视频解析（可选）** | 参考 `config/video-analysis.example.json` | `AIFORSTUDY_VIDEO_ASR_PYTHON`、`AIFORSTUDY_VIDEO_ASR_MODEL`、`AIFORSTUDY_VIDEO_OCR_PYTHON`、`AIFORSTUDY_VIDEO_SAMPLE` |
 
-> 环境配好后跑 `./aifs capabilities --json` 可一次核验所有依赖状态。
+运行 `./aifs capabilities --json` 检查依赖。其中 `sandbox:chromium` 会用当前工作区选定的 Playwright 实际启动并关闭 Chromium。需要媒体取证或浏览器验收的 `release` 运行要求该项为 `available: true`。
+
+**Ubuntu 下出现 `No usable sandbox` 时**，先用 `journalctl -k` 查看是否有 AppArmor 拒绝创建用户命名空间的记录。Ubuntu 23.10 引入了这项限制，24.04 默认启用。若日志确认拒绝，可将 `AIFS_BROWSER_EXECUTABLE` 指向已有适用 AppArmor 配置的系统浏览器。对于自定义安装，请管理员在 `/etc/apparmor.d/` 为其管理的 Chromium 可执行文件按确切路径授予 `userns,` 权限并加载配置。用运行 AIStudy 的同一用户重跑探针确认结果。[Ubuntu 官方配置示例](https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions)
 
 ## 2. 入口与路径规则
 

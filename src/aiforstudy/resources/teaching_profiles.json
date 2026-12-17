@@ -10,6 +10,27 @@
       "discipline": "",
       "level": "",
       "language": "zh-CN"
+    },
+    {
+      "profile_id": "continuous-math",
+      "discipline": "连续数学",
+      "example_patterns": ["从分段函数的接点比较左右极限与函数值", "用 2×2 矩阵的两列向量 (1,2) 和 (2,4)，比较右端向量 (3,6) 与 (3,5) 时方程组是否有解"],
+      "visual_triggers": ["局部放大、逼近或累积量变化"],
+      "media_redlines": ["不跨间断点连线，区分空心与实心端点", "不把三维投影重合当数学相等"]
+    },
+    {
+      "profile_id": "discrete-graph",
+      "discipline": "离散数学与图论",
+      "example_patterns": ["用三顶点小图增删一条边，比较可达性", "用四边形和三角形做反例对照，说明含奇圈的图不能二染色"],
+      "visual_triggers": ["遍历顺序、队列与访问状态同步变化"],
+      "media_redlines": ["固定顶点编号，区分有向边、无向边和辅助标记", "禁添多余误导边"]
+    },
+    {
+      "profile_id": "physics-em-circuits",
+      "discipline": "电磁学与电路",
+      "example_patterns": ["反转电流，判断直导线周围磁场方向"],
+      "visual_triggers": ["场随时间演变或开关切换引起回路变化"],
+      "media_redlines": ["按右手定则核对磁场方向，区分导线交叉与接点"]
     }
   ]
 }

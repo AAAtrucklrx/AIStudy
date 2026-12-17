@@ -7,7 +7,7 @@ from ...core.prompt_assets import PromptAsset, compose_prompt_assets
 from ...errors import ContractError
 from ..render.display_policy import reader_display_policy
 
-REVIEW_POLICY_VERSION = 'media-review-v7-desktop-comparison'
+REVIEW_POLICY_VERSION = 'media-review-v8-visual-alignment'
 DEFAULT_DISPLAY_PROFILES = tuple(reader_display_policy()['profiles'])
 
 def code_review_criteria(*, animation=False):
@@ -17,7 +17,7 @@ def code_review_criteria(*, animation=False):
            'evidence_required':['rendered_frame','approved_dependencies','object_bindings','mathematical_report']}]
     if animation:
         rows.append({'criterion_id':'host.code.author-step-coverage','version':'1','kind':'pedagogical',
-                     'statement':'作者必要讲解状态按顺序完成并停留，保留关键中间式、条件和最终结论；审核仅核对已提供完成状态的公式、关系和标签，不能由少数画面认证全程运动或字幕同步。',
+                     'statement':'依作者顺序呈现并停留关键状态，保留中间式、条件和结论。抽象定理或算法优先“极小具体实例→一般符号”，节奏仅作建议。',
                      'evidence_required':['request','rendered_frame','steps','captions']})
     return rows
 
@@ -36,14 +36,14 @@ def _host_criteria():
          'statement':'关键标签和图示可访问，没有使对象或数学关系无法辨认的遮挡裁切；字号、留白、配色与轻微占宽差异仅作外观提醒，不判内容失败。',
          'evidence_required':['rendered_frame']},
         {'criterion_id':'host.media.alignment','version':'1','kind':'pedagogical',
-         'statement':'实际图片与冻结请求、数学对象、图题alt和正文教学观察一致。',
+         'statement':'对照正文、请求与图注/alt，硬核对方向（箭头、顺逆时针、右手定则）、编号（顶点、区域、步号与正文一一对应）、连接关系（不漏边、不添误导边）、变化过程（所示步前→步后）。任一维实质错误判 fail。',
          'evidence_required':['rendered_frame']},
     ]
 
 
 def animation_step_caption_criterion():
     return {'criterion_id':'host.animation.step-caption','version':'1','kind':'pedagogical',
-            'statement':'所给步骤完成画面、相邻步骤含义说明及实际字幕文本不矛盾；未拍到连续变化不等于缺步骤，几张状态图不证明全程同步。',
+            'statement':'对照实际抽取的关键帧，可见的步前→步后变化与字幕、expected_change 一致。未见不推断缺步，不宣称核实未抽帧的连续运动或全程同步。',
             'evidence_required':['rendered_frame','captions','steps']}
 
 
@@ -55,6 +55,11 @@ def build_media_quality_contract(kind: str) -> dict:
         criteria.append(animation_step_caption_criterion())
     return {'schema_version':'MediaQualityContractV1', 'kind':_media_kind(kind),
             'display_profiles':deepcopy(list(DEFAULT_DISPLAY_PROFILES)), 'criteria':criteria}
+
+
+def substantive_review_prompt(kind: str) -> PromptAsset:
+    """The live issue-list protocol and the checks for this medium only."""
+    return compose_prompt_assets('media/review-balanced.md', f'media/review-{_media_kind(kind)}.md')
 
 
 def build_media_review_prompt(kind: str) -> PromptAsset:

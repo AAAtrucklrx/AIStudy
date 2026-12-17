@@ -255,7 +255,7 @@ function renderFailureCards(cards) {
 function renderMediaTimeline(rows) {
   const host = $('media-timeline');
   host.replaceChildren();
-  const interesting = rows.filter(row => row.media_phase || ['lesson','media','interaction','build'].includes(row.stage));
+  const interesting = rows.filter(row => row.media_phase || ['lesson','media','interaction','chapter_summary','build'].includes(row.stage));
   if (!interesting.length) {
     host.textContent = '还没有内容审核或媒体阶段的事件（尚未运行到这些阶段）。';
     return;

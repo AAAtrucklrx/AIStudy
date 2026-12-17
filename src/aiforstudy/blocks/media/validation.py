@@ -21,7 +21,7 @@ from .svg_safety import safe_svg as _safe_svg
 from ...core.resource_files import relocated_source_dir, verified_resource_file as _safe_file
 from .evidence_digest import manifest_digest
 from .media_requirements import validate_criteria
-from .review_policy import (DEFAULT_DISPLAY_PROFILES, code_review_criteria,
+from .review_policy import (DEFAULT_DISPLAY_PROFILES, code_review_criteria, substantive_review_prompt,
                             media_review_policy, animation_step_caption_criterion)
 
 
@@ -103,7 +103,6 @@ def _code_math_report(result,*,accepted,input_ok,verdicts):
 
 def media_review_identity(request, result):
     """Bind every receipt and correction journal to the current host authority."""
-    from ...core.prompt_assets import compose_prompt_assets
     from ...core.review_mode import review_enabled
     return digest_of({'schema_version': 'MediaReviewIdentityV3',
         'request_hash': digest_of(request), 'math_context_digest': result.get('math_context_digest'),
@@ -113,7 +112,7 @@ def media_review_identity(request, result):
         'review_enabled': review_enabled(), 'resources': result.get('resources') or [],
         'render_profile': result.get('render_profile'), 'spec_hash': result.get('spec_hash'),
         'policy': media_review_policy(request['kind']),
-        'review_prompt': digest_text(compose_prompt_assets('media/review-balanced.md').text),
+        'review_prompt': substantive_review_prompt(request['kind']).sha256,
         'display_profiles': list(DEFAULT_DISPLAY_PROFILES)},check=False)
 
 
@@ -225,8 +224,12 @@ def display_runtime(workspace_root=None):
     node=_browser_node(workspace.root)
     config=(workspace.config_json('capabilities.json') if (workspace.config/'capabilities.json').is_file() else {}).get('browser_acceptance',{})
     playwright=workspace.path(Path(os.environ.get('AIFS_PLAYWRIGHT_MODULE') or config.get('playwright_module','node_modules/playwright')).expanduser())
-    if browser is None or node is None or not playwright.exists():
-        raise CapabilityError('target-size media evidence requires Chromium, Node and workspace Playwright (npm ci); use explicit AIFS_BROWSER_NODE/AIFS_PLAYWRIGHT_MODULE overrides if needed')
+    if browser is None:
+        raise CapabilityError('找不到可执行的 Chromium，请检查 AIFS_BROWSER_EXECUTABLE 或工作区浏览器安装')
+    if node is None:
+        raise CapabilityError('找不到可执行的 Node，请检查 AIFS_BROWSER_NODE 或 PATH')
+    if not playwright.exists():
+        raise CapabilityError(f'找不到 Playwright 模块 {playwright}，请在工作区运行 npm ci 或检查 AIFS_PLAYWRIGHT_MODULE')
     return browser,node,playwright
 
 
@@ -348,7 +351,6 @@ def _substantive_image_label(request, resource, frame_id):
 
 def _validate_substantive_media(request, result, *, content, client, workspace_root):
     from ..content.generation_corrections import run_local_generation, _accepts_protocol_errors
-    from ...core.prompt_assets import compose_prompt_assets
     from ...pipeline.services import reraise_control_error
     from ...core.jsonio import write_json_atomic
     base = Path(result.get('source_dir') or '').resolve()
@@ -401,7 +403,7 @@ def _validate_substantive_media(request, result, *, content, client, workspace_r
             steps = (result.get('animation') or {}).get('steps', result.get('steps'))
             if steps is not None:
                 payload['animation'] = {'steps': deepcopy(steps)}
-        messages = [{'role': 'system', 'content': compose_prompt_assets('media/review-balanced.md').text},
+        messages = [{'role': 'system', 'content': substantive_review_prompt(request['kind']).text},
                     {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False),
                      'image_labels': image_labels}]
         journal = base / '.validation' / ('review-corrections-' + digest_of(messages)[7:23] + '.json')

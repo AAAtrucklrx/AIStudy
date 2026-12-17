@@ -68,6 +68,23 @@ def _reader_structure_tree(tree: list[dict], structure: dict) -> list[dict]:
     return roots
 
 
+def _append_chapter_summary(data, chapter, members, summary):
+    """Append after all teaching and source entries, without changing lesson coverage."""
+    tree = data['tree']
+    parent = next((row for row in tree if row['id'] == chapter), None)
+    # A flat catalog (e.g. smoke) can lack a chapter introduction or parent links.
+    leaves = [row for row in tree if row['id'] in members and row is not parent]
+    if parent is None:
+        parent = {'id': chapter, 'title': summary['title'], 'unit': False, 'children': []}
+        tree.insert(tree.index(leaves[0]) if leaves else len(tree), parent)
+    for row in leaves:
+        tree.remove(row)
+        parent['children'].append(row)
+    parent['children'].append({'id': chapter + '-summary', 'title': '本章实战小结',
+        'kind': 'chapter_summary', 'chapter_id': chapter, 'unit': False, 'children': []})
+    data.setdefault('chapter_summaries', {})[chapter] = summary
+
+
 def _resource(run: Path, row: dict, resource: dict, sources: dict) -> Path:
     from ...core.resource_files import relocated_source_dir
     root = relocated_source_dir(row.get('source_dir'), row.get('resources') or [], run_root=run)  # 修改计划 F1
@@ -252,7 +269,8 @@ def _attach_production_animation(output: Path, *, unit: str, book_id: str,
 
 
 def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, parse_root: Path | None = None,
-                          require_complete_units: bool = False) -> dict:
+                          require_complete_units: bool = False,
+                          chapter_summaries: dict[str, tuple[list[str], dict | None]] | None = None) -> dict:
     """The single production/preview projection, preserving verification uncertainty."""
     review=review_enabled()
     run = Path(run_dir).resolve(); destination = Path(out_dir).resolve()
@@ -546,6 +564,20 @@ def build_reader_snapshot(run_dir: Path, *, unit_ids: list[str], out_dir: Path, 
         row['theorem_refs']=deepcopy(data['theorem_index']['refs_by_unit'].get(unit,{}))
     source_paths = project_source_materials(data, source_root,
         formatted_payload={'materials': prepared.get('formatted_materials') or {}})
+    for chapter, (members, summary) in (chapter_summaries or {}).items():
+        if summary is None or not set(members).issubset(rendered_units):
+            reason = f'{chapter} 未生成可用的本章实战小结或缺少正文'
+            problem = {'kind': 'chapter_summary', 'chapter_id': chapter, 'reason': reason}
+            missing.append(problem)
+            problems.append(problem)
+            outcomes.append(outcome('skipped', [reason]))
+            continue
+        product = current_product(f'chapter_summary:{chapter}',
+                                  f'work/products/chapter_summary/{chapter}.json')['payload']
+        if product.get('summary') != summary or summary.get('chapter_id') != chapter:
+            raise ContractError('章小结与本次登记产物不一致：' + chapter)
+        outcomes.append(product.get('review_outcome') or unreviewed())
+        _append_chapter_summary(data, chapter, members, summary)
     material_inputs = [source_root/name for name in (*INPUTS,'source_materials.json','body.json')]
     from ...core.course_library import library_input_files
     material_inputs.extend(library_input_files(source_root/'course-library'))

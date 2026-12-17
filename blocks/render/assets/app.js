@@ -26,6 +26,8 @@
   var bookName = bookNames.find(function (name) { return /\p{Script=Han}/u.test(name); }) ||
     bookNames.find(function (name) { return name !== D.book || !/^[a-z\d._-]+$/.test(name); });
   D.scope = (D.scope && D.scope.length) ? D.scope : Object.keys(D.units);
+  // Chapter summaries participate in navigation, never in lesson counts or coverage.
+  var readerPages = Object.assign({}, D.units), pageOrder = D.scope;
   // A teaching snapshot can intentionally contain only its ungenerated-unit list.
   // Missing data.js must still fail visibly, so require that explicit report.
   var incompleteChapter = D.preview_only === false && Array.isArray(D.unavailable_units) &&
@@ -109,7 +111,7 @@
     var destination = readerReturns[index];
     while (readerReturns.length > index) readerReturns.pop();
     updateReaderReturn();
-    if (restorePosition && destination.unitId && destination.unitId !== renderedUnitId && D.units[destination.unitId]) {
+    if (restorePosition && destination.unitId && destination.unitId !== renderedUnitId && readerPages[destination.unitId]) {
       readerPositions.set(destination.unitId, destination.y);
       history.replaceState(null, "", "#/" + destination.unitId);
       route();
@@ -721,6 +723,11 @@
       return {id:id, title:D.units[id].title, unit:true};
     });
     var nodes = source.map(function copy(node) {
+      if (node.kind === 'chapter_summary') {
+        var summary = D.chapter_summaries[node.chapter_id];
+        readerPages[node.id] = {title:node.title, chapter_summary:summary};
+        return Object.assign({}, node, {unit:true, children:[]});
+      }
       return Object.assign({}, node, {children:(node.children || []).map(copy)});
     });
     // Partial production snapshots may contain a flat list. Their canonical
@@ -769,7 +776,7 @@
     function list(nodes) {
       return '<ul>' + nodes.map(function (node) {
         var target = node.material_id ? '#/materials/' + encodeURIComponent(node.material_id)
-          : node.unit && D.units[node.id] ? '#/' + node.id : null;
+          : node.unit && readerPages[node.id] ? '#/' + node.id : null;
         var label = readerTocLabel(node);
         return '<li>' + (target ? '<a href="' + esc(target) + '">' + label + '</a>'
           : '<span class="reader-overview-group">' + label + '</span>') +
@@ -782,6 +789,7 @@
   }
   function renderSidebar() {
     readerNavigationTree = readerTocTree();
+    if (D.chapter_summaries) pageOrder = readerNavigationTree.flatMap(unitIds);
     var chapters = readerNavigationTree.filter(function (node) { return /^CH\d+$/.test(node.id) && node.children.length; });
     var singleChapter = chapters.length === 1 && readerNavigationTree.every(function (node) { return node === chapters[0] || !!node.material_id; });
     var html = ["<nav class='toc reader-toc-tree" + (singleChapter ? ' reader-toc-single-chapter' : '') + "' aria-label='章节目录'>"];
@@ -1030,7 +1038,7 @@
       if (action.matches('#sidebar a, .pager a')) closeReaderToc();
       else if (action.tagName === "A" && action.closest("#content, #drawer-body, .reader-popup")) {
         var unitLink = (action.getAttribute("href") || "").match(/^#\/([A-Za-z0-9_-]+)$/);
-        if (unitLink && D.units[unitLink[1]] && unitLink[1] !== currentUnitId()) {
+        if (unitLink && readerPages[unitLink[1]] && unitLink[1] !== currentUnitId()) {
           event.preventDefault(); jumpReaderUnit(unitLink[1], action); return;
         }
       }
@@ -1124,9 +1132,48 @@
   function railHtml(noteOrder, explainOrder, noteMap, explainMap) {
     return "";
   }
+  function chapterSummaryHtml(summary) {
+    function table(label, columns, rows) {
+      var keys = Object.keys(columns);
+      var headers = keys.map(function (key) { return '<th scope="col">' + columns[key] + '</th>'; });
+      var body = rows.map(function (row) {
+        return '<tr>' + keys.map(function (key) {
+          return '<td>' + R.renderInline(row[key]) + '</td>';
+        }).join('') + '</tr>';
+      });
+      return '<div class="chapter-summary-table"><table aria-label="' + label + '"><thead><tr>' +
+        headers.join('') + '</tr></thead><tbody>' + body.join('') + '</tbody></table></div>';
+    }
+    function cards(items) {
+      var fields = [
+        ['when_to_use', '何时使用'],
+        ['core_intuition', '核心直觉'],
+        ['first_step', '解题第一步'],
+        ['pitfalls', '易错点'],
+      ];
+      return '<div class="chapter-summary-cards" role="list" aria-label="解题方法对照">' +
+        (items || []).map(function (item, idx) {
+          var topic = item && item.topic ? R.renderInline(item.topic) : ('方法 ' + (idx + 1));
+          var rows = fields.map(function (pair) {
+            return '<div class="chapter-summary-card-row">' +
+              '<dt>' + pair[1] + '</dt>' +
+              '<dd>' + R.renderInline(item && item[pair[0]]) + '</dd>' +
+              '</div>';
+          }).join('');
+          return '<article class="chapter-summary-card" role="listitem">' +
+            '<h3 class="chapter-summary-card-title">' + topic + '</h3>' +
+            '<dl class="chapter-summary-card-list">' + rows + '</dl></article>';
+        }).join('') + '</div>';
+    }
+    return '<section class="markdown chapter-summary">' +
+      (summary.cross_section_map ? '<p class="chapter-summary-lead">' + R.renderInline(summary.cross_section_map) + '</p>' : '') +
+      cards(summary.items) +
+      '<h2>本章符号总表</h2>' + table('本章符号总表', {symbol:'符号', meaning:'含义', scope:'适用范围'}, summary.symbol_table) +
+      '</section>';
+  }
   function renderUnit(unitId) {
     clearReaderPopups(); clearReaderReturns(); closeReaderToc();
-    var unit = D.units[unitId];
+    var unit = readerPages[unitId];
     if (!unit) {
       el.main.innerHTML = incompleteChapter
         ? "<section class='unit'><h1>本章未完成</h1><p>正文尚未生成，请查看页面顶部的未生成单元清单。</p></section>"
@@ -1138,6 +1185,9 @@
     parts.push("<header class='unit-head'>");
     if (unit.reader_document) {
       parts.push(R.readerDocumentHtml(unit.reader_document, "header", unit.reader_media, unit.reader_layout, unit.teaching_presentation));
+    } else if (unit.chapter_summary) {
+      parts.push('<h1>' + esc(unit.title) + '</h1>');
+      if (unit.chapter_summary.title !== unit.title) parts.push('<p class="one-line">' + R.renderInline(unit.chapter_summary.title) + '</p>');
     } else {
       parts.push("<div class='crumb'>" + esc(unit.crumb || "") + "</div>");
       parts.push("<h1><span class='anchor'>" + esc(unit.anchor || "") + "</span> " +
@@ -1163,6 +1213,8 @@
 
     if (unit.reader_document) {
       parts.push(R.readerDocumentHtml(unit.reader_document, "body", unit.reader_media, unit.reader_layout, unit.teaching_presentation));
+    } else if (unit.chapter_summary) {
+      parts.push(chapterSummaryHtml(unit.chapter_summary));
     } else {
     var main = [];
     main.push("<h2>" + (isV2 ? "教案" : "讲解") + "</h2>");
@@ -1267,15 +1319,15 @@
       });
       parts.push("</tbody></table></details>");
     }
-    var index = D.scope.indexOf(unitId);
-    var prev = index > 0 ? D.scope[index - 1] : null;
-    var next = index >= 0 && index < D.scope.length - 1 ? D.scope[index + 1] : null;
+    var index = pageOrder.indexOf(unitId);
+    var prev = index > 0 ? pageOrder[index - 1] : null;
+    var next = index >= 0 && index < pageOrder.length - 1 ? pageOrder[index + 1] : null;
     parts.push("<nav class='pager'>");
     parts.push(prev
-      ? "<a class='prev' href='#/" + esc(prev) + "'>← " + R.renderInline(D.units[prev].title || '') + "</a>"
+      ? "<a class='prev' href='#/" + esc(prev) + "'>← " + R.renderInline(readerPages[prev].title || '') + "</a>"
       : "<span class='disabled'>← 已是第一节</span>");
     parts.push(next
-      ? "<a class='next' href='#/" + esc(next) + "'>" + R.renderInline(D.units[next].title || '') + " →</a>"
+      ? "<a class='next' href='#/" + esc(next) + "'>" + R.renderInline(readerPages[next].title || '') + " →</a>"
       : "<span class='disabled'>已是最后一节 →</span>");
     parts.push("</nav>");
     parts.push("</article>");
@@ -1601,7 +1653,7 @@
     else closeDrawer();
 
     var unitId = currentUnitId();
-    if (!unitId || !D.units[unitId]) unitId = D.scope[0];
+    if (!unitId || !readerPages[unitId]) unitId = D.scope[0];
     lastUnitId = unitId;
     if (unitId !== renderedUnitId) {          // ← 只有真换了节才重画（点概念不再重置这一节）
       if (renderedUnitId) readerPositions.set(renderedUnitId, window.scrollY);

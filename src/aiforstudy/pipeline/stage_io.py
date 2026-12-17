@@ -7,7 +7,8 @@ from ..core.digest import digest_of
 from ..core.jsonio import read_json_soft,write_json_atomic
 from ..errors import ContractError
 from .services import StageContext
-SHELL_VERSION = "10.0"
+from .graph import GRAPH_VERSION
+SHELL_VERSION = GRAPH_VERSION
 PRODUCTS_DIR = "products"
 
 def _store_root(ctx: StageContext) -> Path:

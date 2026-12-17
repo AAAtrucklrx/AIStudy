@@ -10,12 +10,13 @@ from dataclasses import dataclass, field
 from ..contracts.scope import ScopePlan
 from ..errors import ContractError
 
-GRAPH_VERSION = "10.0"
+GRAPH_VERSION = "11.0"
 
 GRAIN_BOOK = "book"
 GRAIN_UNIT = "unit"
+GRAIN_CHAPTER = "chapter"
 GRAIN_SCOPE = "scope"
-GRAINS = (GRAIN_BOOK, GRAIN_UNIT, GRAIN_SCOPE)
+GRAINS = (GRAIN_BOOK, GRAIN_UNIT, GRAIN_CHAPTER, GRAIN_SCOPE)
 
 
 @dataclass(frozen=True)
@@ -49,7 +50,9 @@ CANONICAL_STAGES: tuple[StageSpec, ...] = (
               description="编译需求，生成并审核成图与动画"),
     StageSpec("interaction", GRAIN_UNIT, ("lesson",), ("interaction.unit",),
               allow_not_applicable=True, description="按需生成并校验交互规格"),
-    StageSpec("build", GRAIN_SCOPE, ("lesson", "media", "interaction"), ("delivery.scope",),
+    StageSpec("chapter_summary", GRAIN_CHAPTER, ("lesson",), ("chapter.summary",),
+              description="整合本章全部正文，生成并核对实战小结和符号表"),
+    StageSpec("build", GRAIN_SCOPE, ("lesson", "media", "interaction", "chapter_summary"), ("delivery.scope",),
               description="拼装离线阅读器并验收交付范围"),
 )
 
@@ -160,15 +163,18 @@ def build_graph(plan: ScopePlan, *, until: str | None = None) -> ExecutionGraph:
     active = {s.name for s in stages}
 
     units = list(plan.resolved_scope)
+    chapters = dict(plan.chapter_units)
     previous_unit = dict(zip(units[1:], units))
     nodes: list[Node] = []
     notes: list[str] = []
 
     def scope_for(spec: StageSpec) -> list[str]:
+        if spec.grain == GRAIN_CHAPTER:
+            return list(chapters)
         return units if spec.grain == GRAIN_UNIT else [spec.grain]
 
     def node_id(spec: StageSpec, scope: str) -> str:
-        return f"{spec.name}:{scope}" if spec.grain == GRAIN_UNIT else spec.name
+        return f"{spec.name}:{scope}" if spec.grain in (GRAIN_UNIT, GRAIN_CHAPTER) else spec.name
 
     def resolve_requires(spec: StageSpec, scope: str) -> tuple[str, ...]:
         dependencies = []
@@ -176,7 +182,12 @@ def build_graph(plan: ScopePlan, *, until: str | None = None) -> ExecutionGraph:
             if name not in active:
                 continue
             upstream = STAGE_BY_NAME[name]
-            scopes = [scope] if upstream.grain == spec.grain == GRAIN_UNIT else scope_for(upstream)
+            if spec.grain == GRAIN_CHAPTER and upstream.grain == GRAIN_UNIT:
+                scopes = chapters[scope]
+            elif upstream.grain == spec.grain:
+                scopes = [scope]
+            else:
+                scopes = scope_for(upstream)
             dependencies.extend(node_id(upstream, key) for key in scopes)
         return tuple(dependencies)
 
@@ -272,7 +283,7 @@ def stage_relative_order(graph: ExecutionGraph) -> tuple[tuple[str, str, bool], 
     return tuple(out)
 
 
-__all__ = ["GRAIN_BOOK", "GRAIN_UNIT", "GRAIN_SCOPE", "GRAINS",
+__all__ = ["GRAIN_BOOK", "GRAIN_UNIT", "GRAIN_CHAPTER", "GRAIN_SCOPE", "GRAINS",
            "StageSpec", "CANONICAL_STAGES", "STAGE_BY_NAME", "stage", "Node",
            "PREPARATION_STAGES",
            "ExecutionGraph", "build_graph", "graphs_equivalent_for_scope",

@@ -20,7 +20,8 @@ import importlib.util
 import os
 import shutil
 import subprocess
-from dataclasses import dataclass, field
+import tempfile
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ..core.workspace import Workspace
@@ -362,6 +363,50 @@ def _probe_font(name: str, spec: dict, workspace: Workspace | None = None) -> Ca
                       detail=f"字体文件不存在：{paths}（家族 {family}）", probe=(family,))
 
 
+CHROMIUM_SANDBOX_NAME = "sandbox:chromium"
+_BROWSER_GUIDE = "详见 docs/workspace-first-run.md 的浏览器配置。"
+
+
+def probe_chromium_sandbox(workspace: Workspace, *,
+                           required_for: tuple[str, ...] = ("browser-acceptance",)) -> Capability:
+    """用取证和验收共用的运行时启动并关闭沙箱浏览器。"""
+    from ..blocks.media.validation import display_runtime
+
+    cap = Capability(name=CHROMIUM_SANDBOX_NAME, kind="sandbox", available=False,
+                     required_for=required_for)
+    try:
+        browser, node, playwright = display_runtime(workspace.root)
+        command = (str(node), str(Path(__file__).with_name("chromium_sandbox.cjs")),
+                   str(playwright), str(browser))
+        cap = replace(cap, probe=command)
+        # Match capture_display's short profile/socket paths even with a long host TMPDIR.
+        with tempfile.TemporaryDirectory(prefix="aifs-", dir="/tmp" if Path("/tmp").is_dir() else None) as scratch:
+            result = subprocess.run(command, cwd=workspace.root, env={**os.environ, "TMPDIR": scratch},
+                                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                    timeout=20)
+    except subprocess.TimeoutExpired:
+        return replace(cap, detail=f"Chromium 沙箱启动或关闭超时（20 秒）。{_BROWSER_GUIDE}")
+    except (CapabilityError, OSError) as exc:
+        return replace(cap, detail=f"{exc}。{_BROWSER_GUIDE}")
+
+    if result.returncode == 0:
+        if result.stdout == "closed":
+            return replace(cap, available=True, detail=f"Chromium 沙箱启动并关闭成功（{browser}）")
+        return replace(cap, detail=f"Node 未返回 Chromium 已关闭的探针回执，请检查 AIFS_BROWSER_NODE。{_BROWSER_GUIDE}")
+
+    # Playwright can rewrite Chromium's stderr and append advice to disable its sandbox.
+    stderr = result.stderr.strip()
+    if "No usable sandbox" in stderr or "Chromium sandboxing failed" in stderr:
+        reason = "No usable sandbox" if "No usable sandbox" in stderr else "Chromium sandboxing failed"
+        detail = (f"{reason}。在 Ubuntu 23.10+/24.04 上，请检查该 Chromium 可执行文件的 "
+                  "AppArmor 配置是否允许 userns。")
+    else:
+        lines = stderr.splitlines()
+        reason = next((line for line in lines if "[err]" in line), lines[0] if lines else "没有错误输出")
+        detail = f"Chromium 沙箱探针未完成（退出码 {result.returncode}）：{reason[:400]}。"
+    return replace(cap, detail=detail + _BROWSER_GUIDE, identity_detail="沙箱启动或关闭失败")
+
+
 def _probe_sandbox(name: str, spec: dict, workspace: Workspace) -> Capability:
     """隔离能力：**真跑一次** worker 的隔离自检，而不是"看 bwrap 在不在"。
 
@@ -441,7 +486,7 @@ def resolve_worker_dir(spec: dict, workspace: Workspace) -> Path | None:
         return None
 
 
-def probe(workspace: Workspace) -> Capabilities:
+def probe(workspace: Workspace, *, include_browser: bool = True) -> Capabilities:
     """按 `config/capabilities.json` 探测。配置驱动，代码里不写死依赖清单。"""
     cfg = workspace.config_json("capabilities.json")
     items: list[Capability] = []
@@ -484,13 +529,20 @@ def probe(workspace: Workspace) -> Capabilities:
             name=cap.name, kind=cap.kind, available=cap.available, detail=cap.detail,
             probe=cap.probe, required_for=tuple(spec.get("required_for") or ())))
 
-    for name, spec in (cfg.get("sandboxes") or {}).items():
+    sandboxes = dict(cfg.get("sandboxes") or {})
+    browser_spec = sandboxes.pop("chromium", None)
+    for name, spec in sandboxes.items():
         merged = {**render_env, **spec}
         cap = _probe_sandbox(name, merged, workspace)
         items.append(Capability(
             name=cap.name, kind=cap.kind, available=cap.available, detail=cap.detail,
             probe=cap.probe, required_for=tuple(spec.get("required_for") or ()),
             identity_detail=cap.identity_detail))
+
+    if include_browser and (browser_spec is not None or "browser_acceptance" in cfg):
+        # Older workspaces declare browser acceptance without a separate Chromium entry.
+        required_for = tuple((browser_spec or {}).get("required_for", ("browser-acceptance",)))
+        items.append(probe_chromium_sandbox(workspace, required_for=required_for))
 
     # 动画后端同样是**组合**能力；缺任何一项 → 该后端 blocked（**收费前**）
     for backend, spec in (cfg.get("render_backends") or {}).items():
@@ -506,5 +558,6 @@ def probe(workspace: Workspace) -> Capabilities:
 
 
 __all__ = ["Capability", "Capabilities", "probe", "binary_fallback_paths", "env_override_name",
+           "CHROMIUM_SANDBOX_NAME", "probe_chromium_sandbox",
            "IMAGE_INPUT_NAME", "IMAGE_INPUT_KIND", "probe_image_input",
            "with_image_input", "require_image_input"]

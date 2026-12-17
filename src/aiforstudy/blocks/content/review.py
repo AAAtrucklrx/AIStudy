@@ -382,9 +382,9 @@ def external_review_items(content, policy, tickets=()):
 
 
 BALANCED_CRITERIA = (
-    ('CONTENT-KNOWLEDGE', '核对数学正确性、定义/定理/公式/必要条件及全部原书例题是否完整保留，核心概念直觉是否讲透，术语、链接与前文 reference_catalog、本节 concepts.summary 是否一致；允许正确纠正原文 OCR/排版错误。author_media 中的 requests 将在后续 media 阶段渲染并自动挂载到 placement 位置，正文出现“如图/见下图/对照示意图”且有对应请求时完全合法，不要报错或发警告。'),
-    ('CONTENT-STEPS', '核对定理、性质、推论及例题实际给出的证明与演算步骤是否严谨完整、每步有依据、无跳步或循环论证，主线是否保留可迁移方法与直觉。例题与正式证明默认折叠、主线随知识量自然伸缩并保持凝练是正确阅读组织，审稿时完整阅读折叠内容，不要因折叠、主线精炼或未提供可选正式证明而退回。'),
-    ('CONTENT-SELF-CHECKS', 'learning_checks 为可选（0–2 题即可）；仅核对已提供自测的题意、选项、答案与解释是否准确、不超纲。不因未出 learning_checks、未写复杂 test_cases 或未建 math_models AST 判错。'),
+    ('CONTENT-KNOWLEDGE', '核对事实、公式、符号含义、先修、模型画面、必要条件与全部原书例题。以下实质硬错必须判 fail（禁止降级 warning）：①向量行/列、转置或方向符号写反导致数学前后矛盾；②标题或导语声明的条件/条目数量与实际列出不符（如宣称五条只列四条）；③corrections 编造与原文不符的虚假勘误；④已声明为原书例题但窜改原题干。对照前文目录与本节登记的 summary。author_media 请求在 media 阶段按 placement 挂载，有对应请求的指图语不要报错或发警告。'),
+    ('CONTENT-STEPS', '概念不强求证明。定理、性质、推论、模型和例题逐步核对动机、合法性依据与成立条件，缺依据、隐去条件、跳步或已声明原书例题缺少教学解答步骤必须判 fail（禁止降级 warning）。首次定理完整内嵌且不得在主线重复抄写定理或裸露长证明，所有证明默认折叠。启发、实例衔接及节奏问题仅 warning。'),
+    ('CONTENT-SELF-CHECKS', '按 ASSESSMENT-ALIGNMENT 逐选项独立验算，错题、无解、多解、超纲、判分或解析矛盾判 fail。每节 1–2 道辨误微检，缺题、题量偏差或繁琐手算仅 warning。'),
 )
 
 BALANCED_REVIEW_ID = 'CONTENT-SUBSTANTIVE'
@@ -396,7 +396,7 @@ def review_content(content, reader_document, source_context, items, math_report,
     """Review the complete candidate once, with bounded JSON format corrections."""
     from ...contracts.review import parse_review_result, review_result
     from ...core.review_mode import review_enabled, unreviewed
-    from .content_policy import load_content_policy
+    from .content_policy import beat_length_warnings, load_content_policy
     from ...pipeline.services import reraise_control_error
     from .generation_corrections import run_local_generation
     from .prompt import build_content_messages
@@ -422,4 +422,9 @@ def review_content(content, reader_document, source_context, items, math_report,
         if not retained.get('blocking_issues'):
             raise
         result = review_result('fail', retained['blocking_issues'], warnings=retained.get('warnings', []))
+    warnings = beat_length_warnings(request['candidate_content'])
+    if warnings:
+        result['warnings'].extend(warnings)
+        if result['status'] == 'pass':
+            result['status'] = 'warn'
     return ReviewReport(result)

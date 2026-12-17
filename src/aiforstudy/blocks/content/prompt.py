@@ -2,6 +2,7 @@
 from __future__ import annotations
 import json
 from .content_contracts import LessonContentV4, ContentAuthoringV1, LearningCheckV1, as_dict
+from .source_context import PROFILE_GUIDANCE_FIELDS
 from .content_policy import (READER_SUPPORT_RULES,
     THEOREM_INDEX_RULES, CONVENTION_RULES, REVIEW_STABILITY_RULES)
 from ...errors import ContractError
@@ -31,10 +32,10 @@ def content_schema_example():
 def reader_presentation_example():
     """Contract-valid, self-contained convention; no invented frozen source IDs."""
     content = content_schema_example()
-    main = '本节用 n 表示非负整数，即大于或等于零的整数。判断时先与零比较；零符合约定，负整数不符合。'
-    proof = '### 证明：零符合约定\n\n零是整数，且 0≥0，因此零满足非负整数的定义。证毕。'
-    worked = '### 例题：判断取值\n\n判断 n=2 和 n=-1 是否符合约定。先检查整数条件，再与零比较：2 和 -1 都是整数；2>0，所以 2 符合；-1<0，所以 -1 不符合。'
-    takeaway = '### 例题的方法回顾\n\n可迁移的方法是先检查对象是否为整数，再检查它是否大于或等于零；不要把非负误解为严格为正。'
+    main = '### 约定与边界\n\n零也算吗？本节约定 $n$ 表示非负整数，也就是不小于零的整数，所以边界 $n=0$ 允许取到。'
+    proof = '### 证明：零符合约定\n\n零是整数且 $0\\ge 0$，满足非负整数定义。证毕。'
+    worked = '### 例题：判断取值\n\n$n=2$ 与 $n=-1$ 都是整数；$2>0$ 符合，$-1<0$ 不符合。'
+    takeaway = '### 方法回顾\n\n先查是否整数，再查是否 $\\ge 0$，别把非负当成严格为正。'
     content['body_markdown'] = '\n\n'.join((main, proof, worked, takeaway))
     content['teaching_plan']['claims'][0]['source_refs'] = []
     content['teaching_evidence'] = [
@@ -69,128 +70,136 @@ def learning_check_examples():
 
 
 def balanced_authoring_example():
-    """Small, executable writing example; not an admission schema or quota."""
+    """Concise positive exemplar: ### short beats + concrete example -> general promotion."""
     return {'content': {
-        'title':'非负整数约定（仅演示输出组织，勿照抄到教材）',
-        'body_markdown':('> **概念·非负整数**\n> 非负整数是大于或等于零的整数，包括零和正整数。'
-            '\n\n本节用 n 表示非负整数。区分非负与正，可看[[EXPLAIN:DEMO-ZERO|零这一边界]]；'
-            '判断 n=0 时注意[[NOTE:DEMO-ZERO-PITFALL|非负不是正数]]。'
-            '\n\n数轴上，零和右侧的整数点符合约定，负整数不符合。'),
-        'explainables':[{'id':'DEMO-ZERO', 'name':'非负与正的区别',
-            'what':'非负指大于或等于零；正指严格大于零。',
-            'why':'检查边界零，可避免把这两个条件混淆。'}],
-        'annotations':[{'id':'DEMO-ZERO-PITFALL', 'kind':'pitfall', 'title':'非负不是正数',
-            'markdown':'把非负误读成正数会排除 n=0。代入边界可区分：0≥0 成立，但 0>0 不成立。'}],
-        'examples':[{'id':'DEMO-EXAMPLE', 'label':'判断约定的使用范围',
-            'statement':'n=0 与 n=-1 哪个符合非负整数约定？',
-            'approach':'分别检查它们与零的大小关系。',
-            'steps':[{'id':'DEMO-STEP', 'markdown':'0等于零，满足非负；-1小于零，不满足非负。',
-                'basis':'非负指大于或等于零。'}],
-            'conclusion':'n=0符合，n=-1不符合。'}],
-        'learning_checks':[{'id':'DEMO-ZERO-CHECK', 'kind':'boolean', 'source_kind':'derived',
-            'statement':'本节允许 n=0。', 'input_spec':{'options':[]},
-            'scoring':{'accepted_inputs':[True]}, 'answer':'允许：非负整数包含零，正整数才排除零。'}],
+        'title':'乘积转置反序律（仅演示写法与组织，勿照抄）',
+        'body_markdown':(
+            '### 为什么要反转顺序？\n\n'
+            r'先拿具体小矩阵试：取 $A=(1\ 2)$、$B=(3\ 4)^T$，乘积 $AB=(11)$ 转置仍是 $(11)$；'
+            r'不反序写 $A^TB^T$ 连维数都不匹配，反序写 $B^TA^T=(3\ 4)(1\ 2)^T=(11)$ 才行得通。'
+            '\n\n### 原位推广到一般矩阵\n\n'
+            r'把上面的 $(1,2)$ 换成一般 $(i,j)$ 元即得 $(AB)^T=B^TA^T$（详解见[[EXPLAIN:DEMO-TRANSPOSE|乘积转置反序律]]，'
+            '避坑见[[NOTE:DEMO-ORDER-PITFALL|别漏掉反序]]）。'
+            '\n\n观察下图行列配对的对调，再看[[EXAMPLE:DEMO-EXAMPLE|小矩阵验算]]。'),
+        'explainables':[{'id':'DEMO-TRANSPOSE', 'name':'乘积转置反序律',
+            'what':r'$A$ 为 $m\times k$、$B$ 为 $k\times n$ 矩阵时，$(AB)^T=B^TA^T$。',
+            'why':'转置交换行号与列号，把“行×列”的配对顺序整体反转。'}],
+        'annotations':[{'id':'DEMO-ORDER-PITFALL', 'kind':'pitfall', 'title':'别漏掉反序',
+            'markdown':r'一般 $(AB)^T\ne A^TB^T$，即便都是方阵也须先换序再各自转置。'}],
+        'examples':[{'id':'DEMO-EXAMPLE', 'label':'小矩阵验算',
+            'statement':r'设 $A=(1\ 2)$、$B=(3\ 4)^T$，核对 $(AB)^T$ 与 $B^TA^T$。',
+            'approach':'分别按先乘后转置与反序转置相乘计算。',
+            'steps':[{'id':'DEMO-STEP', 'markdown':r'$AB=(11)\Rightarrow(AB)^T=(11)$，$B^TA^T=(3\ 4)(1\ 2)^T=(11)$。',
+                'basis':'矩阵乘法与转置定义。'}],
+            'conclusion':'两路结果相同，验证反序律。'}],
+        'learning_checks':[{'id':'DEMO-CHECK', 'kind':'boolean', 'source_kind':'derived',
+            'statement':r'若 $A$ 为 $2\times 3$、$B$ 为 $3\times 4$，则 $A^TB^T$ 无定义，须反序写成 $B^TA^T$。',
+            'input_spec':{'options':[]}, 'scoring':{'accepted_inputs':[True]},
+            'answer':r'对，$A^T$ 是 $3\times 2$、$B^T$ 是 $4\times 3$，内维不等。',
+            'goal_refs':[], 'source_refs':[], 'hints':['比较 $A^T$ 与 $B^T$ 的维数。'],
+            'misconception_feedback':[], 'test_cases':[]}],
     }, 'media_requirements':{'requests':[{
-        'request_key':'DEMO-NUMBER-LINE', 'kind':'image',
-        'learning_goal':'区分包含零与排除零的边界条件。',
-        'mathematical_objects':'数轴上的整数点 -2,-1,0,1,2。',
-        'observe':'把零和右侧整数点同色标出，负整数用另一颜色；突出零归入非负一侧。',
-        'caption':'非负整数包括零。', 'alt_text':'数轴上零和正整数被标为非负，负整数在另一侧。',
+        'request_key':'DEMO-TRANSPOSE-PAIR', 'kind':'image',
+        'learning_goal':'直观看到转置把行列配对方向反转。',
+        'mathematical_objects':r'$A=(1\ 2)$、$B=(3\ 4)^T$ 与 $B^T,A^T$。',
+        'observe':'对比左侧 $AB$ 与右侧 $B^TA^T$ 的行列配对，确认乘积项相同。',
+        'caption':'转置同步翻转行列与乘法顺序。', 'alt_text':'对比 AB 与 B^T A^T 配对示意。',
         'placement':{'target_pointer':'/body_markdown',
-            'anchor_text':'数轴上，零和右侧的整数点符合约定，负整数不符合。', 'position':'after'},
-    }], 'decisions':[{'target_id':'DEMO-ZERO', 'requirement':'recommended',
-        'reason':'用边界点和两侧对比帮助区分非负与正，无须连续变化。',
-        'request_ids':['DEMO-NUMBER-LINE']}]}}
+            'anchor_text':'观察下图行列配对的对调，再看[[EXAMPLE:DEMO-EXAMPLE|小矩阵验算]]。', 'position':'after'},
+    }], 'decisions':[{'target_id':'DEMO-TRANSPOSE', 'requirement':'recommended',
+        'reason':'用左右静态对比展示同一具体算例的行列配对反转。',
+        'request_ids':['DEMO-TRANSPOSE-PAIR']}]}}
 
 
 def balanced_animation_example():
     """A teaching example, not an animation quota or a new output contract."""
     return {
-        'purpose':'演示完整教学讲解如何与动画对应；只参考写法，不构成返修指令或媒体配额，不照搬示例ID、题目或无关媒体。',
-        'content':{'title':'复数和的模平方（教学写法示例）',
-            'reader_intro':'理解交叉项为何相加为两倍实部，并能避免把共轭项当成相同项。',
-            'body_markdown':('> **概念·共轭复数**\n'
-                r'> 若 $z=x+iy$，其中 $x,y$ 为实数，则 $\bar z=x-iy$ 称为 $z$ 的共轭复数。'
-                '\n\n计算复数和的模平方时，直接套实数平方公式容易混淆交叉项。'
-                '先把模平方转成与共轭相乘，才能看清每一项的来源。'
-                r'对任意 $v=a+ib$（$a,b$ 为实数），$v\bar v=(a+ib)(a-ib)=a^2-(ib)^2=a^2+b^2=|v|^2$，其中用到 $i^2=-1$。'
-                '可对照[[EXPLAIN:DEMO-MOD-SQUARE|乘积形式的用途]]，再看[[EXAMPLE:DEMO-CROSS-TERMS|一般推导]]。'
-                '\n\n两个交叉项为什么相加为两倍实部？可看[[NOTE:DEMO-CONJ-INTUITION|平面上的共轭对称]]。'
-                '推导仍在例题中完整展开，示意帮助理解对应关系。'),
+        'purpose':'仅演示动画与讲解对应，勿照搬。',
+        'content':{'title':'复数和的模平方（示例）',
+            'reader_intro':'理解交叉项为何合成两倍实部。',
+            'body_markdown':('### 把模平方写成与共轭相乘\n\n'
+                '> **概念·共轭复数**\n'
+                r'> 虚数单位 $i^2=-1$；对 $z=x+iy$（$x,y\in\mathbb{R}$），$\bar z=x-iy$ 为共轭复数。'
+                '\n\n把模平方转成自身与共轭相乘，即可用分配律追踪交叉项：'
+                r'对 $v=a+ib$，$v\bar v=(a+ib)(a-ib)=a^2+b^2=|v|^2$。'
+                '见[[EXPLAIN:DEMO-MOD-SQUARE|乘积形式]]与[[EXAMPLE:DEMO-CROSS-TERMS|一般推导]]。'
+                '\n\n### 为何两交叉项合成两倍实部？\n\n'
+                '先看[[NOTE:DEMO-CONJ-INTUITION|共轭对称]]，再看动画跟踪虚部抵消。'),
             'explainables':[{'id':'DEMO-MOD-SQUARE', 'name':'模平方与共轭',
-                'what':'这是表达方式的转换；对象仍是同一个复数的模平方。',
-                'why':'把模平方化为乘积以后，可以用分配律展开，再辨认每个平方项与交叉项。',
-                'markdown':'先写两个因子，再跟踪每个乘积项来自哪一对因子，能避免把两个不同来源的交叉项误当成相同项。正文和例题保留完整等式链，这里只补充选法的观察角度。'}],
+                'what':'把模平方写成自己与共轭的乘积。',
+                'why':'化为乘积后可直接用分配律追踪交叉项。'}],
             'annotations':[{'id':'DEMO-CONJ-INTUITION', 'kind':'intuition', 'title':'共轭对称与虚部抵消',
-                'markdown':r'把 $w=a+ib$ 与 $\bar w=a-ib$ 看成平面中的点 $(a,b)$ 与 $(a,-b)$：实部相同，虚部相反。相加时虚部抵消，留下 $2a=2\operatorname{Re}w$。这是一般共轭关系的直观解释；动画中的数值示意不能替代例题的一般证明。'},
+                'markdown':r'$w=a+ib$ 与 $\bar w=a-ib$ 对应 $(a,b)$ 与 $(a,-b)$，相加时虚部抵消得 $2a=2\operatorname{Re}w$。'},
                 {'id':'DEMO-CONJ-PITFALL', 'kind':'pitfall', 'title':'共轭项通常不是相同项',
-                 'markdown':r'不能把两交叉项直接写成 $2w$。例如 $w=1+i$ 时，$w+\bar w=(1+i)+(1-i)=2$，而 $2w=2+2i$。只有 $w$ 为实数时，$w+\bar w=2w$ 才成立。'}],
+                 'markdown':r'不能写成 $2w$：例如 $w=1+i$ 时 $w+\bar w=2$，而 $2w=2+2i$；仅当 $w$ 为实数时才相等。'}],
             'examples':[{'id':'DEMO-CROSS-TERMS', 'label':'模平方和的交叉项',
-            'statement':r'设 $z_1,z_2$ 为任意复数，说明 $|z_1+z_2|^2=|z_1|^2+|z_2|^2+2\operatorname{Re}(z_1\bar z_2)$。',
-            'approach':'题目含和的模平方，先改写为和与其共轭相乘；展开后识别交叉项的关系，再决定怎样合并。此方法不要求两复数是实数。',
+            'statement':r'设 $z_1,z_2\in\mathbb{C}$，说明 $|z_1+z_2|^2=|z_1|^2+|z_2|^2+2\operatorname{Re}(z_1\bar z_2)$。',
+            'approach':'把模平方转成与共轭相乘再用分配律。',
             'steps':[{'id':'EXPAND', 'markdown':r'$|z_1+z_2|^2=(z_1+z_2)(\bar z_1+\bar z_2)=z_1\bar z_1+z_1\bar z_2+z_2\bar z_1+z_2\bar z_2$。',
-                       'basis':'模平方等于自身与共轭的乘积，共轭保持加法，再用分配律。'},
-                     {'id':'PAIR', 'markdown':r'令 $w=z_1\bar z_2$，则 $\bar w=\bar z_1z_2=z_2\bar z_1$，所以两个交叉项互为共轭。',
-                       'basis':'共轭保持乘法、双重共轭还原及乘法交换律。'},
-                     {'id':'COMBINE', 'markdown':r'由 $w+\bar w=2\operatorname{Re}w$，两交叉项合并为 $2\operatorname{Re}(z_1\bar z_2)$，两平方项分别为 $|z_1|^2$ 与 $|z_2|^2$。这里取的是实部；[[NOTE:DEMO-CONJ-PITFALL|为何不是两倍原项]]。',
-                       'basis':r'写 $w=a+ib$（$a,b$ 为实数），则 $w+\bar w=(a+ib)+(a-ib)=2a=2\operatorname{Re}w$。'}],
-            'conclusion':r'因此对任意复数 $z_1,z_2$，$|z_1+z_2|^2=|z_1|^2+|z_2|^2+2\operatorname{Re}(z_1\bar z_2)$。',
-            'key_points':['遇到复数和的模平方，先转成与共轭相乘，再用分配律追踪项的来源。',
-                '合并交叉项前先确认它们互为共轭；共轭对相加得到两倍实部，而不是默认两项相同。'],
-            'pitfalls':['不要直接套实数的交叉项写法；具体错因和反例见[[NOTE:DEMO-CONJ-PITFALL|为什么不能合成2w]]。']}],
-            'learning_checks':[]},
+                       'basis':'共轭保持加法与分配律。'},
+                     {'id':'PAIR', 'markdown':r'令 $w=z_1\bar z_2$，则 $\bar w=\bar z_1z_2=z_2\bar z_1$，两交叉项互为共轭。',
+                       'basis':'共轭保持乘法、双重共轭还原与交换律。'},
+                     {'id':'COMBINE', 'markdown':r'由 $w+\bar w=2\operatorname{Re}w$，两交叉项合并为 $2\operatorname{Re}(z_1\bar z_2)$；[[NOTE:DEMO-CONJ-PITFALL|为何不是2w]]。',
+                       'basis':r'对 $w=a+ib$，$w+\bar w=2a=2\operatorname{Re}w$。'}],
+            'conclusion':r'故 $|z_1+z_2|^2=|z_1|^2+|z_2|^2+2\operatorname{Re}(z_1\bar z_2)$。',
+            'key_points':['模平方先改写成与共轭相乘再用分配律。', '共轭对相加得两倍实部而非两倍原项。'],
+            'pitfalls':['勿套实数完全平方公式；反例见[[NOTE:DEMO-CONJ-PITFALL|为何不是2w]]。']}],
+            'learning_checks':[{'id':'DEMO-CONJ-CHECK', 'kind':'boolean', 'source_kind':'derived',
+                'statement':r'若 $w$ 的虚部非零，$w+\bar w$ 就不等于 $2w$。',
+                'input_spec':{'options':[]}, 'scoring':{'accepted_inputs':[True]},
+                'answer':r'对，左边为实数，右边虚部非零。', 'goal_refs':[], 'source_refs':[],
+                'hints':[], 'misconception_feedback':[], 'test_cases':[]}]},
         'media_requirements':{'requests':[{
             'request_key':'DEMO-CROSS-TERMS-MOTION', 'kind':'animation',
-            'learning_goal':'跟随交叉项从哪里来、为什么互为共轭以及怎样合并成两倍实部。',
-            'mathematical_objects':r'$z_1,z_2,z_1\bar z_2,z_2\bar z_1$ 与完整模平方恒等式。',
-            'observe':'同色项从两个因子对应到四项；交叉项配成共轭；虚部抵消后回到一般恒等式。',
+            'learning_goal':'观察共轭对相加时虚部如何抵消。',
+            'mathematical_objects':r'复平面上的 $w=z_1\bar z_2$ 与 $\bar w$。',
+            'observe':'固定坐标轴，跟踪两项纵向分量与和的落点。',
             'animation':{
-                'initial_state':'显示待说明的模平方式与两个因子，固定公式区和观察区。',
-                'steps':['依次对应分配律得到的四项，保留来源，突出两个交叉项。',
-                         '令 w 为第一交叉项，把另一项对应到共轭 w；用标为示意的 a+bi 与 a-bi 显示虚部抵消，参照轴保持固定。',
-                         '回到一般公式，交叉项合并为两倍实部，保留两模平方项与完整结论。'],
-                'key_pauses':['停在四项与来源对应处。','停在共轭配对和虚部抵消处。','停留最终一般恒等式。'],
-                'final_state':'完整恒等式保持可见，读者能对应每一项的来源；数值示意不冒充一般证明。'},
+                'initial_state':'在复平面标出示例点 (1,1)。',
+                'steps':['将 (1,1) 关于实轴反射到 (1,-1)。',
+                         '首尾相接相加，标出虚部抵消、和落在 (2,0)。',
+                         '原位换成 (a,b)、(a,-b)，改变 b，和始终留在 (2a,0)。'],
+                'key_pauses':['反射后','相加后','一般式出现后'],
+                'final_state':'两交叉项之和落在实轴 (2a,0)。'},
             'placement':{'target_pointer':'/examples/0/steps/1/markdown',
-                'anchor_text':r'令 $w=z_1\bar z_2$，则 $\bar w=\bar z_1z_2=z_2\bar z_1$，所以两个交叉项互为共轭。', 'position':'after'},
-            'caption':'从交叉项的来源到共轭配对，再到两倍实部。',
-            'alt_text':'逐步对应两个交叉项，展示它们互为共轭，虚部抵消后相加为两倍实部。'}],
+                'anchor_text':r'令 $w=z_1\bar z_2$，则 $\bar w=\bar z_1z_2=z_2\bar z_1$，两交叉项互为共轭。', 'position':'after'},
+            'caption':'共轭对相加，虚部抵消。',
+            'alt_text':'关于实轴对称的两点相加落在实轴上。'}],
             'decisions':[{'target_id':'DEMO-CROSS-TERMS', 'requirement':'recommended',
-                'reason':'读者需连续追踪项的来源、共轭对应与抵消；依次变换比把全部公式并排放在一张图里更容易跟随。',
+                'reason':'动态改变虚部，观察和始终留在实轴。',
                 'request_ids':['DEMO-CROSS-TERMS-MOTION']}]}}
 
 
 def theorem_index_example():
     """A local first explanation and the marker a later unit may use."""
     return {
-        'purpose': '示例说明首次讲解和后文复用，后文只在目录已有准确条目时使用真实 ID。',
-        'later_unit_example': r'先检查除数非零，再用[[CONCEPT:C-DEMO-COMPLEX-INVERSE|非零复数的倒数]]。',
+        'purpose': '演示首次定理内嵌与后文复用，后文只用目录真实 ID。',
+        'later_unit_example': r'先确认除数非零，再用[[CONCEPT:C-DEMO-COMPLEX-INVERSE|非零复数的倒数]]。',
         'content': {
-            'body_markdown': '除以一个复数以前，先确认它非零，并说明为什么存在且只有一个倒数。'
-                '\n\n[[EXPLAIN:DEMO-INVERSE-THEOREM|非零复数的倒数]]',
+            'body_markdown': '### 为什么非零复数一定有唯一倒数？\n\n除以复数前须先确认它非零，完整结论与证明见下方定理块。\n\n[[EXPLAIN:DEMO-INVERSE-THEOREM|非零复数的倒数]]',
             'concepts': [{'role': 'introduced', 'name': '非零复数的倒数',
                           'summary': '每个非零复数都有唯一的乘法逆元。'}],
             'explainables': [{'id': 'DEMO-INVERSE-THEOREM', 'kind': 'theorem',
                 'name': '非零复数的倒数',
-                'what': r'若 $z=x+iy$ 是非零复数（$x,y$ 为实数），则它有唯一乘法逆元 $z^{-1}=\frac{x-iy}{x^2+y^2}$。',
-                'why': '非零复数可以作除数；这个结论给出倒数的具体表达式，并保证结果唯一。',
+                'what': r'若 $z=x+iy$ 是非零复数（$x,y\in\mathbb{R}$），则有唯一乘法逆元 $z^{-1}=\frac{x-iy}{x^2+y^2}$。',
+                'why': '乘以共轭消去虚部，再除以正实数模平方。',
                 'markdown': '',
                 'steps': [
                     {'id': 'DEMO-INVERSE-POSITIVE',
-                     'markdown': r'由 $z\ne0$，$x,y$ 不同时为零。实数平方非负，至少一个严格为正，因此 $x^2+y^2>0$。令 $w=\frac{x-iy}{x^2+y^2}$，分母非零，所以 $w$ 有定义。',
-                     'basis': '复数为零当且仅当实部、虚部都为零；非零实数的平方为正。'},
+                     'markdown': r'先试 $1+i$：乘共轭得 $(1+i)(1-i)=2$，除以 $2$ 得 $(1-i)/2$。原位换成 $x+iy$：由 $z\ne0$ 知 $x^2+y^2>0$，故 $w=\frac{x-iy}{x^2+y^2}$ 有定义。',
+                     'basis': '非零复数实虚部不同时为零，实数平方非负。'},
                     {'id': 'DEMO-INVERSE-PRODUCT',
-                     'markdown': r'展开得 $(x+iy)(x-iy)=x^2-ixy+ixy-i^2y^2=x^2+y^2$。于是 $zw=\frac{(x+iy)(x-iy)}{x^2+y^2}=1$；交换因子也有 $wz=1$，故 $w$ 是逆元。',
-                     'basis': r'使用复数乘法分配律、交换律及 $i^2=-1$；分母非零，才能约去 $x^2+y^2$。'},
+                     'markdown': r'展开得 $(x+iy)(x-iy)=x^2+y^2$，故 $zw=wz=1$。',
+                     'basis': r'分配律、交换律与 $i^2=-1$。'},
                     {'id': 'DEMO-INVERSE-UNIQUE',
-                     'markdown': r'若 $u,v$ 都是 $z$ 的逆元，则 $uz=zv=1$。由结合律，$u=u(zv)=(uz)v=v$，所以逆元唯一。结合上面的构造，$z^{-1}=w=\frac{x-iy}{x^2+y^2}$。',
-                     'basis': '单位元与已知的乘法结合律；唯一性由任意两个逆元相等得到，不预先假设唯一。'}]}],
+                     'markdown': r'若 $uz=zv=1$，则 $u=u(zv)=(uz)v=v$，逆元唯一。',
+                     'basis': '乘法结合律。'}]}],
             'examples': [{'id': 'DEMO-INVERSE-USE', 'kind': 'derived_example',
                 'label': '计算一个倒数', 'statement': r'求 $1+i$ 的倒数。',
-                'approach': '先确认非零，再把实部、虚部代入已证明的倒数公式。',
+                'approach': '确认非零后代入倒数公式。',
                 'steps': [{'id': 'DEMO-INVERSE-SUBSTITUTE',
-                    'markdown': r'$1+i\ne0$，代入 $x=y=1$，得 $(1+i)^{-1}=\frac{1-i}{1^2+1^2}=\frac{1-i}{2}$。',
-                    'basis': '[[EXPLAIN:DEMO-INVERSE-THEOREM|非零复数的倒数]]适用于已确认非零的复数。'}],
+                    'markdown': r'$1+i\ne0$，代入 $x=y=1$ 得 $(1+i)^{-1}=\frac{1-i}{2}$。',
+                    'basis': '[[EXPLAIN:DEMO-INVERSE-THEOREM|非零复数的倒数]]。'}],
                 'conclusion': r'倒数是 $\frac{1-i}{2}$。'}]}}
 
 
@@ -304,64 +313,35 @@ def build_content_messages(role, content_context, policy, *, tickets=()):
     from .prompt_context import CONTEXT_NOTES, compact_content_context
     if role not in ('author','reviewer','repair'): raise ContractError('unknown content role '+str(role))
     context, compacted = compact_content_context(as_dict(content_context))
-    presentation_rules, separator, _ = load_prompt_asset('content/common.md').text.partition('\n<!-- mode-specific-content -->\n')
-    if not separator:
-        raise ContractError('content common prompt missing mode-specific boundary')
-    shared_rules = '\n'.join((presentation_rules, READER_SUPPORT_RULES, THEOREM_INDEX_RULES,
-                              CONVENTION_RULES))
-    if role == 'reviewer':
-        shared_rules += '\n' + REVIEW_STABILITY_RULES
-    common = (
-        '面向学习者提供启发式精讲与严谨数学内容：知识、公式、定义域和必要条件必须正确，对照本节原文完整保留全部定义、定理、推论、性质、公式和全部原书例题。'
-        '每个核心概念与定理除严谨表述外，用 1–2 句大白话点破直觉；不为定义强加证明，正式证明可选，但实际提供的证明与例题步骤必须严谨完整、每步有依据、不跳步、不循环论证。'
-        '主线正文（body_markdown）凝练轻快、篇幅随本节知识量自然伸缩（不设固定字数上下限），只提炼直觉、结论与可迁移方法；全部原书例题放 examples（正文用 [[EXAMPLE:...]] 默认折叠），全部正式证明默认折叠。'
-        '正文、解释、批注、例题、自测和图注遵守同一数学标准；原文若有 OCR/LaTeX/错别字错误，依据数学知识修正，涉及数学含义的改动记入 corrections。'
-        '不要求构造 AST math_models 或复杂自测 test_cases；缺内部绑定或内部计划字段不构成内容错误。只输出合法 JSON。'
-    )
+    # Keep a single authoritative profile in the prompt, without altering the snapshot.
+    source = context.get('source_context', context)
+    profile = policy.learner_profile
+    if isinstance(source, dict) and isinstance(source.get('learner_profile'), dict):
+        profile = {**source.pop('learner_profile'), **profile}
+    profile = {key: value for key, value in profile.items() if value or key not in PROFILE_GUIDANCE_FIELDS}
+    rules = [load_prompt_asset('content/common.md').text, READER_SUPPORT_RULES,
+             THEOREM_INDEX_RULES, CONVENTION_RULES]
     if role == 'reviewer':
         task = (
-            '你是正文实质审核者，一次阅读完整 candidate_content、source_context、读者起点和 author_media。'
-            '只输出 JSON 对象，包含 blocking_issues 和 warnings 两个数组（每条含非空 message，可附位置和修改要求；无问题时返回空数组）。'
-            '聚焦真正影响正确性与理解的实质问题：数学对不对、必要条件全不全、原书结论与例题有没有漏、核心概念直觉讲没讲透、已提供的证明或例题推导有没有跳步或硬错。'
-            '硬错放入 blocking_issues（写清位置、原句/公式、原因与修改要求）；表达优化与可选建议放入 warnings。'
-            '必须遵守以下审核口径，避免误判：'
-            '1. author_media 中的 requests 将在后续 media 阶段渲染并自动挂载到 placement 位置；正文出现“如图/见下图/对照示意图”且 author_media.requests 中有对应请求时完全合法，绝不要报错或发警告。'
-            '2. 例题（examples）与正式证明默认折叠、主线随知识量自然伸缩并保持凝练是正确阅读组织，审核时完整阅读折叠内容，不要因折叠或主线精炼而退回。'
-            '3. learning_checks 为可选（0–2 题即可），不因未出题、未写复杂 test_cases 或未建 math_models AST 判错；仅核对已提供自测的题意、选项、答案与解释是否正确。'
-            '4. 核对本节 content.concepts 的 summary 是否与正文和教材一致并含全部必要条件；复审对照 previous_issues，已修复项省略，未修复或新硬错保留。不修改正文。'
+            '你是正文实质审核者。对照 source_context、读者起点和 author_media 通读 candidate_content（含折叠内容），不改稿。'
+            'author_media.requests 在后续 media 阶段按 placement 挂载，正文指图有对应请求就不要报错或发警告。'
+            '只返回含 blocking_issues 和 warnings 两个数组的 JSON 对象，每条含非空 message，无问题填空数组。'
         )
+        rules.append(REVIEW_STABILITY_RULES)
     else:
-        task = (
-            '你是教材内容与媒体需求作者，返回完整 ContentAuthoringV1 JSON（content 为 LessonContentV4，media_requirements 为 AuthorMediaRequirementsV1）。'
-            '写作风格采用 3Blue1Brown 启发式精讲：'
-            '1. 开篇抓人：禁止“上一节……本节……下一节……”套话开头，直接用具体问题、直观矛盾或真实场景引出需求。'
-            '2. 点破灵魂直觉：每个核心概念/定理除准确公式与必要条件外，用 1–2 句大白话点破“为什么要这样定义 / 它直觉上在说什么”。'
-            '3. 主线凝练 + 完整保留：主线篇幅随本节知识量自然伸缩（不设固定字数上下限），全部定义、定理、公式、条件和全部原书例题必须完整保留；原书例题全部写入 examples（正文用 [[EXAMPLE:ID|标题]] 默认折叠），全部正式证明默认折叠（放 theorem 对象的 steps/markdown 或独立“证明：”……“证毕。”段），主线只留直觉、结论与可迁移方法。'
-            '4. 概念与补充：本节首次讲清且后文可复用的定义/定理登记在 content.concepts（{"role":"introduced","name":"...","summary":"..."}）；首次定理用 kind="theorem" 的 explainables 并独立一段 [[EXPLAIN:ID|名称]] 内嵌；前文概念用 reference_catalog 中的真实 ID 写 [[CONCEPT:ID|文字]]；细解释放 explainables，易错/直觉放 annotations（kind=pitfall/intuition），在正文对应词句处短链接，不凑卡数。'
-            '5. 轻量化自测：learning_checks 可选（0–2 道直觉辨析题即可，不强求）；选择题用 kind="choice"（options=[{id,label}]、accepted_inputs 填正确选项 ID），判断题用 kind="boolean"（options=[]、accepted_inputs 填 [true]/[false]），给简明题意、答案和 1 句解释，无需构造复杂 test_cases。'
-            '6. 媒体与交互分工（media_requirements）：Manim 静态图（image）与教学动画（animation）是视觉主力——静态结构/几何构造/并置对比提 image，连续变化/推导追踪/多路线对比提 animation（给 initial_state/steps/key_pauses/final_state；placement 填 target_pointer、owner_id、step_id 和精确 anchor_text）；纯符号约定选 none。'
-            '交互实验室（plane-lab 2D / space-lab 3D）仅作探索增强，严禁替代核心 image 或 animation！当 frozen_context.interaction_capabilities.available 为 true 且维度严格匹配（2D 用 plane-lab，3D 共面/空间用 space-lab，绝不用 2D 凑 3D）时，请为交互单独设一个探索目标 goal_id（decisions 中设 handled_by="interaction"、request_ids=[]，并在 teaching_evidence 中为该 goal_id 绑定对应 reader_pointer 如 /body_markdown），同时照常为本节核心几何构造与推导保留独立的 image/animation 请求。'
-        )
-        if role == 'repair':
-            task += (
-                '返修模式：以 frozen_context.content 为底稿，仅修复 issues 明确指出的硬错及必要关联，'
-                '未涉及的正文、直觉、例题、链接和媒体保持原样；若核心定义或条件有改动，同步修正 content.concepts 中对应的 summary。'
-                '未涉及媒体改动时省略 media_requirements（宿主沿用原需求）；确需调整媒体时同次返回，保留未涉及的原有 request_key 与顺序。'
-            )
+        task = load_prompt_asset(f'content/{role}.md').text
     payload = {'role_task':role, 'reader_presentation_example':reader_presentation_example(), 'frozen_context':context,
-               'learner_profile':policy.learner_profile}
+               'learner_profile':profile}
     if compacted:
         payload['input_context_notes'] = CONTEXT_NOTES
     if role in ('author', 'repair'):
         payload['reader_reference_contract'] = {'rules':
-            '在正文需要处使用 [[EXPLAIN:ID|短文字]]、[[NOTE:ID|短文字]]、[[EXAMPLE:ID|标题]]，对应 content.explainables/annotations/examples 中的已有 id；'
-            '复用前文概念用 [[CONCEPT:真实ID|文字]]（ID 取自 reference_catalog），无合适条目时就地写解释并用 EXPLAIN，不编造目录 ID。'
-            '所有链接放在公式 $…$ / $$…$$ 外部；首次定理用独立 EXPLAIN 段内嵌（核心可见、证明默认折叠）。'
-            '路径相对于 content（如 /body_markdown、/examples/0/steps/0/markdown）。'}
+            '[[EXPLAIN:ID|文字]]、[[NOTE:ID|文字]]、[[EXAMPLE:ID|标题]] 对应 explainables、annotations、examples 的 id。'
+            '[[CONCEPT:真实ID|文字]] 只用前文目录条目，无合适条目就地解释。路径相对 content，如 /body_markdown。'}
     if role == 'author':
         payload['output_schema_example'] = balanced_authoring_example()
     if role in ('author', 'repair'):
         payload['animation_requirement_example'] = balanced_animation_example()
         payload['theorem_index_example'] = theorem_index_example()
-    return [{'role':'system','content':task+'\n'+common+'\n'+shared_rules},
-            {'role':'user','content':json.dumps(_cache_friendly_order(payload),ensure_ascii=False)}]
+    return [{'role':'system','content':'\n'.join([task, *rules])},
+            {'role':'user','content':json.dumps(_cache_friendly_order(payload),ensure_ascii=False,separators=(',', ':'))}]

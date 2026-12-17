@@ -32,6 +32,45 @@ function fixture({data, unitId='CH04-S02-SS01'}={}) {
 }
 function finish(t,f){t.after(()=>{f.dom.window.close();assert.deepEqual(f.errors,[]);});}
 
+test('chapter summary follows the final lesson, with vertical topic cards, legacy fallback, safe math and pager', t=>{
+  const data={book:'线性代数',scope:['CH08','CH08-S01','CH09'],units:{
+    CH08:{title:'第八章',body_markdown:'导读'},'CH08-S01':{title:'第一节',body_markdown:'正文'},
+    CH09:{title:'第九章',body_markdown:'下一章'}},
+    tree:[{id:'CH08',title:'第八章',unit:true,children:[
+      {id:'CH08-S01',title:'第一节',unit:true},
+      {id:'CH08-summary',kind:'chapter_summary',title:'本章实战小结',chapter_id:'CH08',unit:false}]},
+      {id:'CH09',title:'第九章',unit:true}],
+    chapter_summaries:{CH08:{chapter_id:'CH08',title:'方程组',cross_section_map:'先判相容，再求通解。',
+      items:[
+        {topic:'求通解与自由变量',when_to_use:'求通解',core_intuition:'先找自由变量',first_step:'写出增广矩阵',pitfalls:'<img>不作列变换'},
+        {when_to_use:'旧数据无 topic 兼容',core_intuition:'保持不崩溃',first_step:'直接渲染',pitfalls:'无'}
+      ],
+      symbol_table:[{symbol:'$A$',meaning:'系数矩阵',scope:'本章'}]}}};
+  const f=fixture({data,unitId:'CH08'});finish(t,f);
+  assert.equal(f.d.querySelector('.reader-overview-toc li:last-child a').hash,'#/CH08-summary');
+  f.navigate('CH08-S01');
+  assert.equal(f.d.querySelector('.pager .next').hash,'#/CH08-summary');
+  f.node('CH08-summary').querySelector('summary').click();
+  assert.equal(f.w.location.hash,'#/CH08-summary');
+  assert.equal(f.node('CH08-summary').querySelector('a').getAttribute('aria-current'),'page');
+  assert.equal(f.d.querySelector('#content h1').textContent,'本章实战小结');
+  assert.match(f.d.getElementById('content').textContent,/先判相容，再求通解。/);
+  const cards=[...f.d.querySelectorAll('.chapter-summary-card')];
+  assert.equal(cards.length,2);
+  assert.equal(cards[0].querySelector('.chapter-summary-card-title').textContent,'求通解与自由变量');
+  assert.equal(cards[1].querySelector('.chapter-summary-card-title').textContent,'方法 2');
+  assert.deepEqual([...cards[0].querySelectorAll('dt')].map(n=>n.textContent),['何时使用','核心直觉','解题第一步','易错点']);
+  assert.deepEqual([...cards[0].querySelectorAll('dd')].slice(0,3).map(n=>n.textContent),['求通解','先找自由变量','写出增广矩阵']);
+  assert.match(cards[0].querySelectorAll('dd')[3].textContent,/不作列变换/);
+  assert.equal(cards[0].querySelector('img'),null);
+  const [symbols]=f.d.querySelectorAll('.chapter-summary table');
+  assert.ok(symbols.querySelector('.katex'));assert.match(symbols.textContent,/系数矩阵本章/);
+  assert.equal(f.d.querySelector('.pager .prev').hash,'#/CH08-S01');
+  assert.equal(f.d.querySelector('.pager .next').hash,'#/CH09');
+  assert.equal(f.d.documentElement.getAttribute('data-reader-units'),'3');
+  assert.equal(JSON.stringify(f.w.__DATA__.tree),JSON.stringify(JSON.parse(f.original).tree));
+});
+
 test('chapter overview exposes lessons without an internal guide outline',t=>{
   const f=fixture({unitId:''});finish(t,f);
   const overview=f.d.querySelector('#content .reader-overview-toc');assert.ok(overview);

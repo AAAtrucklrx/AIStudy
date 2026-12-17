@@ -7,7 +7,7 @@ from aiforstudy.contracts.enums import Goal, Profile, SelectorKind
 from aiforstudy.contracts.request import Selectors
 from aiforstudy.contracts.scope import ScopePlan
 from aiforstudy.errors import ContractError
-from aiforstudy.pipeline.graph import (CANONICAL_STAGES, GRAPH_VERSION, GRAIN_BOOK,
+from aiforstudy.pipeline.graph import (CANONICAL_STAGES, GRAPH_VERSION, GRAIN_BOOK, GRAIN_CHAPTER,
                                        GRAIN_SCOPE, GRAIN_UNIT, build_graph,
                                        graphs_equivalent_for_scope,
                                        stage)
@@ -19,7 +19,10 @@ def make_plan(units, *, goal=Goal.DELIVER, profile=Profile.RELEASE, kind=Selecto
                      selectors=Selectors(kind=kind, values=() if kind is SelectorKind.ALL
                                          else tuple(units)),
                      resolved_scope=tuple(units), requires_preparation=False,
-                     chapter_order=("CH01", "CH02"))
+                     chapter_order=("CH01", "CH02"),
+                     chapter_units=tuple((chapter, tuple(u for u in units if u.startswith(chapter)))
+                                         for chapter in ("CH01", "CH02")
+                                         if any(u.startswith(chapter) for u in units)))
 
 
 UNITS = ("CH01-S01", "CH01-S02", "CH02-S01", "CH02-S02")
@@ -73,7 +76,7 @@ def test_build_waits_for_every_selected_unit():
     graph = build_graph(make_plan(UNITS))
     build = graph.by_id()['build']
     assert set(build.requires) == {f'{name}:{unit}' for name in ('lesson', 'media', 'interaction')
-                                  for unit in UNITS}
+                                  for unit in UNITS} | {'chapter_summary:CH01', 'chapter_summary:CH02'}
     assert all(graph.order().index(dep) < graph.order().index('build') for dep in build.requires)
 
 
@@ -108,7 +111,8 @@ def test_no_unreachable_nodes():
 def test_grain_of_each_canonical_stage():
     grains = {s.name: s.grain for s in CANONICAL_STAGES}
     assert grains == {'parse': GRAIN_BOOK, 'prepare': GRAIN_BOOK, 'lesson': GRAIN_UNIT,
-                      'media': GRAIN_UNIT, 'interaction': GRAIN_UNIT, 'build': GRAIN_SCOPE}
+                      'media': GRAIN_UNIT, 'interaction': GRAIN_UNIT,
+                      'chapter_summary': GRAIN_CHAPTER, 'build': GRAIN_SCOPE}
     with pytest.raises(ContractError):
         stage("不存在的阶段")
 
@@ -161,10 +165,10 @@ def test_unit_scope_request_and_chapter_scope_request_give_the_same_nodes_for_on
 
 
 def test_graph_version_is_recorded_for_new_graphs():
-    """§6.3：缺 graph_version 视作 legacy；新图记录增量概念表版本。"""
+    """§6.3：缺 graph_version 视作 legacy；新图记录章小结版本。"""
     graph = build_graph(make_plan(("CH01-S01",)))
-    assert graph.graph_version == GRAPH_VERSION == "10.0"
-    assert graph.as_dict()["graph_version"] == "10.0"
+    assert graph.graph_version == GRAPH_VERSION == "11.0"
+    assert graph.as_dict()["graph_version"] == "11.0"
 
 
 def test_prepare_and_until_do_not_publish():
@@ -176,3 +180,18 @@ def test_prepare_and_until_do_not_publish():
     assert cut.truncated_at == "lesson"
     assert "media" not in {n.stage for n in cut.nodes}
     assert any("未交付" in note or "release_ready" in note for note in cut.notes)
+
+def test_only_complete_chapters_get_their_own_lesson_fan_in():
+    from dataclasses import replace
+
+    plan = replace(make_plan(("intro", "x", "y", "z", "part")),
+                   chapter_units=(("CH01", ("intro", "x")), ("CH02", ("y", "z"))))
+    graph = build_graph(ScopePlan.from_dict(plan.as_dict()))
+    nodes = graph.by_id()
+    assert nodes['chapter_summary:CH01'].requires == ('lesson:intro', 'lesson:x')
+    assert nodes['chapter_summary:CH02'].requires == ('lesson:y', 'lesson:z')
+    assert {n.node_id for n in graph.nodes if n.stage == 'chapter_summary'} == {
+        'chapter_summary:CH01', 'chapter_summary:CH02'}
+    assert 'chapter_summary:CH01' in nodes['build'].requires
+    assert 'chapter_summary:CH02' in nodes['build'].requires
+    assert 'build' not in build_graph(plan, until='chapter_summary').by_id()

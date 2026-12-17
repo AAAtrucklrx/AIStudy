@@ -58,6 +58,14 @@ def _lesson(ctx):
         'review': {'content_hash': ch, 'review_outcome': unreviewed()}}, key=unit)
 
 
+def _chapter_summary(ctx):
+    chapter = ctx.node.scope_key
+    summary = {'chapter_id': chapter, 'title': '离线合成测试', 'symbol_table': [],
+               'items': [{'topic': '章节展示核对', 'when_to_use': '检查章节展示', 'core_intuition': '这是合成测试内容',
+                          'first_step': '对照目录', 'pitfalls': '未做教材实质审核'}]}
+    return _synthetic(ctx, {'summary': summary, 'review_outcome': unreviewed()}, key=chapter)
+
+
 def _media(ctx):
     unit = ctx.node.scope_key
     lesson = read_json(ctx.services.store.work / 'products/lesson' / f'{unit}.json')['payload']
@@ -88,6 +96,7 @@ def smoke_registry():
     from .delivery_stage import build_stage
 
     registry = StageRegistry({'parse': _parse, 'prepare': _prepare, 'lesson': _unit_stage(_lesson),
+        'chapter_summary': _chapter_summary,
         'media': _unit_stage(_media), 'interaction': _unit_stage(_interaction), 'build': build_stage})
     registry.graph_version = GRAPH_VERSION
     return registry

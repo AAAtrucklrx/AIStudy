@@ -102,6 +102,110 @@ def test_prompts_use_current_policy_digest_and_style_rules():
         assert word in policy.prompt_rules(p,'author')
 
 
+def test_legacy_profile_uses_empty_lists_but_different_guidance_changes_identity():
+    content, source = teaching_case()
+    profile = source['learner_profile']
+    keys = ('example_patterns', 'visual_triggers', 'media_redlines')
+    for key in keys:
+        assert profile.pop(key) == []
+    source['source_context_hash'] = policy.SourceContext.model_validate(source).digest
+    frozen = policy.load_content_policy(profile)
+    assert not policy.check_content(content, source, frozen).blocking_issues
+    for key in keys:
+        changed = policy.load_content_policy({**profile, key: ['本学科指导']})
+        assert changed.learner_profile_digest != frozen.learner_profile_digest
+        report = policy.check_content(content, source, changed)
+        assert any(row['issue_key'] == 'profile-mismatch' for row in report.blocking_issues)
+
+
+def test_beat_length_checks_main_blocks_and_does_not_request_a_repair():
+    content, source = teaching_case()
+    proof, example = '证' * 810, '例' * 820
+    content['body_markdown'] = '\n\n'.join(('### 第一节', '甲' * 800, proof, example, '### 第二节', '乙' * 400, '乙' * 401))
+    for evidence, quote, role in zip(content['teaching_evidence'], [proof, example], ['proof', 'worked_example']):
+        evidence.update(quote=quote, reader_role=role)
+    report = checked(content, source)
+    assert not report.blocking_issues and report.decision == 'needs_review'
+    warning, = [row for row in report.warnings if row['rule_id'] == 'STYLE-BEAT-LENGTH']
+    assert warning['severity'] == 'warning' and warning['json_pointer'] == '/body_markdown'
+    assert warning['measured'] == 801 and warning['threshold'] == 800
+    receipt = next(row for row in report.rule_results if row['rule_id'] == 'STYLE-BEAT-LENGTH')
+    assert receipt['executed'] and not receipt['required'] and receipt['status'] == 'pass'
+    assert not any(item['rule_id'] == 'STYLE-BEAT-LENGTH' for item in
+                   policy.applicable_items(content, source, policy.load_content_policy()))
+
+
+def test_beat_length_warns_when_over_1000_chars_have_no_subheadings():
+    body = '\n\n'.join(['甲' * 300] * 4)
+    warnings = policy.beat_length_warnings({'body_markdown': body})
+    assert len(warnings) == 1
+    assert warnings[0]['issue_key'] == 'missing-beat-headings'
+    assert warnings[0]['measured'] == 1200 and warnings[0]['threshold'] == 1000
+
+
+def test_beat_length_ignores_other_fields_formulas_and_independent_proofs():
+    block = '甲' * 800
+    body = '### 第一节\n' + block + '$x$\n### 下一概念\n' + block + '\n\n证明：' + block * 2 + '证毕。'
+    assert not policy.beat_length_warnings({'body_markdown': body, 'summary': block * 2})
+
+
+def test_source_example_boundary_handles_qed_box_without_inline_false_positives():
+    from aiforstudy.blocks.content.source_context import extract_source_examples
+    text = (
+        '例8.5.2. 证明向量组不存在。解 矛盾！因此不存在. □'
+        '例8.5.3. 给定二次型 $Q(x,y,z)$。解 由正定判据，见例8.5.2 和由例 8.5.3 可知 $\\lambda>1$。'
+    )
+    examples = extract_source_examples(text)
+    assert [row['label'] for row in examples] == ['例8.5.2', '例8.5.3']
+    assert '□' not in examples[1]['statement']
+    assert '见例8.5.2' in examples[1]['book_solution']
+
+
+def test_normalize_content_backfills_frozen_source_examples_by_id_and_label():
+    from aiforstudy.blocks.content.json_only import normalize_content
+    _, source = teaching_case()
+    source['source_examples'] = [
+        {'id': 'E-01', 'label': '例8.5.1', 'statement': '原题1', 'book_solution': '完整原解1', 'source_line': 10},
+        {'id': 'E-02', 'label': '例8.5.2', 'statement': '原题2', 'book_solution': '完整原解2', 'source_line': 20},
+    ]
+    draft = {
+        'body_markdown': '正文',
+        'examples': [
+            {'id': 'E-01', 'label': '例8.5.1', 'statement': '简写题1', 'book_solution': '',
+             'approach': '思路1', 'steps': [{'id': 'S1', 'markdown': '步骤1'}], 'conclusion': '结论1'},
+            {'id': 'EX-852', 'label': '例 8.5.2：正定性', 'statement': '', 'book_solution': '',
+             'approach': '思路2', 'steps': [{'id': 'S2', 'markdown': '步骤2'}], 'conclusion': '结论2'},
+        ],
+    }
+    normalized = normalize_content(draft, source)
+    first, second = normalized['examples']
+    assert first['kind'] == 'source' and first['statement'] == '原题1'
+    assert first['book_solution'] == '完整原解1' and first['source_line'] == 10
+    assert first['approach'] == '思路1' and first['conclusion'] == '结论1'
+    assert second['kind'] == 'source' and second['id'] == 'EX-852'
+    assert second['statement'] == '原题2' and second['book_solution'] == '完整原解2'
+    assert second['source_line'] == 20 and second['approach'] == '思路2'
+
+
+def test_balanced_review_criteria_lists_hard_fail_items():
+    from aiforstudy.blocks.content.review import BALANCED_CRITERIA
+    criteria = dict(BALANCED_CRITERIA)
+    assert '行/列' in criteria['CONTENT-KNOWLEDGE'] and '虚假勘误' in criteria['CONTENT-KNOWLEDGE']
+    assert '禁止降级 warning' in criteria['CONTENT-KNOWLEDGE']
+    assert '缺少教学解答步骤必须判 fail' in criteria['CONTENT-STEPS']
+
+
+def test_substantive_verification_and_soft_guidance_share_the_frozen_rules():
+    rules = {r['rule_id']: r['requirement'] for r in policy.load_content_policy().rules}
+    for rule, phrases in {
+        'CONTENT-BASIS': ('为什么想到', '为什么允许', '合法性依据', '成立条件', 'fail', 'warning'),
+        'CONTENT-PREREQUISITES': ('前章符号', '2–6 字', '2–3 句', '模型画面', '阅读断层'),
+        'PEDAGOGY-THEOREM': ('构造动机', '极小具体例子', '一般符号', 'warning'),
+        'ASSESSMENT-ALIGNMENT': ('逐选项独立验算', '无解', '多解', '解析矛盾', 'fail', '繁琐手算', 'warning'),
+    }.items():
+        assert all(phrase in rules[rule] for phrase in phrases)
+
+
 def test_present_source_chain_must_resolve_real_text_or_grounded_claim():
     c,source=teaching_case()
     c['examples']=[{'id':'X','kind':'derived_example','statement':'教学构造','approach':'用当前约定判断',

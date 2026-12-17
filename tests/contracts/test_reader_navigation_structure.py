@@ -18,7 +18,7 @@ def rows(tree):
 
 def test_partial_snapshot_restores_real_ancestor_titles_and_tracks_structure_bytes(tmp_path):
     run = run_fixture(tmp_path)
-    structure = run/'work/products/structure/structure.json'
+    structure = run/'work/products/prepare/prepare.json'
     payload = {'units': [
         {'unit_key': 'C', 'title': '原教材章名', 'display_anchor': '4', 'level': 'chapter'},
         {'unit_key': 'S', 'title': '原教材节名', 'display_anchor': '4.2', 'level': 'section', 'parent_unit_key': 'C'},
@@ -34,7 +34,7 @@ def test_partial_snapshot_restores_real_ancestor_titles_and_tracks_structure_byt
         ('C', '原教材章名', False), ('S', '原教材节名', False), ('U', '原教材小节名', True)]
     assert [r['anchor'] for r in rows(data['tree'])] == ['4', '4.2', '4.2.1']
     assert set(data['units']) == {'U'}
-    assert report['source_hashes']['work/products/structure/structure.json'] == digest_file(structure)
+    assert report['source_hashes']['work/products/prepare/prepare.json'] == digest_file(structure)
     assert validate_snapshot_sources(report, run, run/'work/prepared-parse')
     payload['units'][1]['title'] = '修正后的教材节名'
     write_json_atomic(structure, {'payload': payload})
@@ -50,7 +50,39 @@ def test_missing_structure_preserves_the_existing_flat_navigation(tmp_path):
     report = build_reader_snapshot(run, unit_ids=['U'], out_dir=tmp_path/'reader', require_complete_units=True)
     data = data_at(report)
     assert data['tree'] == [{'id': 'U', 'title': data['units']['U']['title'], 'unit': True, 'children': []}]
-    assert report['source_hashes']['work/products/structure/structure.json'] == 'missing'
+    assert report['source_hashes']['work/products/prepare/prepare.json'] == 'missing'
+
+
+def test_summary_follows_all_chapter_entries_and_binds_source_bytes(tmp_path):
+    run = run_fixture(tmp_path)
+    write_json_atomic(run/'work/products/prepare/prepare.json', {'payload': {'units': [
+        {'unit_key': 'C', 'title': '教材章名', 'level': 'chapter'},
+        {'unit_key': 'U', 'title': '本节', 'parent_unit_key': 'C', 'level': 'section'},
+    ]}})
+    summary = {'chapter_id': 'C', 'title': '解题指南',
+               'items': [{'when_to_use': '求解', 'core_intuition': '消元', 'first_step': '列式', 'pitfalls': '漏解'}],
+               'symbol_table': [{'symbol': '$A$', 'meaning': '系数矩阵', 'scope': '本章'}]}
+    relative = 'work/products/chapter_summary/C.json'
+    write_json_atomic(run/relative, {'payload': {'summary': summary}})
+    def render(**kwargs):
+        return build_reader_snapshot(run, unit_ids=['U'], out_dir=tmp_path/'reader',
+                                     require_complete_units=True, **kwargs)
+    report = render(chapter_summaries={'C': (['U'], summary)})
+    data = data_at(report)
+    assert data['scope'] == ['U'] == report['rendered_units']
+    assert set(data['units']) == {'U'}
+    assert data['chapter_summaries'] == {'C': summary}
+    assert [(row['id'], row['title']) for row in data['tree'][0]['children']] == [
+        ('U', '本节'), ('C-summary', '本章实战小结')]
+    assert report['source_hashes'][relative] == digest_file(run/relative)
+    # A unit-only request cannot discover an old chapter product on disk.
+    single = render()
+    assert single['snapshot_hash'] != report['snapshot_hash']
+    assert 'chapter_summaries' not in data_at(single)
+    assert relative not in single['source_hashes']
+    write_json_atomic(run/relative, {'payload': {'summary': dict(summary, title='修订')}})
+    with pytest.raises(ContractError, match='reader source changed'):
+        validate_snapshot_sources(report, run, run/'work/prepared-parse')
 
 
 def test_multiple_chapters_keep_only_selected_lessons_and_their_ancestors():

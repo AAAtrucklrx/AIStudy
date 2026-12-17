@@ -34,14 +34,20 @@ def test_svg_missing_browser_is_capability_failure_before_subprocess(tmp_path,mo
 
 
 def test_svg_timeout_does_not_publish_old_png_as_success(tmp_path,monkeypatch):
+    from aiforstudy.blocks.math import parse_math_model
     from aiforstudy.blocks.media.execution import execute_static
     from aiforstudy.core.digest import digest_of
-    from test_semantic_static_media import case,plot_spec
-    content,approval,request=case(kind='plot',
-        objects=[{'math_object_id':'f','kind':'scalar','expr':{'op':'var','name':'x'}}],
-        symbols=[{'name':'x','domain':'real'}])
-    class Client:
-        def chat_json(self,*a,**k):return {'data':plot_spec()}
+    from test_media_decisions_v2 import math_request_case
+    # Saved static requests carry their own typed plot spec and approved model digest.
+    content,approval,raw,_=math_request_case('plot')
+    model=parse_math_model({**content['math_models'][0],'symbols':[{'name':'x','domain':'real'}]})
+    content['math_models']=[model.as_dict()]
+    approval['content_hash']=digest_of(content,check=False)
+    request=raw['requests'][0]
+    request.update(request_id='saved-zero-plot',math_model_refs=[{'model_id':'M','digest':model.digest}],
+        criteria_digest=digest_of(request['acceptance_criteria']),
+        spec={'schema_version':'MediaPlotV2','series':[{'id':'zero','object_ref':request['object_refs'][0],
+              'variable':'x','domain':[-2,2]}],'layout':{}})
     old_png=tmp_path/('request-'+digest_of(request)[7:27]+'.screenshot.png')
     old_png.write_bytes(b'old image must not be published')
     profiles=[]
@@ -51,7 +57,7 @@ def test_svg_timeout_does_not_publish_old_png_as_success(tmp_path,monkeypatch):
         profiles.append(Path(next(arg.split('=',1)[1] for arg in argv if arg.startswith('--user-data-dir='))))
         raise subprocess.TimeoutExpired(argv,kwargs['timeout'])
     monkeypatch.setattr('aiforstudy.blocks.media.execution.subprocess.run',timeout)
-    row=execute_static(request,content=content,approval=approval,out_dir=tmp_path,client=Client())
+    row=execute_static(request,content=content,approval=approval,out_dir=tmp_path)
     assert row['state']=='failed' and 'TimeoutExpired' in row['reason']
     assert row['resources']==[] and 'display_evidence' not in row
     assert profiles and all(not profile.exists() for profile in profiles)

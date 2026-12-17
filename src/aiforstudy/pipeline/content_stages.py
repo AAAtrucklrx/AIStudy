@@ -6,9 +6,7 @@ from copy import deepcopy
 from pathlib import Path
 from ..blocks.concepts.registry import ConceptRegistry, FILENAME
 from ..blocks.content.content_contracts import content_digest, parse_content
-from ..blocks.content.content_policy import (
-    load_content_policy,
-)
+from ..blocks.content.content_policy import load_content_policy, teaching_presentation_findings
 from ..blocks.content.generation import generate_content
 from ..blocks.content.review_outcome import content_identity
 from ..contracts.artifact import ArtifactRef
@@ -22,6 +20,7 @@ from ..errors import CapabilityError, ContractError
 from .services import reraise_control_error
 
 VERSION = "content-local-review-2"
+PRESENTATION_REPAIR_ROUNDS = 1
 
 
 def _t():
@@ -114,7 +113,7 @@ def _collect_source(ctx):
 
 def _structural_context(ctx):
     from ..blocks.content.source_context import source_context_from_frozen
-    from ..blocks.content.content_policy import load_learner_profile
+    from ..blocks.content.content_policy import load_learner_profile, teaching_profiles_path
     source = _collect_source(ctx)
     plan = getattr(ctx, 'plan', None)
     order = getattr(plan, 'resolved_scope', None)
@@ -122,8 +121,9 @@ def _structural_context(ctx):
         order = [row['unit_id'] for row in source['chapters']['lesson_units']]
     preceding = order[:order.index(source['unit_id'])]
     concepts = ConceptRegistry.load(_root(ctx) / FILENAME).through(preceding)
-    return source_context_from_frozen(source, learner_profile=load_learner_profile(),
-                                      prior_concepts=concepts)
+    profile_id = getattr(getattr(ctx, 'request', None), 'teaching_profile', None)
+    profile = load_learner_profile(profile_id, path=teaching_profiles_path(ctx.workspace.root))
+    return source_context_from_frozen(source, learner_profile=profile, prior_concepts=concepts)
 
 
 def _frozen_context(ctx):
@@ -300,11 +300,20 @@ def _structure_blocked_units(ctx):
 
 
 def _spent_content_rounds(journal_dir):
-    return sum(path.parent != journal_dir for path in journal_dir.parent.glob('*/repair-*.json'))
+    """Count reserved rounds across all authoring inputs for this unit."""
+    semantic = presentation = 0
+    for path in journal_dir.parent.glob('*/repair-*.json'):
+        if not path.is_file():
+            continue
+        if path.name.endswith('-presentation.json'):
+            presentation += 1
+        elif re.fullmatch(r'repair-\d+\.json', path.name):
+            semantic += 1
+    return semantic, presentation
 
 
 def _review_content_loop(ctx, authored, context, policy, client, *, journal_dir,
-                         response_sink, author_response_hash, spent_rounds):
+                         response_sink, author_response_hash):
     from ..blocks.content.prompt import build_content_messages
     from ..blocks.content.repair import repair_content
     from ..blocks.content.review import BALANCED_CRITERIA, review_content
@@ -314,50 +323,80 @@ def _review_content_loop(ctx, authored, context, policy, client, *, journal_dir,
     if not review_enabled():
         return content, media, unreviewed(), {}, author_response_hash
 
-    reviewer, _ = _t()._gateway_client(ctx, role='text_judge', bucket='text_audit')
-    if reviewer is None:
-        raise CapabilityError('missing content review transport')
-    existing = len(list(journal_dir.glob('repair-*.json')))
-    max_rounds = max(existing, ctx.services.control.policy.content_repair_rounds_per_object - spent_rounds)
-    judge = model_role_identity(ctx, 'text_judge')
-    review_prompt_identity = digest_of([BALANCED_CRITERIA, build_content_messages('reviewer', {}, policy)])
+    reviewer = None
     result, failure = unreviewed(), {}
-    for attempt in range(max_rounds + 1):
+    repair_issues = []
+    candidate, candidate_media, candidate_response_hash = content, media, author_response_hash
+    # The draft index orders both kinds of repair within this authoring journal.
+    draft_index = 0
+    while True:
         ctx.services.cancel.checkpoint()
         ctx.services.control.check()
-        if attempt:
-            path = journal_dir / f'repair-{attempt}.json'
+        findings = teaching_presentation_findings(candidate, context['reference_catalog'])
+        local = review_result('fail', [
+            {**row, 'message': f"{row['json_pointer']} {row['problem']}"} for row in findings]) if findings else None
+        semantic_path = journal_dir / f'repair-{draft_index + 1}.json'
+        # A saved semantic repair must replay with the issues that authorized it.
+        # Its resulting draft faces today's presentation check on the next iteration.
+        review_path = None
+        if not local or semantic_path.is_file():
+            if reviewer is None:
+                reviewer, _ = _t()._gateway_client(ctx, role='text_judge', bucket='text_audit')
+                if reviewer is None:
+                    raise CapabilityError('missing content review transport')
+                judge = model_role_identity(ctx, 'text_judge')
+                review_prompt_identity = digest_of([BALANCED_CRITERIA, build_content_messages('reviewer', {}, policy)])
+            identity = digest_of([VERSION, candidate, candidate_media, context, judge, review_prompt_identity])[7:]
+            review_path = journal_dir / f'review-{draft_index}-{identity}.json'
+        semantic = None
+        if review_path is not None and (not local or review_path.is_file()):
             try:
-                revised = repair_content(content, context, media, result['issues'], policy, client,
-                    journal=path, response_sink=response_sink)
+                semantic = review_content(candidate, {}, context, (), None, reviewer,
+                    correction_journal=review_path, author_media=candidate_media, issues=repair_issues).as_dict()
             except Exception as exc:
                 reraise_control_error(exc)
-                result['rounds'] = spent_rounds + attempt
-                failure = {'reason': f'正文返修未完成：{exc}'}
-                break
-            candidate = revised['content']
-            candidate_media = _merge_balanced_media(media, revised['media_requirements']) if 'media_requirements' in revised else media
-        else:
-            candidate, candidate_media = content, media
+                failure = {'reason': f'正文审核未完成：{exc}'}
+                if not local:
+                    if result['status'] == 'skipped':
+                        result = review_result('skipped', [{'message': failure['reason']}])
+                    break
+        result = local or semantic
+        content, media, author_response_hash = candidate, candidate_media, candidate_response_hash
+        if failure or result['status'] != 'fail':
+            break
 
-        identity = digest_of([VERSION, candidate, candidate_media, context, judge, review_prompt_identity])[7:]
+        semantic_spent, presentation_spent = _spent_content_rounds(journal_dir)
+        if semantic and semantic['status'] == 'fail':
+            path = semantic_path
+            exhausted = semantic_spent >= ctx.services.control.policy.content_repair_rounds_per_object
+            repair_issues = semantic['issues']
+        else:
+            path = journal_dir / f'repair-{draft_index + 1}-presentation.json'
+            exhausted = presentation_spent >= PRESENTATION_REPAIR_ROUNDS
+            repair_issues = local['issues']
+        # Replaying a reservation uses its original input and response checks.
+        if exhausted and not path.is_file():
+            break
+        ctx.services.cancel.checkpoint()
+        ctx.services.control.check()
         try:
-            report = review_content(candidate, {}, context, (), None, reviewer,
-                correction_journal=journal_dir / f'review-{attempt}-{identity}.json',
-                author_media=candidate_media, issues=result['issues']).as_dict()
+            if client is None:  # Imported drafts only need an author for a repair.
+                client, _ = _t()._gateway_client(ctx, role='lesson', bucket='chapter')
+                if client is None:
+                    raise CapabilityError('missing lesson repair transport')
+            revised = repair_content(content, context, media, repair_issues, policy, client,
+                journal=path, response_sink=response_sink)
         except Exception as exc:
             reraise_control_error(exc)
-            result['rounds'] = spent_rounds + attempt
-            failure = {'reason': f'正文审核未完成：{exc}'}
-            if result['status'] == 'skipped':
-                result = review_result('skipped', [{'message': failure['reason']}], rounds=spent_rounds + attempt)
+            failure = {'reason': f'正文返修未完成：{exc}'}
             break
-        result = {**report, 'rounds': spent_rounds + attempt}
-        content, media = candidate, candidate_media
-        if attempt and 'media_requirements' in revised:
-            author_response_hash = content_digest({'response': read_json(path)['attempts'][-1]['response']})
-        if result['status'] != 'fail':
-            break
+        candidate = revised['content']
+        if 'media_requirements' in revised:
+            candidate_media = _merge_balanced_media(media, revised['media_requirements'])
+            candidate_response_hash = content_digest({'response': read_json(path)['attempts'][-1]['response']})
+        draft_index += 1
+
+    result['rounds'] = sum(_spent_content_rounds(journal_dir))
     return content, media, result, failure, author_response_hash
 
 
@@ -403,13 +442,9 @@ def lesson_stage(ctx):
             authored = generate_content(context, policy, client, preserve_response,
                 interaction_capabilities=interaction_caps, correction_journal=journal)
             author_response_hash = content_digest({'response': read_json(journal)['attempts'][-1]['response']})
-        if imported and review_enabled() and ctx.services.control.policy.content_repair_rounds_per_object:
-            client, _ = T._gateway_client(ctx, role='lesson', bucket='chapter')
-
         content, media, review, failure, author_response_hash = _review_content_loop(
             ctx, authored, context, policy, client, journal_dir=journal_dir,
-            response_sink=preserve_response, author_response_hash=author_response_hash,
-            spent_rounds=_spent_content_rounds(journal_dir))
+            response_sink=preserve_response, author_response_hash=author_response_hash)
         frozen, head, refs = _publish_revision(ctx, content, context,
             author_media=media, author_response_hash=author_response_hash)
         identity = content_identity(frozen, context['reference_catalog'], policy_digest=policy.digest)

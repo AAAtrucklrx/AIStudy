@@ -8,12 +8,14 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from importlib.resources import files
 from pathlib import Path
 from .content_contracts import ContentPolicy, ContentCheckReport, LessonContentV4, as_dict, content_digest
-from .source_context import LearnerProfileV1, SourceContext, FrozenReferenceCatalog
-from .reader_document import project_reader
+from .source_context import LearnerProfileV1, SourceContext
+from .reader_document import REFERENCE_PATTERN, project_reader
 from ...errors import ContractError
 
+BEAT_LENGTH = 800
 MAX_CONTENT_BYTES = 200 * 1024
 # 1MB 是早期的过度设计：整份重写的纠正轮请求 = 完整提示词 + 冻结底稿 + 上一次答复 + 诊断，
 # 真实复变函数单元（正文 JSON 约 40KB、单次 preserve 约 500 条路径）一算就超。
@@ -21,26 +23,30 @@ MAX_CONTENT_BYTES = 200 * 1024
 # 于是 D16-1「输出不合格 → 可纠正错误 + 轮次」在真实体量下永远走不到。
 # 现在给足余量；超限仍按原口径**保留响应、绝不截断证据**，不是静默裁掉上下文。
 MAX_REQUEST_BYTES = 8 * 1024 * 1024
-STYLE_WORDS = ('综上所述','总而言之','一言以蔽之','值得注意的是','需要指出的是','众所周知','显而易见','不难发现','不难想到','毋庸置疑','某种意义上','由此可见','如前所述','首先，其次','换句话说，')
+STYLE_WORDS = ('综上所述','总而言之','一言以蔽之','值得注意的是','需要指出的是','众所周知','显而易见','不难发现','不难想到','毋庸置疑','某种意义上','由此可见','如前所述','首先，其次','换句话说，','之所以想到')
 
 # Author, repair and review share the reader's requested organization. This is
 # prose guidance for existing content objects, not a new schema or local gate.
-READER_SUPPORT_RULES = r'''阅读组织规则：
-- 主线正文以问题/直觉驱动、篇幅随本节知识量自然伸缩（不设固定字数上下限），禁止套话开头；所有定义、定理、公式、必要条件和可迁移方法在正文默认可见，不折叠结论。
-- 首次引入核心概念可用简短 Markdown 引用块给出名称、核心含义、符号和必要条件；进一步解释放 `explainables`（`[[EXPLAIN:ID|短文字]]`），易错和直觉放 `annotations`（`kind="pitfall"` / `"intuition"`，`[[NOTE:ID|短文字]]`），前文概念用 `[[CONCEPT:真实ID|概念名]]`。所有标记放在 `$…$` / `$$…$$` 公式外部，不编造不存在的 ID，不凑卡片数量。
-- 全部原书例题放入 `examples`（正文用 `[[EXAMPLE:ID|标题]]` 默认折叠），全部正式证明默认折叠（放 `theorem` 的 `steps`/`markdown` 或正文独立“证明：”……“证毕。”段），点击后完整展开；折叠只改变显示，不降低完整性要求。'''
+READER_SUPPORT_RULES = r'''主线常显定义、定理、公式、必要条件、直觉与可迁移方法。首次概念可用 Markdown 引用块。补充解释用 `explainables`（[[EXPLAIN:ID|短文字]]），易错/直觉用 `annotations`（pitfall/intuition，[[NOTE:ID|短文字]]）。链接放在公式外，只用真实 ID，不凑卡数。
+全部原书例题放 `examples`，正文以 [[EXAMPLE:ID|标题]] 引用。例题和正式证明默认折叠，展开须完整。'''
 
-THEOREM_INDEX_RULES = r'''定理讲解与复用：首次讲授定理用 `kind="theorem"` 的 `explainables`（`what` 写完整条件与结论，`why` 简述直觉与用途，提供证明时写入 `steps` 或 `markdown`），正文独立一段 `[[EXPLAIN:ID|定理名称]]` 内嵌（核心可见、证明默认折叠）；后文有 `reference_catalog` 条目时用 `[[CONCEPT:真实ID|定理名称]]` 复用。'''
+THEOREM_INDEX_RULES = r'''首次定理用 `kind="theorem"` 的 `explainables`，what 写完整条件与结论，why 写直觉和用途，证明统一写入该 `explainable` 的 steps/markdown，正文独立一段 [[EXPLAIN:ID|定理名称]] 内嵌。禁止在 [[EXPLAIN:...]] 上下把同一定理全文重抄一遍，也禁止把长证明直接裸露在主线正文中。前文概念和定理按 reference_catalog 用 [[CONCEPT:真实ID|定理名称]] 复用。'''
 
-CONVENTION_RULES = '''教材约定与勘误：教材明确约定且前后自洽的符号与记号按本书约定判断，不强加外部惯例。原文 LaTeX、排版、错别字或 OCR 误识别可依据数学知识在教学字段纠正，涉及数学含义的改动记入 `corrections`；多值函数分支会影响结果时须写明分支与取值范围。'''
+CONVENTION_RULES = '遵循教材明确约定且自洽的记号，涉及分支时交代取值范围。教学字段可纠正 OCR、排版或原文错误，涉及数学含义的改动记入 corrections。'
 
-REVIEW_STABILITY_RULES = """审核与复审：只把确认的实质硬错写入 `blocking_issues`，写明位置、原句/公式、原因与修改要求；表达润色或可选建议写入 `warnings`。复审先核对 `previous_issues` 是否已修，不因风格偏好将建议升级为硬错；核对前文概念引用时参照 `reference_catalog`。"""
+REVIEW_STABILITY_RULES = (
+    '实质错误判 fail（写入 blocking_issues，注明位置、原句/公式、原因和修改要求），包括知识错误、遗漏教材要点、缺合法性依据、隐去成立条件、符号未释或模型未建清造成阅读断层，以及错题、无解、多解、判分或解析矛盾。'
+    '启发不够生动、缺小实例或衔接、字数与节奏、缺题、题量偏差或繁琐手算只记 warning（写入 warnings）。不因缺内部绑定、math_models AST 或复杂 test_cases 判错。'
+    '复审对照 previous_issues，略去已修项，保留未修和新硬错。'
+)
 
 
-PROFILE_PATH = Path(__file__).resolve().parents[4] / 'config' / 'teaching_profiles.json'
-if not PROFILE_PATH.is_file():
-    from importlib.resources import files
-    PROFILE_PATH = Path(str(files('aiforstudy').joinpath('resources/teaching_profiles.json')))
+PROFILE_PATH = Path(str(files('aiforstudy').joinpath('resources/teaching_profiles.json')))
+
+
+def teaching_profiles_path(workspace_root: Path) -> Path:
+    path = Path(workspace_root) / 'config' / 'teaching_profiles.json'
+    return path if path.is_file() else PROFILE_PATH
 
 
 class ContentPolicyV2(ContentPolicy):
@@ -71,9 +77,9 @@ def _rule(identity, requirement, *, method='code', severity='blocking', applies=
 # Pedagogical distinctions are policy data, shared by author/reviewer/repair/spec.
 PEDAGOGY = {
     'definition': ('定义和概念准确给出名称、含义和必要条件，不为定义强加证明、额外例子或反例；首次概念核心和细解释按读者补充组织规则呈现。不能按卡数或格式判错；知识错误、错误链接或实质阅读缺口须说明具体依据。', '把“非负”说成“正”属于知识性错误；准确陈述定义但未给证明不构成错误。', 'n≥0 包含零；n>0 不包含零。可用 n=0 区分两个条件。'),
-    'theorem': ('保留全部假设及结论，正式证明可选，提供时完整展开并写清每一步变换与依据；核对条件和适用范围，不能跳过中间步骤或只说“显然”“可得”，类比不能代替证明或削弱条件。首次 theorem 解释经独立 EXPLAIN 段完整内嵌，条件、结论和直观解释可见，所有证明默认折叠、点击展开，后续按准确来源 C-ID 用 CONCEPT 复用；完整内嵌证明无须在 body_markdown 重复。名称准确，来源、条件和结论对应，不能仅按同名同编号合并。', '已提供的证明略去关键等式变换。', '证明按假设、逐步推导、结论展开；每一步指出使用的定义、已知定理或运算规则。'),
-    'procedure': ('按目标说明输入与适用条件，关键步骤有可追溯依据，并解释结果意味着什么。', '跳过必要中间步，只写“计算可得”。', '先确认总数不为零，再用部分数除以总数；所得比值表示部分占整体的比例。'),
-    'example': ('完整例题可选；提供时保留原题和条件，解释选法，完整展开每一步推导、计算或作图并说明依据，不能省略中间步骤或只给结论；回看答案，教学构造须标明来源链。', '替换原题以便套公式，答案只有数字；或用“计算可得”跳过计算过程。', '原题要求比例；先识别部分与整体，再检查分母不为零，逐步代入并计算，最后说明比值的含义。'),
+    'theorem': ('保留全部假设、适用范围及结论。正式证明可选，提供时逐步说明动机、合法性与成立条件，类比不能代替证明。抽象定理的折叠证明按构造动机 → 极小具体例子走通 → 原位替换为一般符号推广，缺实例或衔接仅 warning。首次 theorem 经独立 EXPLAIN 段完整内嵌，核心可见，所有证明默认折叠，不在主线重复。后续按真实来源 C-ID 用 CONCEPT 复用，不按同名同编号合并。', '已提供的证明略去关键等式变换。', '为消去公因子，先由假设确认它非零，再将等式两边同除以该因子。'),
+    'procedure': ('说明目标、输入与适用条件，逐步讲清选法、合法性依据和结果含义。', '跳过必要中间步，只写“计算可得”。', '为求部分占整体的比例，先确认总数不为零，再用部分数除以总数。'),
+    'example': ('原书例题全部保留原题和条件。逐步展开推导、计算或作图，说明选法、合法性依据与成立条件，最后核对结果。教学构造标明来源链。', '替换原题以便套公式，或用“计算可得”跳过过程。', '原题要求比例，先识别部分与整体，再确认分母非零，逐步代入计算并解释结果。'),
     'convention': ('明确符号或约定的含义、范围与边界；短而完整即可，不强制预热、推导或固定例子数。', '只说“按惯例记为 n”，不交代取值范围。', '本节 n 表示非负整数，包括零；这一约定只在本节使用。'),
 }
 
@@ -87,16 +93,16 @@ def load_content_policy(profile=None):
         _rule('CONTENT-REFERENCES','已有来源链、概念、主张、目标、数学模型、原例题和读者引用都可解析；teaching_evidence 缺少 claim_refs 只作定位提示，不能直接判正文缺内容。教学 claim_id 与模型数学关系须双向绑定，同一教学主张可含多关系，每条 relation_id 独立且全部接受验证与留证，不能只核第一条；原题及来源字段保留。',counterexample='主张 D 引用模型 M，但 M 只检查 K；或同主张两条关系只用其中一条的通过结果覆盖另一条。',version=4),
         _rule('CONTENT-EXERCISE-SOURCES','习题与原书答案区必须逐字绑定当前冻结来源范围和摘要；不得覆盖例题或教学义务，也不得作为教学、自测、数学或媒体证据。'),
         _rule('EXERCISE-SOURCE-BOUNDARY','只核对题区所属单元、范围及原文完整性：属于原书习题或答案资料，未吞并理论/例题，未改写、拆题或新增解答；不判断题目或原书答案的数学正确性，不要求求解、讲解或配图。',method='reviewer',applies='exercise_region',evidence_kinds=[]),
-        _rule('CONTENT-PREREQUISITES','assumed 依赖仅来自冻结读者配置；recap 指向真实回顾；new_here 的内容须在实际正文中讲清。new_here 缺少教学证据绑定只作提示，不能直接判正文未讲；阅读完整正文核对，实际缺必要先修解释才判失败。',counterexample='作者自行宣称读者已学会未配置知识；正文已有解释但漏绑不是内容错误。',version=3),
-        _rule('CONTENT-BASIS','所提供的定理证明和完整例题每一步须有真实可读的推导依据，可写在步骤正文、basis 或相关讲解中。basis 或 basis_refs 缺项只作定位提示，不等于没有依据；结合完整正文判断是否实际跳步或依据错误。已给引用须真实可解析，前步引用不得指向当前或后续步骤。',counterexample='推导实际跳步、只说“根据定义”却未说明所用内容，或引用不存在/后续步骤；正文已解释而漏绑不是错误。',version=3),
-        _rule('CONTENT-STRUCTURE','导语、小结与可观察目标真实存在；例题有思路、步骤和结果。自测按需要提供，不要求每个目标出题；已有自动评分自测含提示、答案、错因与测试样例，随文观察或自我解释不强制自动评分结构。',counterexample='只有长篇空泛文字，没有目标或原例题解答；缺少额外自测本身不是错误。',version=3),
-        _rule('CONTENT-LEARNING-CHECKS','理解目标可以通过准确正文、完整推导、配图或动画及相应讲解帮助读者达成，不要求每个核心目标额外出题、作答或绑定 understanding_check。仅审核实际提供的自测或作答任务是否只考已教内容；没有自测或作答任务时本项可通过，不能因缺题或缺绑定判 fail/unknown。已有自动评分须实际区分正确、错误、边界输入，所有错因分支可触发；自我解释明确由读者自评。配图与动画需求及理解收益由后续既有媒体审核检查，成品效果在制作后审核；不得以尚未制作媒体为由卡正文或要求补题，媒体也不能代替已提供证明和完整例题应有的完整推导。',counterexample='已有自测把错误输入判正确；没有额外作答任务、没有理解任务绑定或媒体等待制作本身不是内容错误。',version=4),
+        _rule('CONTENT-PREREQUISITES','assumed 只用冻结配置，recap 指向真实回顾，new_here 就地讲清。陌生或前章符号首次使用前括注 2–6 字中文含义。物理、几何或应用模型列式前用 2–3 句描述模型画面。必要条件先交代再用。符号未释义、模型未建清造成阅读断层或隐去必要条件判 fail，字数、句数或漏绑只作提醒。',counterexample='只列公式，读者无法知道各量指什么。',version=4),
+        _rule('CONTENT-BASIS','关键推导、模型引入、证明与例题逐步讲清为什么想到这一步、为什么允许这样做。结合正文、basis 和相关讲解核对，缺合法性依据、隐去成立条件或实际跳步判 fail。启发不够生动、未单列 basis 或 basis_refs 仅 warning。已有依据引用须可解析，不能引用当前或后续步骤。',counterexample='未排除零值，就把两边同除以该量。',version=4),
+        _rule('CONTENT-STRUCTURE','导语、小结与可观察目标真实存在，例题有思路、步骤和结果。每节安排 1–2 道轻思路微检，无须逐目标出题。题量和节奏仅作提醒。',counterexample='只有空泛文字，没有目标或原例题解答。',version=4),
+        _rule('CONTENT-LEARNING-CHECKS','自测只考已教内容，自动评分应区分正确、错误和边界输入，错因分支可触发。随文观察、自我解释不强求自动评分，明确由读者自评。缺题或缺 understanding_check 绑定不判 fail。媒体成品另审，不能因尚未制作要求补题，也不能以媒体替代完整推导。',counterexample='把错误输入判正确。',version=5),
         _rule('CONTENT-CAPACITY',f'内容最多 {MAX_CONTENT_BYTES} bytes；请求最多 {MAX_REQUEST_BYTES} bytes，超限保留响应而非截断。'),
         _rule('PEDAGOGY-EXAMPLE-MODEL','逐例题核对：例题里凡能写成 math_models 关系的对象/条件/结论，都必须真的建立数学模型并在讲解里展示过程（推导、计算或作图），不能只给文字结论。判定"能写"的最低线是：该例题含等量关系、函数/表达式、方程或不等式、向量/矩阵、坐标或几何量之一。确实无法写成 AST 的纯叙述性例题不在此列。',method='reviewer',applies='example',counterexample='例题只写"由定义可得结论为 1"，没有数学模型、没有过程。'),
         _rule('CONCEPT-EXPLANATION-FIDELITY','逐条核对 introduced 概念在读者正文中的名称、含义和必要条件，首次核心小块、补充解释与就地链接按读者组织规则核对；不为定义额外强加证明或重复讲解，不按卡数、字数或单纯格式偏好判错。已有解释须数学正确，允许等价重述和正确的教学例子、几何直觉。formal 可能含识别、排版或印刷错误，允许依据数学知识纠正，不能仅因与错误原文不同判错。所提供的定理证明和完整例题仍须每一步完整推导。',method='reviewer',applies='unit',counterexample='定义漏掉必要的非零条件属于知识性错误；未额外证明定义不是错误。',version=5),
         _rule('SOURCE-FIDELITY','对照冻结 source_obligations、教学 claim 和真实读者文字，核验正确的含义、必要条件、量词、结论和原题。允许等价重述；定义和概念只核知识正确性，不因省略原文的辅助论证或额外解释而拒收，所提供的定理证明和完整例题则逐步核对完整推导。原文或 formal 的 LaTeX、格式、错别字、识别或印刷错误，允许依据数学知识纠正；涉及数学含义的勘误可用现有 corrections 简述原式、改式及理由，无须另找原始来源证明。不能把错误原文当正确知识，也不能编造已核实原书页面；只有数学含义确实无法判断时才返回 unknown。',method='reviewer',applies='source_obligation',counterexample='漏掉真实必要条件属于错误；正确修复漏符号或不为概念补证明不构成来源失真。',version=4),
         _rule('GOAL-SUFFICIENCY','结合 observable_task 核对教学内容：定义和概念准确陈述含义和必要条件，不强加定义证明或无关拓展；实际理解支持和阅读组织按统一规则核对；即使目标用了“解释为什么”，也不能据此强加概念证明。所提供的定理证明和完整例题须完整展示每一步推导及依据，不能用结果或笼统描述代替过程；涉及知识性错误、必要条件遗漏或定理例题跳步时指出具体位置。',method='reviewer',applies='goal',counterexample='主线必要的方法缺失，或已提供的证明例题跳步；准确陈述概念但未证明不构成不足。',version=4),
-        _rule('ASSESSMENT-ALIGNMENT','通读全节，仅核对实际提供的自测或作答任务是否只考已教内容，问题、提示、答案和具体错因是否一致。自动评分题的回归输入须真实覆盖常见误解及边界；随文观察与自我解释不要求自动评分或测试样例，自我解释不得伪装自动证明评分。不要求每个目标额外出题；没有自测或作答任务时可通过，不因缺题、缺绑定或媒体等待制作而判 fail/unknown。配图、动画的理解收益由既有媒体环节审核。',method='reviewer',applies='unit',counterexample='已有题目答案错误或超出本节所教范围；未安排额外题目不构成失败。',version=3),
+        _rule('ASSESSMENT-ALIGNMENT','全节安排 1–2 道 choice/boolean 思路微检，针对真实误区，优先改变必要条件看结论如何变化。缺题、题量偏差或繁琐手算仅 warning。逐选项独立验算，核对题意、提示、答案、解析、错因与判分。错题、无解、多解、超纲、解析矛盾或判分错误判 fail。',method='reviewer',applies='unit',counterexample='只验算标为正确的选项，漏掉另一个正确选项。',version=4),
         _rule('READER-COHERENCE','按教材章节顺序和先修依赖检查连续讲课的因果主线：承接前节的问题、新符号和条件的含义、用途与下节联系须真实，不以定义—性质卡片拼接或照抄代替解释。结合冻结读者起点及完整正文和独立补充检查术语、顺序与跨块一致性；首次概念核心就地可读，细解释、易错和直觉通过相关词句短链接访问，完整核对卡内内容与链接显示文字、上下文和目标的语义对应。必要条件须可读，提供的证明完整保留并默认折叠；首次定理内嵌的 theorem 解释保留可见核心；提供证明时保留展开入口，后续引用可原地回看同一讲解。核对定理名称、来源 C-ID、条件和结论，原编号保留在来源资料，不按同名或同编号合并；不重复保存补充，不按数量、名称字数或格式硬判。实际错误或入口缺失影响理解时须说明具体位置、影响与修改要求。',method='reviewer',applies='unit',counterexample='定义尚未说明，后文就把它用作依据；易错链接打开另一概念的卡片。',version=4),
         _rule('MATH-REPRESENTATION',
             '对照冻结来源、当前读者文字与 claims/conditions/math_models，核对每个数学表征的主张身份、完整条件、定义域及关系。'
@@ -110,8 +116,9 @@ def load_content_policy(profile=None):
     ]
     for kind,(good,bad,_) in PEDAGOGY.items():
         rules.append(_rule('PEDAGOGY-'+kind.upper(),good,method='reviewer',applies=kind,counterexample=bad,
-                           version=5 if kind=='definition' else 4 if kind=='theorem' else 3 if kind=='example' else 2))
+                           version={'definition':5, 'theorem':5, 'example':4, 'procedure':3, 'convention':2}[kind]))
     rules.extend([
+        _rule('STYLE-BEAT-LENGTH',f'主线 body_markdown 一块一个核心概念，用因果句衔接。单块超过 {BEAT_LENGTH} 字仅提醒。',severity='warning',repair='按核心概念分块，用因果句衔接。'),
         _rule('STYLE-SENTENCE','剔除公式后单句超过 90 字提醒；40 字为偏好，不是硬门。',severity='warning'),
         _rule('STYLE-COVERAGE','读者正文低于 max(250 字, 原文×0.6) 只报覆盖异常提醒；充分性另有证据审核。',severity='warning'),
         _rule('STYLE-TEMPLATE','模板套话只提醒：'+'、'.join(STYLE_WORDS),severity='warning'),
@@ -177,7 +184,7 @@ def _source_ready(st):
     s,p=st['s'],st['p']; out=[]; rule='CONTENT-SOURCE-READY'
     if s['obligation_extraction_status']!='semantic_verified':
         out.append(_issue(rule,'/','semantic-extraction-not-run','来源仅有结构清单；独立语义义务提取尚未验证。',reason_code='not_run',owner_stage='lesson'))
-    if content_digest(s['learner_profile'])!=p.learner_profile_digest:
+    if content_digest(LearnerProfileV1.model_validate(s['learner_profile']))!=p.learner_profile_digest:
         out.append(_issue(rule,'/','profile-mismatch','来源读者配置与冻结政策不一致。'))
     source=SourceContext.model_validate(s)
     if s['source_context_hash'] and s['source_context_hash']!=source.digest:
@@ -426,13 +433,61 @@ def _plain(text):
     return re.sub(r'\$\$.*?\$\$|\$[^$]*\$|\\\(.*?\\\)|\\\[.*?\\\]','',text,flags=re.S)
 
 
+HEADING_BEAT_THRESHOLD = 1000
+_HEADING_LINE = re.compile(r'^ {0,3}#{2,4}[ \t].*$', flags=re.M)
+
+
+def beat_length_warnings(content):
+    """Estimate main prose per ###-level section without requiring a full lesson schema."""
+    body = content.get('body_markdown')
+    if not isinstance(body, str) or len(body) <= BEAT_LENGTH:
+        return []
+    evidence = content.get('teaching_evidence')
+    for row in evidence if isinstance(evidence, list) else ():
+        if (isinstance(row, dict) and row.get('reader_pointer') == '/body_markdown'
+                and row.get('reader_role') in ('proof', 'worked_example')):
+            quote = row.get('quote') or body
+            if isinstance(quote, str):
+                body = body.replace(quote, '\n\n', 1)
+    body = re.sub(r'(?ms)^[ \t]*证明[：:].*?证毕[。.][ \t]*$', '\n\n', body)
+    prose = REFERENCE_PATTERN.sub(lambda m: m[3] or '', _plain(body))
+    warnings = []
+    has_headings = bool(_HEADING_LINE.search(prose))
+    if not has_headings:
+        total = len(re.sub(r'\s', '', prose))
+        if total > HEADING_BEAT_THRESHOLD:
+            message = f'主线正文约 {total} 字且缺少 ##/### 小标题，建议按核心主题用 ### 拆成 400–800 字短节拍。'
+            warnings.append(_issue('STYLE-BEAT-LENGTH', '/body_markdown', 'missing-beat-headings',
+                                   message, severity='warning', message=message, measured=total,
+                                   threshold=HEADING_BEAT_THRESHOLD,
+                                   expected=f'正文超过 {HEADING_BEAT_THRESHOLD} 字时建议用 ### 划分主题小节。',
+                                   repair_hint='仅作阅读节奏提醒，无须返修。'))
+        elif total > BEAT_LENGTH:
+            message = f'主线正文约 {total} 字，建议按核心概念拆成不超过 {BEAT_LENGTH} 字的短节拍，用因果句衔接。'
+            warnings.append(_issue('STYLE-BEAT-LENGTH', '/body_markdown', 'beat-length-1',
+                                   message, severity='warning', message=message, measured=total,
+                                   threshold=BEAT_LENGTH,
+                                   expected=f'单节建议不超过 {BEAT_LENGTH} 字。',
+                                   repair_hint='仅作阅读节奏提醒，无须返修。'))
+        return warnings
+    sections = _HEADING_LINE.split(prose)
+    for index, section in enumerate((s for s in sections if s.strip()), 1):
+        size = len(re.sub(r'\s', '', section))
+        if size > BEAT_LENGTH:
+            message = f'主线第 {index} 小节约 {size} 字，建议用 ### 按核心概念拆成不超过 {BEAT_LENGTH} 字的短节拍，用因果句衔接。'
+            warnings.append(_issue('STYLE-BEAT-LENGTH', '/body_markdown', f'beat-length-{index}',
+                                   message, severity='warning', message=message, measured=size, threshold=BEAT_LENGTH,
+                                   expected=f'单小节建议不超过 {BEAT_LENGTH} 字。', repair_hint='仅作阅读节奏提醒，无须返修。'))
+    return warnings
+
+
 def _style(st,rule):
     findings=[]
     for b in st['doc'].blocks:
         text=_plain(b['visible_text']); hits=[]
         if rule=='STYLE-SENTENCE': hits=[s for s in re.split(r'[。！？；\n]',text) if len(re.sub(r'\s','',s))>90]
         if rule=='STYLE-TEMPLATE': hits=[w for w in STYLE_WORDS if w in text]
-        if rule=='STYLE-LABEL': hits=re.findall(r'(?:依据|理由|这一步在干什么)[:：]',text)
+        if rule=='STYLE-LABEL': hits=re.findall(r'(?:依据|理由|这一步在干什么|先确认合法性)[:：]',text)
         if rule=='STYLE-PERSONIFICATION': hits=re.findall(r'[a-zA-Z][^。；，]{0,6}(?:管着|站在|负责|盯着|守着)',text)
         if hits: findings.append(_issue(rule,b['json_pointer'],'style', '编辑提醒：'+ '；'.join(hits[:3]),severity_level='warning',hits=hits))
     text='\n'.join(_plain(b['visible_text']) for b in st['doc'].blocks if b['group']!='references')
@@ -446,6 +501,7 @@ def _style(st,rule):
 
 
 CHECKERS = {
+    'STYLE-BEAT-LENGTH':lambda st: beat_length_warnings(st['c']),
     'CONTENT-SOURCE-READY':_source_ready,'CONTENT-COVERAGE':_coverage,'CONTENT-REFERENCES':_references,
     'CONTENT-PREREQUISITES':_prerequisites,'CONTENT-BASIS':_basis,'CONTENT-STRUCTURE':_structure,'CONTENT-CAPACITY':_capacity,
     'CONTENT-LEARNING-CHECKS':_learning_checks,
@@ -453,12 +509,28 @@ CHECKERS = {
 }
 
 
-def _schema(st):
-    # Keep an executable schema checker in the registry as well as preparatory
-    # parsing: removing or replacing this executor cannot manufacture a receipt.
-    parsed = LessonContentV4.model_validate(st['c'])
-    project_reader(parsed,FrozenReferenceCatalog.model_validate(st['s']['reference_catalog']))
+def teaching_presentation_findings(content, reference_catalog, *, reader=None):
+    """Check authored declarations against the same reader and compiler used by build."""
+    from .teaching_projection import TeachingPresentationError, compile_teaching_presentation
+
+    declarations = content.get('teaching_evidence')
+    if declarations is None or declarations == []:
+        return []
+    if reader is None:
+        from .json_only import normalize_content
+        # Bind the same defaulted reader fields as a published lesson revision.
+        content = normalize_content(content)
+        reader = project_reader(content, reference_catalog)
+    try:
+        compile_teaching_presentation(content, reader)
+    except TeachingPresentationError as exc:
+        return [_issue('CONTENT-SCHEMA', row['json_pointer'], 'teaching-presentation',
+                       row['problem'], repair_hint=row['repair_hint']) for row in exc.findings]
     return []
+
+
+def _schema(st):
+    return teaching_presentation_findings(st['c'], st['s'].get('reference_catalog', {}), reader=st.get('doc'))
 
 
 CHECKERS['CONTENT-SCHEMA']=_schema
@@ -484,14 +556,16 @@ def check_content(content, source_context, policy):
             status='not_run' if applicable else 'not_applicable'
         elif identity not in CHECKERS:
             status='not_run'; findings=[_issue(identity,'/','checker-not-run','本地 checker 未注册，不能标为通过。',reason_code='not_run')]
-        elif state is None:
-            executed=identity=='CONTENT-SCHEMA'; status='fail' if executed else 'not_run'
+        elif state is None and identity != 'CONTENT-SCHEMA':
+            status='not_run'
         else:
+            # A loose author draft can still have projectable reader fields even
+            # when another field fails the strict schema. Report both in one repair.
             try:
-                findings=CHECKERS[identity](state); executed=True
-                status='fail' if any(f.get('severity')!='warning' for f in findings) else 'pass'
+                findings=CHECKERS[identity](state or {'c': c, 's': s}); executed=True
+                status='fail' if state is None or any(f.get('severity')!='warning' for f in findings) else 'pass'
             except Exception as exc:
-                status='unknown'; executed=True
+                status='fail' if state is None else 'unknown'; executed=True
                 findings=[_issue(identity,'/','checker-error',f'检查器失败：{type(exc).__name__}: {exc}',reason_code='checker_error')]
         for finding in findings:
             finding['expected']=_failure_guidance(finding.get('expected'),_DEFAULT_FAILURE_EXPECTED,rule['pass_criteria'])

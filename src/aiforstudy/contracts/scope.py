@@ -91,6 +91,8 @@ class ScopePlan:
     resolved_scope: tuple[str, ...] | None = None
     requires_preparation: bool = False
     chapter_order: tuple[str, ...] = ()
+    # Only complete selected chapters. Unit IDs need not carry a chapter prefix.
+    chapter_units: tuple[tuple[str, tuple[str, ...]], ...] = ()
     preparation: tuple[PreparationTask, ...] = ()
     read_dependencies: tuple[str, ...] = ()
     write_targets: tuple[str, ...] = ()
@@ -138,6 +140,7 @@ class ScopePlan:
                                else list(self.resolved_scope)),
             "requires_preparation": self.requires_preparation,
             "chapter_order": list(self.chapter_order),
+            "chapter_units": {key: list(units) for key, units in self.chapter_units},
             "preparation": [t.as_dict() for t in self.preparation],
             "read_dependencies": list(self.read_dependencies),
             "write_targets": list(self.write_targets),
@@ -165,6 +168,7 @@ class ScopePlan:
                                else list(self.resolved_scope)),
             "requires_preparation": self.requires_preparation,
             "chapter_order": list(self.chapter_order),
+            "chapter_units": {key: list(units) for key, units in self.chapter_units},
             "preparation": [t.as_dict() for t in self.preparation],
             "context_ref": self.context_ref,
             "invalidations": [i.as_dict() for i in self.invalidations],
@@ -187,6 +191,8 @@ class ScopePlan:
             resolved_scope=(None if scope is None else tuple(str(x) for x in scope)),
             requires_preparation=bool(payload.get("requires_preparation")),
             chapter_order=tuple(str(x) for x in (payload.get("chapter_order") or ())),
+            chapter_units=tuple((key, tuple(units)) for key, units in
+                                (payload.get("chapter_units") or {}).items()),
             preparation=tuple(PreparationTask(**t) for t in (payload.get("preparation") or ())),
             read_dependencies=tuple(str(x) for x in (payload.get("read_dependencies") or ())),
             write_targets=tuple(str(x) for x in (payload.get("write_targets") or ())),

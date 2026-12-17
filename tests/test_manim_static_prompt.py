@@ -22,9 +22,18 @@ def test_drawing_without_internal_models_gets_a_still_scene_not_animation_steps(
     assert 'media_step' not in payload['example']['program']['code']
     assert 'GeneratedScene' in messages[0]['content']
     assert 'steps=[]' in messages[0]['content']
+    assert 'v_buff' in messages[0]['content']
     assert 'build_figure' not in messages[0]['content']
     assert '媒体步骤末端' not in messages[0]['content']
     assert (request, content) == original
+
+
+def test_animation_prompt_includes_manim_stability_laws_and_stays_slim():
+    from aiforstudy.core.prompt_assets import load_prompt_asset
+    text = load_prompt_asset('media/code-animation.md').text
+    assert len(text) < 2000
+    for phrase in ('DecimalNumber', 'always_redraw', 'v_buff', '3D'):
+        assert phrase in text
 
 
 def test_static_sample_is_self_contained_and_keeps_its_values_out_of_the_lesson():

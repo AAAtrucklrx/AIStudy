@@ -36,15 +36,19 @@ STAGE_PACKAGE_PATHS = {
     'prepare': PREPARATION + ('pipeline/source_format_stage.py', 'blocks/content/material_formatting.py',
         'blocks/content/generation_corrections.py', 'blocks/content/content_contracts.py',
         'blocks/content/content_policy.py', 'core/json_syntax.py'),
-    'lesson': CONTENT,
+    'lesson': CONTENT + ('blocks/render/layout.py', 'blocks/render/reader_layout_probe.cjs'),
+    'chapter_summary': ('pipeline/chapter_summary.py', 'blocks/content/chapter_summary.py',
+        'blocks/content/prompts/chapter_summary.md', 'blocks/content/content_policy.py',
+        'blocks/content/content_contracts.py', 'blocks/content/generation_corrections.py', 'core/json_syntax.py'),
     'media': CONTENT + MEDIA,
     'interaction': CONTENT + MEDIA + ('blocks/interaction',),
-    'build': CONTENT + MEDIA + READER + ('checks', 'delivery', 'pipeline/delivery_stage.py', 'blocks/interaction'),
+    'build': CONTENT + MEDIA + READER + ('checks', 'delivery', 'pipeline/delivery_stage.py',
+                                         'pipeline/chapter_summary.py', 'blocks/interaction'),
 }
 STAGE_ADAPTER_PATHS = {
     **{s: ('blocks/parse', 'lib/files.py', 'lib/text.py', 'lib/book.py', 'lib/non_teaching.py')
        for s in PREPARATION_STAGES},
-    'lesson': (),
+    'lesson': ('blocks/render/assets/reader-markdown.js', 'blocks/render/vendor/marked.min.js'),
     'media': LIBRARY_ADAPTER_COMPONENTS + ('blocks/render/build.py', 'lib/files.py', 'requirements-manim.lock'),
     'interaction': (),
     'build': ('blocks/render/build.py', 'blocks/render/assets', 'blocks/render/vendor',
@@ -57,6 +61,7 @@ for _stage in INTERACTION_CAPABILITY_CONSUMERS:
 STAGE_ROLES = {
     'prepare': ('toc_review', 'lesson'),
     'lesson': ('lesson', 'text_judge'),
+    'chapter_summary': ('lesson', 'text_judge'),
     'media': ('figures', 'judge'),
     'interaction': ('interaction',),
 }

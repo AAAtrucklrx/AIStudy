@@ -94,6 +94,7 @@ class RunRequest:
     schema_version: str = SCHEMA_VERSION
     resume: str | None = None
     idempotency_key: str | None = None
+    teaching_profile: str | None = None
 
     # ── 校验
     def validate(self) -> "RunRequest":
@@ -102,6 +103,9 @@ class RunRequest:
                 f"schema_version 必须是 {SCHEMA_VERSION!r}，实际是 {self.schema_version!r}")
         if not str(self.book_id or "").strip():
             raise ContractError("book_id 必填（方案 §4：省略 --book 不退回历史默认书）")
+        if self.teaching_profile is not None and (
+                not isinstance(self.teaching_profile, str) or not self.teaching_profile.strip()):
+            raise ContractError("teaching_profile 必须是非空档案 ID")
         if not isinstance(self.parallelism, int) or isinstance(self.parallelism, bool):
             raise ContractError(f"parallelism 必须是整数，实际是 {self.parallelism!r}")
         if not 1 <= self.parallelism <= MAX_PARALLELISM:
@@ -122,6 +126,7 @@ class RunRequest:
             "selectors": self.selectors.as_dict(),
             "goal": self.goal.value,
             "profile": self.profile.value,
+            "teaching_profile": self.teaching_profile,
             "prepare_policy": self.prepare_policy.value,
             "parallelism": self.parallelism,
             "delivery_formats": [f.value for f in self.delivery_formats],
@@ -137,6 +142,7 @@ class RunRequest:
             "selectors": self.selectors.as_dict(),
             "goal": self.goal.value,
             "profile": self.profile.value,
+            "teaching_profile": self.teaching_profile,
             "prepare_policy": self.prepare_policy.value,
             "parallelism": self.parallelism,
             "delivery_formats": sorted(f.value for f in self.delivery_formats),
@@ -151,7 +157,7 @@ class RunRequest:
             raise ContractError(f"RunRequest 必须是对象，实际是 {type(payload).__name__}")
         unknown = set(payload) - {
             "schema_version", "book_id", "selectors", "goal", "profile", "prepare_policy",
-            "parallelism", "delivery_formats", "resume", "idempotency_key"}
+            "parallelism", "delivery_formats", "resume", "idempotency_key", "teaching_profile"}
         if unknown:
             # 不认识就报错：静默忽略一个拼错的字段，等于让用户以为它生效了
             raise ContractError(f"RunRequest 里有不认识的字段：{sorted(unknown)}")
@@ -187,6 +193,7 @@ class RunRequest:
             selectors=selectors,
             goal=enum_of(Goal, "goal", Goal.DELIVER),
             profile=enum_of(Profile, "profile", Profile.RELEASE),
+            teaching_profile=payload.get("teaching_profile"),
             prepare_policy=enum_of(PreparePolicy, "prepare_policy", PreparePolicy.ENSURE),
             parallelism=payload.get("parallelism", DEFAULT_PARALLELISM),
             delivery_formats=formats,

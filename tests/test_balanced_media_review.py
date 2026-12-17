@@ -77,6 +77,34 @@ def picture(tmp_path):
                                                       'sha256': digest_file(path)}]}
 
 
+@pytest.mark.parametrize('kind', ['drawing', 'animation'])
+def test_four_dimensions_match_in_production_and_review(tmp_path, monkeypatch, kind):
+    from aiforstudy.blocks.media import validation
+    from aiforstudy.blocks.media.code_generation import media_code_prompt
+    from aiforstudy.blocks.media.review_policy import build_media_review_prompt
+    request = {**REQUEST, 'kind': kind}
+    row = picture(tmp_path)
+    monkeypatch.setattr(validation, '_substantive_targets',
+                        lambda *args: ([(row['resources'][0], tmp_path/'actual.png')], []))
+    reviewer = Reviewer([verdict('pass')])
+    with review_override(True):
+        messages = media_code_prompt(request, content=CONTENT, approval={})
+        validation.validate_media(request, row, client=reviewer, content=CONTENT, workspace_root=ROOT)
+    contract = json.loads(messages[-1]['content'])['quality_contract']
+    rules = '\n'.join(item['statement'] for item in contract['criteria'])
+    prompts = (messages[0]['content'], reviewer.calls[0][0][0]['content'],
+               build_media_review_prompt(kind).text, rules)
+    for text in prompts:
+        for term in ('箭头', '顺逆时针', '右手定则', '顶点', '区域', '步号', '一一对应',
+                     '连接关系', '漏边', '误导边', '变化过程', '步前→步后', 'fail'):
+            assert term in text
+        if kind == 'animation':
+            for term in ('关键帧', '字幕', 'expected_change', '未抽帧', '极小具体实例', '一般符号'):
+                assert term in text
+    if kind == 'drawing':
+        assert '字幕' not in build_media_review_prompt(kind).text
+
+
 def test_balanced_reviews_real_picture_with_content_without_metadata_gates(tmp_path):
     from aiforstudy.blocks.media.validation import validate_media
     reviewer = Reviewer([verdict('fail')])
@@ -260,3 +288,38 @@ def test_valid_json_nonprogram_is_feedback_for_execution_not_a_metadata_gate(tmp
     assert row['state'] == 'fulfilled', row
     assert len(maker.calls) == 2
     assert '42' in maker.calls[1][-1]['content']
+
+
+def test_compiled_profile_binds_generation_and_review_without_resetting_budget(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from aiforstudy.blocks.content.content_policy import load_learner_profile
+    from aiforstudy.blocks.media.code_execution import execute_code
+    from aiforstudy.pipeline import content_stages, media_stages
+    from support.content_case import teaching_case
+
+    content, source = teaching_case()
+    intent = {'requests': [{'kind':'image', 'request_key':'X', 'learner_profile': {'media_redlines':['冒充档案']}}]}
+    monkeypatch.setattr(content_stages, '_frozen_context', lambda ctx: source)
+    monkeypatch.setattr(media_stages, '_load_author_media', lambda ctx, content: intent)
+    ctx = SimpleNamespace(context=SimpleNamespace(book_id=content['book_id']))
+    offline_renderer(monkeypatch)
+    maker, reviewer = Maker(), Reviewer([verdict('pass')])
+    kwargs = dict(content=content, approval={}, out_dir=tmp_path, client=maker, reviewer=reviewer)
+    with review_override(True):
+        request, = media_stages._compile_requirements(ctx, content, {}, {})['requests']
+        assert 'learner_profile' not in request
+        first = execute_code(request, **kwargs)
+        profile = load_learner_profile('discrete-graph').as_dict()
+        source['learner_profile'] = profile
+        updated, = media_stages._compile_requirements(ctx, content, {}, {})['requests']
+        next_row = execute_code(updated, **kwargs)
+        replay = execute_code(updated, **kwargs)
+    assert updated['request_id'] == request['request_id']
+    assert first['code_generation_identity'] != next_row['code_generation_identity']
+    assert first['validation']['review_identity'] != next_row['validation']['review_identity']
+    assert len(replay['code_attempts']) == len(maker.calls) == len(reviewer.calls) == 2
+    hints = {k: profile[k] for k in ('example_patterns', 'visual_triggers', 'media_redlines')}
+    for messages in (maker.calls[-1], reviewer.calls[-1][0]):
+        payload = json.loads(messages[-1]['content'])
+        assert payload['request']['learner_profile'] == hints
+        assert '冒充档案' not in messages[-1]['content']

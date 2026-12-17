@@ -40,6 +40,17 @@ class LearnerProfileV1(StrictContentModel):
     discipline: str = ''
     level: str = ''
     language: str = 'zh-CN'
+    example_patterns: list[str] = Field(default_factory=list)
+    visual_triggers: list[str] = Field(default_factory=list)
+    media_redlines: list[str] = Field(default_factory=list)
+
+
+PROFILE_GUIDANCE_FIELDS = ('example_patterns', 'visual_triggers', 'media_redlines')
+
+
+def profile_guidance(profile):
+    """Only the current lesson's non-empty teaching hints belong in media requests."""
+    return {key: profile[key] for key in PROFILE_GUIDANCE_FIELDS if profile.get(key)}
 
 
 class SourceExampleV1(StrictContentModel):
@@ -148,7 +159,7 @@ def _math_spans(text):
 def _label_boundary(text,start):
     line=text[text.rfind('\n',0,start)+1:start]
     return bool(re.fullmatch(r'[ \t]*(?:#{1,6}[ \t]*)?',line)
-                or text[:start].rstrip().endswith(('。','.','！','!','？','?','；',';','$')))
+                or text[:start].rstrip().endswith(('。','.','！','!','？','?','；',';','$','□','■','∎')))
 
 
 def _source_example_spans(original):

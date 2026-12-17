@@ -81,12 +81,25 @@ def test_packaged_prompt_loads_away_from_cwd_and_is_immutable(tmp_path, monkeypa
     with pytest.raises(ValueError): assets.load_prompt_asset('../secrets.env')
 
 
-def test_changed_asset_byte_reaches_real_gateway_request(monkeypatch):
+@pytest.mark.parametrize('asset, role', [
+    ('common.md', 'reviewer'), ('author.md', 'author'), ('repair.md', 'repair'),
+    ('code-static.md', 'drawing'), ('code-animation.md', 'animation'),
+])
+def test_changed_asset_byte_reaches_real_gateway_request(monkeypatch, asset, role):
     assert files('aiforstudy').joinpath('core/prompt_assets.py').is_file()
     assets = importlib.import_module('aiforstudy.core.prompt_assets')
-    content, approval, req, _ = approved_case()
+    from aiforstudy.blocks.content.content_policy import load_content_policy
+    from aiforstudy.blocks.content.prompt import build_content_messages
+
+    if role in ('drawing', 'animation'):
+        content, approval, req, _ = approved_case(role)
+        def messages():
+            return media_code_prompt(req, content=content, approval=approval)
+    else:
+        def messages():
+            return build_content_messages(role, {}, load_content_policy())
     gateway = RecordingGateway(); adapter = client(gateway)
-    adapter.chat_json(media_code_prompt(req, content=content, approval=approval))
+    adapter.chat_json(messages())
     first = gateway.requests[-1]
     original = assets.files
     class Resource:
@@ -94,9 +107,9 @@ def test_changed_asset_byte_reaches_real_gateway_request(monkeypatch):
         def joinpath(self, *parts): return Resource(self.resource.joinpath(*parts))
         def read_text(self, **kwargs):
             text = self.resource.read_text(**kwargs)
-            return text + ' ' if self.resource.name == 'code-static.md' else text
+            return text + ' ' if self.resource.name == asset else text
     monkeypatch.setattr(assets, 'files', lambda name: Resource(original(name)))
-    adapter.chat_json(media_code_prompt(req, content=content, approval=approval))
+    adapter.chat_json(messages())
     assert gateway.requests[-1].prompt_version != first.prompt_version
     assert gateway.requests[-1].fingerprint(model='offline', effort='') != first.fingerprint(model='offline', effort='')
 
@@ -110,7 +123,7 @@ def test_code_examples_in_final_messages_pass_real_code_validator(kind):
     synthetic = {'request_id':'EXAMPLE-ONLY', 'kind':kind,
         'object_refs':[{'model_id':'EXAMPLE-M','object_id':'a'}],
         'animation':{'steps':['显示向量', '向左平移']}}
-    assert validate_media_code(example, synthetic)['backend'] == ('matplotlib' if kind == 'drawing' else 'manim')
+    assert validate_media_code(example, synthetic)['backend'] == 'manim'
 
 
 def test_author_prompt_provenance_reaches_production_gateway_after_repair_append():
@@ -129,30 +142,59 @@ def test_author_prompt_provenance_reaches_production_gateway_after_repair_append
     assert after.rules_version == before.rules_version
 
 
-def test_static_review_final_transport_examples_satisfy_real_verdict_validator(tmp_path):
-    import re
+@pytest.mark.parametrize('status', ['pass', 'fail'])
+def test_static_review_final_transport_uses_current_issue_protocol(tmp_path, status):
     from aiforstudy.blocks.media.validation import validate_media
+    from aiforstudy.blocks.media.review_policy import substantive_review_prompt
     from test_media_code_validation import code_case
-    from test_media_review_prompt_contract import review
+    issues = [{'message': '离线模拟判词，编号与正文不符。'}] if status == 'fail' else []
+
     class ReviewGateway(RecordingGateway):
         def call(self, request):
             result = super().call(request)
             payload = json.loads(request.messages[-1]['content'])
-            result.payload = {'problems':[], 'verdicts':[
-                {'criterion_id':item['criterion_id'], 'version':item['version'], 'status':'pass',
-                 'why':'Offline transport fixture', 'problem':'', 'action':'', 'expected':'',
-                 'evidence_ids':list(payload['evidence_catalog'])} for item in payload['review_items']]}
+            assert payload['role_task'] == 'media_substantive_review'
+            assert payload['evidence_catalog'] and request.images
+            result.payload = {'blocking_issues': issues, 'warnings': []}
             return result
+
     req, product = code_case(tmp_path)
     gateway = ReviewGateway()
     report = validate_media(req, product, client=client(gateway))
-    assert report['ok'], report['issues']
-    actual = gateway.requests[-1]
+    assert report['ok'] is (status == 'pass'), report
+    assert report['review_outcome']['issues'] == issues
+    assert report['review_outcome']['status'] == status
+    actual, = gateway.requests
     assert actual.prompt_version == digest_of(actual.messages)
     assert actual.rules_version
     system = actual.messages[0]['content']
-    assert '字幕' not in system
-    samples = [json.loads(raw) for raw in re.findall(r'```json\s*([\s\S]*?)\s*```', system)]
-    assert len(samples) == 2
-    assert review(samples[0])['ok']
-    assert {issue['code'] for issue in review(samples[1])['issues']} == {'MEDIA_CRITERION_UNRESOLVED'}
+    assert system == substantive_review_prompt('drawing').text
+    assert '字幕' not in system and 'blocking_issues' in system and 'warnings' in system
+
+
+@pytest.mark.parametrize('asset, affected', [
+    ('review-balanced.md', {'drawing', 'animation'}),
+    ('review-static.md', {'drawing'}), ('review-animation.md', {'animation'}),
+])
+def test_review_asset_invalidation_matches_actual_messages(monkeypatch, asset, affected):
+    from aiforstudy.blocks.media.review_policy import substantive_review_prompt
+    from aiforstudy.blocks.media.validation import media_review_identity
+    from aiforstudy.core import prompt_assets
+
+    def snapshot():
+        return {kind: (substantive_review_prompt(kind).text, media_review_identity({'kind': kind}, {}))
+                for kind in ('drawing', 'animation')}
+
+    original = prompt_assets.load_prompt_asset
+    def edited(name):
+        current = original(name)
+        if name != 'media/' + asset:
+            return current
+        text = current.text + ' '
+        return prompt_assets.PromptAsset(name, text, digest_text(text))
+
+    before = snapshot()
+    monkeypatch.setattr(prompt_assets, 'load_prompt_asset', edited)
+    for kind, (text, identity) in snapshot().items():
+        assert (text != before[kind][0]) is (kind in affected)
+        assert (identity != before[kind][1]) is (kind in affected)

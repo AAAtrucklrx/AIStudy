@@ -45,7 +45,8 @@ def test_style_problems_are_specific_warnings_not_repair_gates(rule, text):
 
 def test_all_editorial_rules_including_length_are_soft():
     rows = [row for row in policy.load_content_policy().rules if row['rule_id'].startswith('STYLE-')]
-    assert len(rows) == 6
+    assert len(rows) == 7
+    assert 'STYLE-BEAT-LENGTH' in {row['rule_id'] for row in rows}
     assert all(row['severity'] == 'warning' for row in rows)
     result = report('n 可以取零。')
     assert any(row['rule_id'] == 'STYLE-COVERAGE' for row in result.warnings)

@@ -39,7 +39,9 @@ def prepared_context(context):
     """Read-only cache resolution; reuse requires unchanged original inputs and outputs."""
     pointer = context.workspace / 'data/books' / context.book_id / 'prepared/current.json'
     data = read_json_soft(pointer) or {}
-    if (not data or data.get('graph_version') != GRAPH_VERSION
+    # Graph 11 adds only a downstream chapter stage. Verified v10 preparation
+    # inputs remain readable, without upgrading or resuming their original run.
+    if (not data or data.get('graph_version') not in ('10.0', GRAPH_VERSION)
             or data.get('source_digest') != source_fingerprint(context)):
         return context
     path = Path(data.get('parse', ''))

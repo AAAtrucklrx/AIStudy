@@ -217,8 +217,18 @@ def _parallel_media_results(ctx, requests, produce):
 
 
 def _compile_requirements(ctx, content, approval, capabilities):
-    return plan_media_requirements(content, approval, author_requirements=_load_author_media(ctx, content),
+    from .content_stages import _frozen_context
+    from ..blocks.content.source_context import profile_guidance
+    plan = plan_media_requirements(content, approval, author_requirements=_load_author_media(ctx, content),
                                    capabilities=capabilities, book_id=ctx.context.book_id)
+    if plan['requests']:
+        # Bind before hashing. Maker and reviewer see the same frozen lesson hints.
+        guidance = profile_guidance(_frozen_context(ctx)['learner_profile'])
+        for request in plan['requests']:
+            request.pop('learner_profile', None)
+            if guidance:
+                request['learner_profile'] = guidance
+    return plan
 
 
 def media_stage(ctx):

@@ -30,7 +30,7 @@ from ..errors import ContractError
 #: 请求体里允许出现的键（多一个就报错 —— 静默忽略拼错的字段会让用户以为它生效了）
 ALLOWED_KEYS = frozenset({
     "schema_version", "book_id", "selectors", "chapters", "units", "all", "goal", "profile",
-    "prepare_policy", "parallelism",
+    "prepare_policy", "parallelism", "teaching_profile",
     "delivery_formats", "resume", "idempotency_key",
 })
 
@@ -116,6 +116,7 @@ def normalize_request(payload: dict, workspace=None) -> RunRequest:
         selectors=_selectors(payload),
         goal=enum_of(Goal, "goal", Goal.DELIVER.value),
         profile=enum_of(Profile, "profile", Profile.RELEASE.value),
+        teaching_profile=payload.get("teaching_profile"),
         prepare_policy=enum_of(PreparePolicy, "prepare_policy", PreparePolicy.ENSURE.value),
         parallelism=_number(payload["parallelism"] if payload.get("parallelism") is not None
                             else _profile_parallelism(workspace, payload), int, "parallelism"),
@@ -140,6 +141,8 @@ def request_to_cli_args(request: RunRequest) -> list[str]:
     args += ["--goal", request.goal.value, "--profile", request.profile.value,
              "--prepare", request.prepare_policy.value,
              "--parallel", str(request.parallelism)]
+    if request.teaching_profile:
+        args += ["--teaching-profile", request.teaching_profile]
     for fmt in request.delivery_formats:
         args += ["--delivery", fmt.value]
     return args

@@ -1,10 +1,10 @@
-"""The public CLI follows the same six stages from planning to preview."""
+"""The public CLI follows the same seven stages from planning to preview."""
 import json
 from pathlib import Path
 
 from test_m1_cli_offline import run
 
-STAGES = ['parse', 'prepare', 'lesson', 'media', 'interaction', 'build']
+STAGES = ['parse', 'prepare', 'lesson', 'media', 'interaction', 'chapter_summary', 'build']
 
 
 def cli(workspace, *args):
@@ -19,7 +19,7 @@ def test_plan_run_resume_preview(tmp_path):
     ws = _mini_book(tmp_path)
     selection = ['--book', 'mini-book', '--all', '--profile', 'smoke']
     graph = cli(ws, 'plan', *selection)['graph']
-    assert graph['graph_version'] == '10.0'
+    assert graph['graph_version'] == '11.0'
     assert list(dict.fromkeys(node.split(':')[0] for node in graph['order'])) == STAGES
     first = cli(ws, 'run', *selection)
     assert first['status'] == 'succeeded'
@@ -29,6 +29,9 @@ def test_plan_run_resume_preview(tmp_path):
     run_id = first['run_id']
     run_dir = Path(first['run_dir'])
     before = json.loads((run_dir / 'state.json').read_text())['nodes']
+    assert before['chapter_summary:CH01']['quality_state'] == 'not_checked'
+    chapter = run_dir / 'work/legacy/render/CH01/data/data.js'
+    assert '本章实战小结' in chapter.read_text()
     resumed = cli(ws, 'resume', '--run', run_id)
     assert resumed['execution_counts'] == {'cached': len(graph['order'])}
     after = json.loads((run_dir / 'state.json').read_text())['nodes']
@@ -49,7 +52,9 @@ def test_default_registry_runs_production_stages_with_offline_model(tmp_path):
     result, store, engine, transport = run_book(tmp_path, until=None)
     assert not result.failed_nodes and not result.blocked_nodes, read_json(store.state_path)['nodes']
     states = store.node_states()
-    assert list(dict.fromkeys(node.stage for node in engine.graph.nodes)) == STAGES
+    # A single --units run never needs a chapter recap.
+    assert list(dict.fromkeys(node.stage for node in engine.graph.nodes)) == [
+        stage for stage in STAGES if stage != 'chapter_summary']
     assert states[f'lesson:{UNIT}'].quality_state.value == 'accepted'
     assert states[f'interaction:{UNIT}'].execution_state is ExecutionState.NOT_APPLICABLE
     assert transport.author_calls == transport.review_calls == 1
@@ -124,14 +129,14 @@ def test_resume_rejects_earlier_graph_without_writing(tmp_path):
     state_path = run_dir / 'state.json'
     state = read_json(state_path)
     server = ControlServer(ws)
-    for version in ('9.0', '7.0', '5.0', '4.0', '3.0', None):
+    for version in ('10.0', '9.0', '7.0', '5.0', '4.0', '3.0', None):
         historical = dict(state, graph_version=version)
         write_json_atomic(state_path, historical)
         before = {path: path.read_bytes() for path in run_dir.rglob('*') if path.is_file()}
         proc = run(['--workspace', str(ws.root), 'resume', '--run', first['run_id']], ws.root)
         assert proc.returncode == 2
-        assert ('10.0' if version else 'graph_version') in proc.stdout.decode()
+        assert ('11.0' if version else 'graph_version') in proc.stdout.decode()
         assert server.api_run(first['run_id'])['resume_allowed'] is False
-        with pytest.raises(ContractError, match='10.0|graph_version'):
+        with pytest.raises(ContractError, match='11.0|graph_version'):
             server.api_resume(first['run_id'], {})
         assert before == {path: path.read_bytes() for path in run_dir.rglob('*') if path.is_file()}

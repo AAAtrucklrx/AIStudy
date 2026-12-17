@@ -273,8 +273,10 @@ def build_author_media_repair_messages(content, record, tickets, policy, *, prev
     """
     import json as _json
     from ...core.prompt_assets import load_prompt_asset
+    from ..content.source_context import profile_guidance
     task=load_prompt_asset('media/author_media_repair.md').text
     common=load_prompt_asset('content/common.md').text
+    guidance = profile_guidance(policy.learner_profile)
     payload={
         'role_task': 'author_media_repair',
         'frozen_context': {'content': content, 'author_media': record,
@@ -285,10 +287,12 @@ def build_author_media_repair_messages(content, record, tickets, policy, *, prev
                            '不要交补丁、operations 或任何正文内容。'},
         'policy_digest': policy.digest,
     }
+    if guidance:
+        payload['learner_profile'] = guidance
     if previous_rejection:
         payload['frozen_context']['previous_rejection']=deepcopy(previous_rejection)
     messages=[{'role': 'system', 'content': task+'\n'+common},
-              {'role': 'user', 'content': _json.dumps(payload, ensure_ascii=False)}]
+              {'role': 'user', 'content': _json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}]
     return messages
 
 

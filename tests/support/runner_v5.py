@@ -1,13 +1,15 @@
 """Real graph-5 engine with a fixed, inspectable offline model transport.
 
-Only external model I/O is replaced. Source inventory, content checking, review
-validation, approval, budget accounting, cache and Runner are production code.
+Model responses and the browser startup preflight are offline fixtures.
+The production stages still record their actual review and browser evidence.
 """
 from copy import deepcopy
 import json
+from unittest.mock import patch
 from aiforstudy.contracts.enums import Profile
 from aiforstudy.pipeline.engine import run_request, resume_request, build_engine, execute
 from aiforstudy.pipeline.services import Providers
+from aiforstudy.providers.capabilities import Capability
 from aiforstudy.core.jsonio import read_json, write_json_atomic
 from support.book_factory import _mini_book, _request, BOOK, UNIT, ScriptedTransport
 from support.content_case import teaching_case, none_decision, authoring, repair_answer, IntentReviewer
@@ -82,5 +84,7 @@ def setup_book(tmp_path):
 def run_book(tmp_path, *, transport=None, until='lesson'):
     workspace=setup_book(tmp_path);transport=transport or TeachingTransport()
     request=_request()
-    result,store,engine=run_request(request,workspace,providers=Providers(llm=transport),until=until)
+    sandbox = Capability('sandbox:chromium', 'sandbox', True, 'offline preflight fixture')
+    with patch('aiforstudy.pipeline.engine.probe_chromium_sandbox', return_value=sandbox):
+        result,store,engine=run_request(request,workspace,providers=Providers(llm=transport),until=until)
     return result,store,engine,transport

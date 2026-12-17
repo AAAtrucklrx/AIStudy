@@ -110,3 +110,86 @@ def test_author_previous_rejection_and_output_remain_literal():
                                   'original_response': {'markdown': source['source_text']}}
     result, _ = compact_content_context(source)
     assert result['previous_rejection'] == source['previous_rejection']
+
+
+def test_packaged_profiles_match_and_only_selected_nonempty_hints_reach_each_role():
+    from importlib.resources import files
+    from pathlib import Path
+    from aiforstudy.blocks.content.content_policy import load_learner_profile
+    from aiforstudy.blocks.media.author_requirements import build_author_media_repair_messages
+
+    config = Path(__file__).parents[1] / 'config/teaching_profiles.json'
+    assert config.read_bytes() == files('aiforstudy').joinpath('resources/teaching_profiles.json').read_bytes()
+    assert load_learner_profile().profile_id == 'unspecified'
+    continuous = load_learner_profile('continuous-math')
+    assert any('矩阵' in s and '向量' in s for s in continuous.example_patterns)
+    assert '不把三维投影重合当数学相等' in continuous.media_redlines
+    discrete = load_learner_profile('discrete-graph')
+    assert any('反例对照' in s and '奇圈' in s for s in discrete.example_patterns)
+    assert '禁添多余误导边' in discrete.media_redlines
+    fields = ('example_patterns', 'visual_triggers', 'media_redlines')
+    for name in ('unspecified', 'continuous-math', 'discrete-graph', 'physics-em-circuits'):
+        profile = load_learner_profile(name).as_dict()
+        policy = load_content_policy(profile)
+        hints = {key: profile[key] for key in fields if profile[key]}
+        assert len(hints) == (0 if name == 'unspecified' else 3)
+        content, source = teaching_case()
+        source['learner_profile'] = deepcopy(profile)
+        for role in ('author', 'repair', 'reviewer'):
+            context = source if role == 'author' else {'source_context': source, 'content': content}
+            text = build_content_messages(role, context, policy)[1]['content']
+            payload = json.loads(text)
+            assert payload['learner_profile']['profile_id'] == name
+            for key in fields:
+                assert text.count(f'"{key}"') == int(key in hints)
+                assert payload['learner_profile'].get(key) == hints.get(key)
+        repair = build_author_media_repair_messages(content, {}, [], policy)
+        assert json.loads(repair[1]['content']).get('learner_profile', {}) == hints
+        assert source['learner_profile'] == profile
+
+
+def test_cli_profile_is_frozen_in_request_and_lesson(tmp_path, monkeypatch, capsys):
+    from pathlib import Path
+    from aiforstudy.cli import main
+    from aiforstudy.contracts.request import RunRequest
+    from aiforstudy.core.jsonio import read_json
+    from aiforstudy.pipeline.services import Providers
+    from aiforstudy.ui.api import normalize_request, request_to_cli_args
+    from support.runner_v5 import BOOK, UNIT, TeachingTransport, setup_book
+
+    ws = setup_book(tmp_path)
+    monkeypatch.setattr('aiforstudy.pipeline.engine.configured_providers',
+                        lambda *_: Providers(llm=TeachingTransport()))
+    selection = dict(book_id=BOOK, units=UNIT, parallelism=1)
+    request = normalize_request(dict(selection, teaching_profile='continuous-math'))
+    assert request.digest() != normalize_request(selection).digest()
+    args = request_to_cli_args(request)[1:] + ['--workspace', str(ws.root), '--json']
+    assert main(['plan', *args]) == 0
+    assert json.loads(capsys.readouterr().out)['request_digest'] == request.digest()
+    assert main(['run', *args, '--until', 'lesson']) == 0
+    run = Path(json.loads(capsys.readouterr().out)['run_dir'])
+    assert RunRequest.from_dict(read_json(run / 'request.json')) == request
+    head = read_json(run / 'work/products/content' / UNIT / 'current.json')
+    source = read_json(head['source_context_ref']['path'])
+    assert source['learner_profile']['profile_id'] == 'continuous-math'
+    assert main(['resume', '--workspace', str(ws.root), '--run', run.name,
+                 '--until', 'lesson', '--json']) == 0
+    assert json.loads(capsys.readouterr().out)['execution_counts'] == {'cached': 3}
+
+
+def test_teaching_profile_resolution_uses_workspace_and_rejects_unknown_ids(tmp_path):
+    from aiforstudy.core.jsonio import write_json_atomic
+    from aiforstudy.errors import ContractError
+    from aiforstudy.pipeline.content_stages import _structural_context
+    from aiforstudy.ui.api import normalize_request
+    from test_content_generation_v3 import context
+
+    ctx = context(tmp_path)
+    assert _structural_context(ctx).learner_profile.profile_id == 'unspecified'
+    write_json_atomic(tmp_path / 'config/teaching_profiles.json', {
+        'schema_version': 'TeachingProfilesV1', 'default_profile_id': 'local',
+        'profiles': [{'profile_id': 'local'}]})
+    assert _structural_context(ctx).learner_profile.profile_id == 'local'
+    ctx.request = normalize_request(dict(book_id='B', units='U', teaching_profile='missing'))
+    with pytest.raises(ContractError, match='missing'):
+        _structural_context(ctx)

@@ -22,7 +22,7 @@ from ..errors import (ContractError, AifsError, BudgetExceeded, Cancelled,
 from ..core.jsonio import write_json_atomic
 from ..core.digest import digest_file, digest_of
 from ..providers.factory import configured_providers
-from ..providers.capabilities import probe
+from ..providers.capabilities import probe, probe_chromium_sandbox
 from .execution_control import ExecutionControl, ExecutionPolicy, load_policy
 from .graph import GRAPH_VERSION, ExecutionGraph, build_graph, PREPARATION_STAGES
 from .planner import plan as build_plan, read_catalog
@@ -192,7 +192,7 @@ def build_engine(request: RunRequest, workspace: Workspace | str | Path | None =
         workspace=ws,
         registry=registry,
         context=context,
-        capabilities=probe(ws),
+        capabilities=probe(ws, include_browser=False),
         control=ExecutionControl(policy_from(request, ws, parallelism)),
         cancel=cancel or CancelToken(),
         providers=providers,
@@ -266,6 +266,34 @@ def execute(engine: Engine, *, resume_run: str | None = None,
             'scope_kind': engine.request.selectors.kind.value,
         })
         return result, actual_store
+
+
+def _browser_preflight(engine: Engine, store: RunStore) -> RunResult | None:
+    # A cold run's current graph is preparation-only even when media/build follows.
+    if (engine.request.profile.value != 'release' or engine.request.goal.value == 'prepare'
+            or engine.until in (*PREPARATION_STAGES, 'lesson')):
+        return None
+    state = store.load_state()
+    if not state['review_enabled']:  # pinned by Runner, including on resume
+        return None
+    capability = probe_chromium_sandbox(engine.workspace)
+    store.emit('run.preflight', message=capability.name, data=capability.as_dict())
+    if capability.available:
+        return None
+    hint = f'媒体取证和浏览器验收需要 {capability.name}：{capability.detail}'
+    policy = engine.services.control.policy
+    result = RunResult(run_id=store.run_id, book_id=engine.request.book_id,
+                       goal=engine.graph.goal, profile=engine.graph.profile,
+                       status='blocked', exit_code=EXIT_USAGE, failure_stage='preflight',
+                       truncated_at=engine.until, recovery_hint=hint,
+                       preview_available=bool(state.get('preview_available')),
+                       partial=bool(state.get('partial')),
+                       review_status=state.get('review_status', 'not_run'),
+                       policy_source=policy.policy_source, policy_digest=policy.digest())
+    store.set_status(result.status, exit_code=result.exit_code, failure_stage=result.failure_stage,
+                     scope_accepted=False, release_ready=False, stop_reason=hint)
+    store.emit('run.finished', message=hint, data=result.as_dict())
+    return result
 
 
 def _execute_locked(engine: Engine, *, resume_run=None,
@@ -344,6 +372,9 @@ def _execute_locked(engine: Engine, *, resume_run=None,
                data={'scope': engine.plan.resolved_scope, 'nodes': len(engine.graph.nodes)})
     runner = Runner(engine.services, engine.graph, store,
                     resume=bool(resume_run))
+    blocked = _browser_preflight(engine, store)
+    if blocked is not None:
+        return blocked, store
     result = runner.run()
     if engine.plan.resolved_scope is not None:
         return result, store

@@ -43,7 +43,7 @@ def reader_dependency_problems(export_dir):
     return problems
 
 
-def _render_reader_projection(ctx, *, key, units, chapter_units):
+def _render_reader_projection(ctx, *, key, units, chapter_units, chapter_summaries=None):
     """Export one current reader scope; chapters and the book use identical code."""
     ctx.services.cancel.checkpoint()
     ctx.services.control.check()
@@ -52,7 +52,8 @@ def _render_reader_projection(ctx, *, key, units, chapter_units):
     check_page=review_enabled()
     run=_store_root(ctx).parent
     snapshot=build_reader_snapshot(run,unit_ids=list(units),out_dir=_store_root(ctx)/'reader-snapshots'/key,
-        parse_root=Path(ctx.context.parse),require_complete_units=True)
+        parse_root=Path(ctx.context.parse),require_complete_units=True,
+        chapter_summaries=chapter_summaries)
     source=Path(snapshot['output_dir'])
     out=_store_root(ctx)/'legacy/render'/key
     if out.is_symlink(): raise ContractError('reader output must not be symlink')
@@ -148,19 +149,26 @@ def build_stage(ctx):
     if not chosen or chosen - known:
         return StageResult.blocked('build', '交付须使用仍在当前目录中的固定单元范围')
 
+    from .chapter_summary import summaries_for_build
+    # Keep missing or rejected summaries in the coverage report, never as a lesson.
+    expected = {node.split(':', 1)[1] for node in ctx.node.requires
+                if node.startswith('chapter_summary:')}
+    summaries = summaries_for_build(ctx) if expected else {}
+    pages = {key: (by_chapter[key], summaries.get(key)) for key in by_chapter if key in expected}
     chapters = {}
     for key, units in by_chapter.items():
         picked = [unit for unit in selected if unit in units]
         if picked:
             if not re.fullmatch(r'[A-Za-z0-9_-]+', key):
                 raise ContractError('交付章标识格式无效：' + key)
-            chapters[key] = _render_reader_projection(ctx, key=key, units=picked, chapter_units=units)
+            chapters[key] = _render_reader_projection(ctx, key=key, units=picked, chapter_units=units,
+                chapter_summaries={key: pages[key]} if key in pages else {})
     book_reader = None
     book_error = None
     book_export = work / 'legacy/render/book'
     if len(chapters) > 1:
         try:
-            book_reader = _render_reader_projection(ctx, key='book', units=list(selected),
+            book_reader = _render_reader_projection(ctx, key='book', units=list(selected), chapter_summaries=pages,
                                                     chapter_units=[unit for units in by_chapter.values() for unit in units])
         except Exception as exc:
             reraise_control_error(exc)

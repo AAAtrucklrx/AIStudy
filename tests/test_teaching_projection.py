@@ -34,12 +34,27 @@ def test_projection_binds_main_and_optional_to_original_blocks():
     assert result['reader_document_hash'] == content_digest(r)
 
 
-@pytest.mark.parametrize('quote', ['逐步推导', '不存在', '条件成立时结论成立。\n\n证明'])
-def test_projection_rejects_missing_or_partial_tokens(quote):
+@pytest.mark.parametrize('quote', ['不存在', '条件成立时结论成立。\n\n证明'])
+def test_projection_rejects_missing_or_partial_multi_block_tokens(quote):
     c, r = fixture()
     c['teaching_evidence'][1]['quote'] = quote
     r._data['content_hash'] = content_digest(c)
     with pytest.raises(ContractError): compile_teaching_presentation(c, r)
+
+
+def test_projection_auto_snaps_unique_single_block_and_whitespace_normalized_quote():
+    c, r = fixture()
+    c['teaching_evidence'][1]['quote'] = '逐步推导'
+    r._data['content_hash'] = content_digest(c)
+    result = compile_teaching_presentation(c, r)
+    assert list(result['roles'].values()) == ['main', 'proof']
+    raw = '第一句   带空格。\n\n第二段  在这里。'
+    c2 = {'unit_id': 'u', 'teaching_plan': {'claims': [{'id': 'c'}]}, 'teaching_evidence': [
+        {'reader_pointer': '/body_markdown', 'claim_refs': ['c'], 'quote': '第一句 带空格。', 'reader_role': 'main'},
+        {'reader_pointer': '/body_markdown', 'claim_refs': ['c'], 'quote': '第二段 在这里', 'reader_role': 'proof'}]}
+    r2 = ReaderDocumentV1(unit_id='u', content_hash=content_digest(c2), blocks=[{'json_pointer':'/body_markdown', 'block_id':'b', 'owner_id':'u', 'raw_text':raw, 'markdown':raw}])
+    res2 = compile_teaching_presentation(c2, r2)
+    assert list(res2['roles'].values()) == ['main', 'proof']
 
 
 def test_projection_rejects_unknown_claim():
@@ -49,12 +64,11 @@ def test_projection_rejects_unknown_claim():
     with pytest.raises(ContractError): compile_teaching_presentation(c, r)
 
 
-def test_duplicate_quote_and_partial_list_are_rejected():
+def test_duplicate_quote_is_rejected():
     from aiforstudy.blocks.content.teaching_projection import compile_reader_roles
-    for raw, quote in [('重复。\n\n重复。', '重复。'), ('- 一\n- 二', '- 一')]:
-        reader = ReaderDocumentV1(blocks=[{'json_pointer':'/body_markdown','block_id':'b','owner_id':'u','raw_text':raw,'markdown':raw}])
-        with pytest.raises(ContractError):
-            compile_reader_roles(reader, [{'reader_pointer':'/body_markdown','quote':quote,'reader_role':'proof'}])
+    reader = ReaderDocumentV1(blocks=[{'json_pointer':'/body_markdown','block_id':'b','owner_id':'u','raw_text':'重复。\n\n重复。','markdown':'重复。\n\n重复。'}])
+    with pytest.raises(ContractError):
+        compile_reader_roles(reader, [{'reader_pointer':'/body_markdown','quote':'重复。','reader_role':'proof'}])
 
 
 def test_omitted_role_defaults_to_main():

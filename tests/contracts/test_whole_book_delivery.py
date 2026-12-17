@@ -115,6 +115,26 @@ def test_selected_plan_order_is_the_book_scope_order(tmp_path, monkeypatch):
     assert _data(run/'work/legacy/render/book')['scope']==['V','U']
 
 
+def test_unavailable_recap_does_not_hide_lessons_or_leak_another_chapter(tmp_path, monkeypatch):
+    from aiforstudy.pipeline import chapter_summary
+    ctx,run,_,_=_context(tmp_path,monkeypatch)
+    ctx.node=Node('build', 'build', 'scope', requires=('chapter_summary:CH01', 'chapter_summary:CH02'))
+    recap={'chapter_id':'CH01', 'title':'小结', 'symbol_table':[],
+           'items':[{'when_to_use':'判定', 'core_intuition':'分解', 'first_step':'列式', 'pitfalls':'遗漏'}]}
+    write_json_atomic(run/'work/products/chapter_summary/CH01.json', {'payload':{'summary':recap}})
+    monkeypatch.setattr(chapter_summary, 'summaries_for_build', lambda ctx: {'CH01':recap})
+    with review_override(True):
+        result=build_stage(ctx)
+    root=run/'work/legacy/render'
+    assert _data(root/'CH01')['chapter_summaries']==_data(root/'book')['chapter_summaries']=={'CH01':recap}
+    assert 'chapter_summaries' not in _data(root/'CH02')
+    assert _data(root/'CH02')['scope']==['V']
+    payload=read_json(result.outputs[0].path)['payload']
+    assert payload['preview_available'] and payload['partial'] and payload['review_status']=='needs_review'
+    assert any(row.get('kind')=='chapter_summary' and row['chapter_id']=='CH02'
+               for row in payload['stage_receipts']['CH02']['reader_snapshot']['missing'])
+
+
 def test_one_chapter_keeps_its_existing_page_and_has_no_extra_render(tmp_path, monkeypatch):
     ctx,run,_,checked=_context(tmp_path,monkeypatch,units=('U',))
     before=list(checked)

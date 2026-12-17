@@ -10,6 +10,7 @@ STAGE_LABELS = {
     'lesson': '正文生成与审核',
     'media': '媒体制作与审核',
     'interaction': '交互生成与校验',
+    'chapter_summary': '本章实战小结',
     'build': '阅读器构建与验收',
 }
 
